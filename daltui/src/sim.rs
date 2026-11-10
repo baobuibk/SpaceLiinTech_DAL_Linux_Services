@@ -388,6 +388,8 @@ pub struct Exp {
 
 #[derive(Clone, Debug)]
 pub struct CameraMonitor {
+    pub minimum: Option<(i32, u8, u8)>,
+    pub point: Option<(i32, u8, u8)>,
     pub valid: bool,
     pub error: i32,
     pub sequence: u32,
@@ -398,7 +400,59 @@ pub struct CameraMonitor {
 }
 
 #[derive(Clone, Debug)]
+pub struct IrPiDraft {
+    pub x: i32,
+    pub y: i32,
+    pub target: i32,
+    pub cutoff: i32,
+    pub max_duty: i32,
+    pub kp: i32,
+    pub ki: i32,
+    pub timeout: i32,
+    pub slew: i32,
+}
+impl Default for IrPiDraft {
+    fn default() -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            target: 40,
+            cutoff: 60,
+            max_duty: 25,
+            kp: 1000,
+            ki: 10,
+            timeout: 30,
+            slew: 5,
+        }
+    }
+}
+#[derive(Clone, Debug, Default)]
+pub struct IrPiStatus {
+    pub x: i32,
+    pub y: i32,
+    pub point_feedback: bool,
+    pub reference: Option<i32>,
+    pub configured: bool,
+    pub phase: u8,
+    pub reason: String,
+    pub target_centi: i32,
+    pub cutoff_centi: i32,
+    pub max_duty: i32,
+    pub kp: i32,
+    pub ki: i32,
+    pub timeout_ms: u32,
+    pub slew: i32,
+    pub minimum: Option<i32>,
+    pub maximum: Option<i32>,
+    pub monitor_seq: u32,
+    pub requested: u8,
+    pub applied: u8,
+}
+#[derive(Clone, Debug)]
 pub struct IrCamera {
+    pub pi_draft: IrPiDraft,
+    pub pi_status: Option<IrPiStatus>,
+    pub pi_watch: bool,
     pub model: usize,
     pub address: i32,
     pub format: usize,
@@ -424,6 +478,10 @@ pub struct IrCamera {
     pub monitor: Option<CameraMonitor>,
     pub monitor_enabled: Option<bool>,
     pub monitor_running: bool,
+    pub monitor_interval_s: i32,
+    pub monitor_period_ms: Option<u32>,
+    pub actual_emissivity: Option<i32>,
+    pub image_result: Option<String>,
     pub sample_ms: u32,
     pub confirmed: bool,
     pub actual_model: usize,
@@ -453,6 +511,9 @@ impl IrCamera {
 impl Default for IrCamera {
     fn default() -> Self {
         Self {
+            pi_draft: IrPiDraft::default(),
+            pi_status: None,
+            pi_watch: false,
             model: 0,
             address: 0x33,
             format: 1,
@@ -478,6 +539,10 @@ impl Default for IrCamera {
             monitor: None,
             monitor_enabled: None,
             monitor_running: false,
+            monitor_interval_s: 10,
+            monitor_period_ms: None,
+            actual_emissivity: None,
+            image_result: None,
             sample_ms: 0,
             confirmed: false,
             actual_model: 0,
@@ -492,6 +557,22 @@ impl Default for IrCamera {
 #[cfg(test)]
 mod ir_camera_tests {
     use super::*;
+
+    #[test]
+    fn monitor_interval_is_per_camera_and_requires_set() {
+        let mut s = Sim::new();
+        assert_eq!(s.exp.camera[0].monitor_interval_s, 10);
+        s.exp.cam_sel = 1;
+        s.set_num("exp.cam_monitor_interval", 30);
+        assert_eq!(s.exp.camera[1].monitor_period_ms, None);
+        s.run("exp.cam_monitor_interval_set");
+        assert_eq!(s.exp.camera[1].monitor_period_ms, Some(30000));
+        assert_eq!(s.exp.camera[0].monitor_interval_s, 10);
+        s.set_num("exp.cam_monitor_interval", 0);
+        assert_eq!(s.exp.camera[1].monitor_interval_s, 1);
+        s.set_num("exp.cam_monitor_interval", 4000);
+        assert_eq!(s.exp.camera[1].monitor_interval_s, 3600);
+    }
 
     #[test]
     fn point_square_clips_each_corner_and_includes_both_endpoints() {
@@ -1439,6 +1520,14 @@ impl Sim {
             "exp.ir_pwm" => Val::Num(e.ir_setup[e.ir_sel].pwm_hz),
             "exp.cam_sel" => Val::Idx(e.cam_sel),
             "exp.cam_model" => Val::Idx(e.camera[e.cam_sel].model),
+            "exp.cam_pi_target" => Val::Num(e.camera[e.cam_sel].pi_draft.target),
+            "exp.cam_pi_cutoff" => Val::Num(e.camera[e.cam_sel].pi_draft.cutoff),
+            "exp.cam_pi_max" => Val::Num(e.camera[e.cam_sel].pi_draft.max_duty),
+            "exp.cam_pi_kp" => Val::Num(e.camera[e.cam_sel].pi_draft.kp),
+            "exp.cam_pi_ki" => Val::Num(e.camera[e.cam_sel].pi_draft.ki),
+            "exp.cam_pi_timeout" => Val::Num(e.camera[e.cam_sel].pi_draft.timeout),
+            "exp.cam_pi_slew" => Val::Num(e.camera[e.cam_sel].pi_draft.slew),
+            "exp.cam_monitor_interval" => Val::Num(e.camera[e.cam_sel].monitor_interval_s),
             "exp.cam_addr" => Val::Num(e.camera[e.cam_sel].address),
             "exp.cam_format" => Val::Idx(e.camera[e.cam_sel].format),
             "exp.cam_hz" => Val::Idx(e.camera[e.cam_sel].hz),
@@ -1665,6 +1754,25 @@ impl Sim {
 
     pub fn set_num(&mut self, id: &str, v: i32) {
         match id {
+            "exp.cam_pi_target" | "exp.cam_pi_cutoff" | "exp.cam_pi_max" | "exp.cam_pi_kp"
+            | "exp.cam_pi_ki" | "exp.cam_pi_timeout" | "exp.cam_pi_slew" => {
+                let p = &mut self.exp.camera[self.exp.cam_sel].pi_draft;
+                match id {
+                    "exp.cam_pi_target" => p.target = v.clamp(0, 300),
+                    "exp.cam_pi_cutoff" => p.cutoff = v.clamp(1, 327),
+                    "exp.cam_pi_max" => p.max_duty = v.clamp(1, 100),
+                    "exp.cam_pi_kp" => p.kp = v.clamp(0, 1000000),
+                    "exp.cam_pi_ki" => p.ki = v.clamp(0, 1000000),
+                    "exp.cam_pi_timeout" => p.timeout = v.clamp(2, 60),
+                    _ => p.slew = v.clamp(1, 100),
+                }
+                return;
+            }
+
+            "exp.cam_monitor_interval" => {
+                self.exp.camera[self.exp.cam_sel].monitor_interval_s = v.clamp(1, 3600);
+                return;
+            }
             "obc.dat_filter" => {
                 self.transfer.filter = v.clamp(0, 255);
                 return;
@@ -2072,6 +2180,60 @@ impl Sim {
                 self.exp.camera[i].result = "OK".into();
                 self.log(Sub::Exp, Level::Ok, format!("camera_init {i}: ready"));
             }
+            "exp.cam_pi_set" => {
+                let c = &mut self.exp.camera[self.exp.cam_sel];
+                let p = &c.pi_draft;
+                if p.target >= p.cutoff || p.kp == 0 && p.ki == 0 {
+                    return self.log(Sub::Exp, Level::Err, "invalid PI settings");
+                }
+                c.pi_status = Some(IrPiStatus {
+                    x: p.x,
+                    y: p.y,
+                    point_feedback: true,
+                    configured: true,
+                    target_centi: p.target * 100,
+                    cutoff_centi: p.cutoff * 100,
+                    max_duty: p.max_duty,
+                    kp: p.kp,
+                    ki: p.ki,
+                    timeout_ms: p.timeout as u32 * 1000,
+                    slew: p.slew,
+                    ..IrPiStatus::default()
+                });
+            }
+            "exp.cam_pi_start" => {
+                let c = &mut self.exp.camera[self.exp.cam_sel];
+                if !c.initialized || !c.pi_status.as_ref().is_some_and(|s| s.configured) {
+                    return self.log(
+                        Sub::Exp,
+                        Level::Warn,
+                        "initialize camera and Set PI config first",
+                    );
+                }
+                c.pi_status.as_mut().unwrap().phase = 2;
+                c.monitor_enabled = Some(true);
+                c.pi_watch = true;
+            }
+            "exp.cam_pi_stop" => {
+                let c = &mut self.exp.camera[self.exp.cam_sel];
+                if let Some(s) = c.pi_status.as_mut() {
+                    s.phase = 0;
+                    s.applied = 0;
+                    s.requested = 0;
+                }
+                c.pi_watch = false;
+            }
+            "exp.cam_pi_status" => {}
+            "exp.cam_monitor_interval_set" => {
+                let i = self.exp.cam_sel;
+                let seconds = self.exp.camera[i].monitor_interval_s.clamp(1, 3600);
+                self.exp.camera[i].monitor_period_ms = Some(seconds as u32 * 1000);
+                self.log(
+                    Sub::Exp,
+                    Level::Ok,
+                    format!("camera {i} monitor interval: {seconds} s"),
+                );
+            }
             "exp.cam_monitor_start" | "exp.cam_monitor_stop" => {
                 let i = self.exp.cam_sel;
                 let start = id.ends_with("_start");
@@ -2089,7 +2251,9 @@ impl Sim {
                     ),
                 );
             }
+            "exp.cam_image_info" => {}
             "exp.cam_capture" => {
+                self.exp.camera[self.exp.cam_sel].image_result = Some("OK".into());
                 let i = self.exp.cam_sel;
                 if !self.exp.camera[i].initialized {
                     return self.log(

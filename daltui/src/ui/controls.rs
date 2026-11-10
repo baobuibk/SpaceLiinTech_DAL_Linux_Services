@@ -271,6 +271,7 @@ fn draw_filtered_channel(
             w,
             focus,
             channel_value(st, c.id, channel),
+            channel,
         );
         let camera = channel.unwrap_or(st.sim.exp.cam_sel);
         if camera_buffer_redundant(c.id, st.sim.exp.camera[camera].buffer_enabled) {
@@ -319,7 +320,7 @@ pub(super) fn row(
     w: usize,
     focus: Style,
 ) -> Line<'static> {
-    row_value(st, c, selected, w, focus, st.sim.value(c.id))
+    row_value(st, c, selected, w, focus, st.sim.value(c.id), None)
 }
 
 fn camera_buffer_redundant(id: &str, enabled: Option<bool>) -> bool {
@@ -347,6 +348,14 @@ fn channel_value(st: &State, id: &str, channel: Option<usize>) -> Val {
         "exp.cam_format" => Val::Idx(c.format),
         "exp.cam_hz" => Val::Idx(c.hz),
         "exp.cam_emiss" => Val::Num(c.emissivity),
+        "exp.cam_pi_target" => Val::Num(c.pi_draft.target),
+        "exp.cam_pi_cutoff" => Val::Num(c.pi_draft.cutoff),
+        "exp.cam_pi_max" => Val::Num(c.pi_draft.max_duty),
+        "exp.cam_pi_kp" => Val::Num(c.pi_draft.kp),
+        "exp.cam_pi_ki" => Val::Num(c.pi_draft.ki),
+        "exp.cam_pi_timeout" => Val::Num(c.pi_draft.timeout),
+        "exp.cam_pi_slew" => Val::Num(c.pi_draft.slew),
+        "exp.cam_monitor_interval" => Val::Num(c.monitor_interval_s),
         "exp.cam_x" => Val::Num(c.x),
         "exp.cam_y" => Val::Num(c.y),
         "exp.cam_delta" => Val::Num(c.delta),
@@ -361,6 +370,7 @@ fn row_value(
     w: usize,
     focus: Style,
     value: Val,
+    channel: Option<usize>,
 ) -> Line<'static> {
     let na = st.sim.live.mode != crate::link::Mode::Sim
         && crate::live::unwired_in(st.sim.live.mode, c.id).is_some();
@@ -431,6 +441,10 @@ fn row_value(
             format!("{} [ SELECT ]", opts[i.min(opts.len() - 1)]),
             Color::Green,
         )],
+        (Kind::Action, _) if c.id == "exp.cam_pi_point" => {
+            let p = &st.sim.exp.camera[channel.unwrap_or(st.sim.exp.cam_sel)].pi_draft;
+            vec![txt(format!("({}, {}) [ EDIT ]", p.x, p.y), Color::Green)]
+        }
         (Kind::Action, _) if c.id == "exp.pc_name" => vec![txt(
             format!("{} [ EDIT ]", st.sim.exp.pc_name_draft),
             Color::Green,
@@ -496,5 +510,24 @@ mod camera_buffer_tests {
         assert!(!camera_buffer_redundant("exp.cam_buffer_on", Some(false)));
         assert!(!camera_buffer_redundant("exp.cam_buffer_on", None));
         assert!(!camera_buffer_redundant("exp.cam_buffer_off", None));
+    }
+}
+
+#[cfg(test)]
+mod camera_interval_tests {
+    use super::*;
+    #[test]
+    fn each_camera_column_displays_its_own_interval_draft() {
+        let mut st = State::new();
+        st.sim.exp.camera[0].monitor_interval_s = 30;
+        st.sim.exp.camera[1].monitor_interval_s = 45;
+        for selected in 0..2 {
+            st.sim.exp.cam_sel = selected;
+            for (camera, expected) in [(0, 30), (1, 45)] {
+                assert!(
+                    matches!(channel_value(&st,"exp.cam_monitor_interval",Some(camera)), Val::Num(v) if v==expected)
+                );
+            }
+        }
     }
 }

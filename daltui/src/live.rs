@@ -257,6 +257,8 @@ fn poll_set() -> Vec<Cmd> {
         proto::pc_stat(),                  // PC experiment
         proto::exp_run("camera_status 0"), // cached autonomous thermal samples (no capture)
         proto::exp_run("camera_status 1"),
+        proto::exp_run("ir_temp_status 0"),
+        proto::exp_run("ir_temp_status 1"),
     ]
 }
 
@@ -281,9 +283,14 @@ impl Sim {
         e.ir_status_seen = [false; 2];
         e.ir_applied = [None; 2];
         for c in &mut e.camera {
+            c.actual_emissivity = None;
+            c.image_result = None;
+            c.pi_status = None;
+            c.pi_watch = false;
             c.monitor = None;
             c.monitor_enabled = None;
             c.monitor_running = false;
+            c.monitor_period_ms = None;
             c.confirmed = false;
             c.buffer_enabled = None;
             c.initialized = false;
@@ -405,6 +412,20 @@ impl Sim {
                         proto::exp_run(&format!("camera_status {camera}")),
                         Why::Action("exp.cam_status".into()),
                     );
+                }
+            }
+            for camera in 0..2 {
+                if self.exp.camera[camera].pi_watch {
+                    self.live.send(
+                        proto::exp_run(&format!("ir_temp_status {camera}")),
+                        Why::Action("exp.cam_pi_status".into()),
+                    );
+                    if self.live.cam_wait[camera].is_none() {
+                        self.live.send(
+                            proto::exp_run(&format!("camera_status {camera}")),
+                            Why::Action("exp.cam_status".into()),
+                        );
+                    }
                 }
             }
             let mut check_download = false;
@@ -593,6 +614,9 @@ impl Sim {
         }
         match plan(self, id, &act) {
             Ok(cmds) => {
+                if matches!(id, "exp.cam_pi_start" | "exp.cam_pi_stop") {
+                    self.exp.camera[self.exp.cam_sel].pi_watch = true;
+                }
                 let sub = sub_of(id);
                 if matches!(
                     id,
@@ -605,6 +629,9 @@ impl Sim {
                     let camera = self.exp.cam_sel;
                     self.live.cam_wait[camera] = Some(self.t);
                     self.exp.camera[camera].result = "request queued".into();
+                    if id == "exp.cam_capture" {
+                        self.exp.camera[camera].image_result = Some("QUEUED".into());
+                    }
                     if id == "exp.cam_temp" {
                         let c = &mut self.exp.camera[camera];
                         c.temp_centi = None;
@@ -687,7 +714,25 @@ impl Sim {
                 if matches!(id, "exp.ht_manual_set" | "exp.ht_manual_off") {
                     self.live.send(proto::thm_stat(), Why::Refresh);
                 }
-                if matches!(id, "exp.cam_monitor_start" | "exp.cam_monitor_stop") {
+                if matches!(
+                    id,
+                    "exp.cam_monitor_start"
+                        | "exp.cam_monitor_stop"
+                        | "exp.cam_monitor_interval_set"
+                ) {
+                    self.live.send(
+                        proto::exp_run(&format!("camera_status {}", self.exp.cam_sel)),
+                        Why::Action("exp.cam_status".into()),
+                    );
+                }
+                if matches!(
+                    id,
+                    "exp.cam_pi_set" | "exp.cam_pi_start" | "exp.cam_pi_stop"
+                ) {
+                    self.live.send(
+                        proto::exp_run(&format!("ir_temp_status {}", self.exp.cam_sel)),
+                        Why::Action("exp.cam_pi_status".into()),
+                    );
                     self.live.send(
                         proto::exp_run(&format!("camera_status {}", self.exp.cam_sel)),
                         Why::Action("exp.cam_status".into()),
@@ -700,6 +745,12 @@ impl Sim {
                     );
                 }
                 if id == "exp.cam_status" {
+                    self.live.send(
+                        proto::exp_run(&format!("ir_temp_status {}", self.exp.cam_sel)),
+                        Why::Action("exp.cam_pi_status".into()),
+                    );
+                }
+                if id == "exp.cam_image_info" {
                     self.live
                         .send(proto::exp_csp_snapshot(6), Why::Action(id.to_string()));
                 }
@@ -834,6 +885,15 @@ fn is_local(id: &str) -> bool {
             | "exp.cam_format"
             | "exp.cam_hz"
             | "exp.cam_emiss"
+            | "exp.cam_pi_point"
+            | "exp.cam_pi_target"
+            | "exp.cam_pi_cutoff"
+            | "exp.cam_pi_max"
+            | "exp.cam_pi_kp"
+            | "exp.cam_pi_ki"
+            | "exp.cam_pi_timeout"
+            | "exp.cam_pi_slew"
+            | "exp.cam_monitor_interval"
             | "exp.cam_x"
             | "exp.cam_y"
             | "exp.cam_delta"
@@ -1035,10 +1095,58 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
         )),
         "exp.cam_detect" => exp(format!("camera_detect {}", e.cam_sel)),
         "exp.cam_init" => exp(format!("camera_init {}", e.cam_sel)),
+        "exp.cam_pi_set" => {
+            let p = &e.camera[e.cam_sel].pi_draft;
+            if p.target >= p.cutoff || p.kp == 0 && p.ki == 0 {
+                return Err("target must be below cutoff and Kp or Ki must be positive".into());
+            }
+            let actual = e.camera[e.cam_sel]
+                .pi_status
+                .as_ref()
+                .filter(|s| s.configured);
+            let timeout = actual
+                .map(|s| (s.timeout_ms / 1000) as i32)
+                .filter(|v| (2..=60).contains(v))
+                .unwrap_or(p.timeout);
+            let slew = actual
+                .map(|s| s.slew)
+                .filter(|v| (1..=100).contains(v))
+                .unwrap_or(p.slew);
+            exp(format!(
+                "ir_pi_cfg {} {} {} {} {} {} {:.3} {:.3} {} {}",
+                e.cam_sel,
+                p.x,
+                p.y,
+                p.target * 100,
+                p.cutoff * 100,
+                p.max_duty,
+                p.kp as f64 / 1000.0,
+                p.ki as f64 / 1000.0,
+                timeout,
+                slew
+            ))
+        }
+        "exp.cam_pi_start" => {
+            if !e.camera[e.cam_sel]
+                .pi_status
+                .as_ref()
+                .is_some_and(|s| s.configured && s.point_feedback)
+            {
+                return Err("Set config and confirm point-feedback support on the updated EXP firmware first".into());
+            }
+            exp(format!("ir_temp_start {}", e.cam_sel))
+        }
+        "exp.cam_pi_stop" => exp(format!("ir_temp_stop {}", e.cam_sel)),
+        "exp.cam_pi_status" => exp(format!("ir_temp_status {}", e.cam_sel)),
+        "exp.cam_monitor_interval_set" => exp(format!(
+            "camera_monitor_period {} {}",
+            e.cam_sel,
+            e.camera[e.cam_sel].monitor_interval_s.clamp(1, 3600)
+        )),
         "exp.cam_monitor_start" => exp(format!("camera_monitor {} 1", e.cam_sel)),
         "exp.cam_monitor_stop" => exp(format!("camera_monitor {} 0", e.cam_sel)),
         "exp.cam_capture" => exp(format!("camera_capture {}", e.cam_sel)),
-        "exp.cam_status" => exp(format!("camera_status {}", e.cam_sel)),
+        "exp.cam_status" | "exp.cam_image_info" => exp(format!("camera_status {}", e.cam_sel)),
         "exp.cam_temp" => {
             let c = &e.camera[e.cam_sel];
             c.point_region()
@@ -1912,6 +2020,85 @@ fn status_word<'a>(line: &'a str, key: &str) -> Option<&'a str> {
         .find_map(|part| part.strip_prefix(&prefix))
 }
 
+fn apply_ir_pi_reply(s: &mut Sim, command: &str, text: &str) {
+    if !command.starts_with("exp_run ir_pi_cfg ") && !command.starts_with("exp_run ir_temp_status ")
+    {
+        return;
+    }
+    let channel = command
+        .split_whitespace()
+        .nth(2)
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|v| *v < 2);
+    let Some(channel) = channel else {
+        return;
+    };
+    for line in text.lines() {
+        if status_u32(line, "channel") != Some(channel as u32) {
+            continue;
+        }
+        if line.starts_with("IR_PI_CONFIG ") {
+            let Some(target) = status_value(line, "target_cC") else {
+                continue;
+            };
+            let a = s.exp.camera[channel]
+                .pi_status
+                .get_or_insert_with(Default::default);
+            a.configured = status_u32(line, "configured") == Some(1);
+            let new_x = status_value(line, "x").unwrap_or(0);
+            let new_y = status_value(line, "y").unwrap_or(0);
+            if a.x != new_x || a.y != new_y {
+                a.reference = None;
+            }
+            a.x = new_x;
+            a.y = new_y;
+            a.point_feedback = status_word(line, "feedback") == Some("MONITOR_POINT")
+                && (0..32).contains(&a.x)
+                && (0..24).contains(&a.y);
+            a.target_centi = target;
+            a.cutoff_centi = status_value(line, "cutoff_cC").unwrap_or(0);
+            a.max_duty = status_value(line, "max_pct").unwrap_or(0);
+            a.kp = status_value(line, "kp_milli").unwrap_or(0);
+            a.ki = status_value(line, "ki_milli").unwrap_or(0);
+            a.timeout_ms = status_u32(line, "timeout_ms").unwrap_or(0);
+            a.slew = status_value(line, "slew_pct_s").unwrap_or(0);
+        } else if line.starts_with("IR_PI_SAMPLE ") {
+            let Some(phase) = status_u32(line, "phase").filter(|v| *v <= 4) else {
+                continue;
+            };
+            let a = s.exp.camera[channel]
+                .pi_status
+                .get_or_insert_with(Default::default);
+            a.phase = phase as u8;
+            a.reason = status_word(line, "reason").unwrap_or("UNKNOWN").into();
+            if a.reason == "LED_ERROR" {
+                if let Some(cause) = status_word(line, "ir_reason").filter(|v| *v != "NONE") {
+                    a.reason = cause.into();
+                }
+            }
+            a.reference = if status_u32(line, "valid") == Some(1) {
+                status_value(line, "point_cC")
+            } else {
+                None
+            };
+            a.minimum = if status_u32(line, "valid") == Some(1) {
+                status_value(line, "min_cC")
+            } else {
+                None
+            };
+            a.maximum = if status_u32(line, "valid") == Some(1) {
+                status_value(line, "max_cC")
+            } else {
+                None
+            };
+            a.monitor_seq = status_u32(line, "monitor_seq").unwrap_or(0);
+            a.requested = status_u32(line, "requested_pct").unwrap_or(0).min(100) as u8;
+            a.applied = status_u32(line, "applied_pct").unwrap_or(0).min(100) as u8;
+            s.exp.camera[channel].pi_watch = matches!(phase, 1..=3);
+        }
+    }
+}
+
 fn apply_camera_reply(s: &mut Sim, command: &str, text: &str) {
     for line in text.lines() {
         if let Some(i) = status_u32(line, "buffer").filter(|v| *v < 2) {
@@ -1951,6 +2138,18 @@ fn apply_camera_reply(s: &mut Sim, command: &str, text: &str) {
                 if result != "QUEUED" {
                     s.live.cam_wait[camera] = None;
                 }
+            }
+        }
+    } else if op == "camera_monitor_period" {
+        if let Some(line) = text
+            .lines()
+            .find(|l| l.starts_with("CAMERA_MONITOR_CONFIG "))
+        {
+            if status_u32(line, "camera") == Some(camera as u32)
+                && status_word(line, "result") == Some("OK")
+            {
+                s.exp.camera[camera].monitor_period_ms =
+                    status_u32(line, "period_ms").filter(|ms| (1000..=3_600_000).contains(ms));
             }
         }
     } else if op == "camera_monitor" {
@@ -1997,6 +2196,12 @@ fn apply_camera_reply(s: &mut Sim, command: &str, text: &str) {
             c.actual_hz = hz as i32;
             c.confirmed = true;
         }
+        if let Some(v) = status_value(line, "emissivity_milli") {
+            c.actual_emissivity = Some(v);
+        }
+        if status_u32(line, "op") == Some(2) {
+            c.image_result = status_word(line, "result").map(str::to_owned);
+        }
         if let Some(v) = status_value(line, "initialized") {
             c.initialized = v != 0;
         }
@@ -2015,6 +2220,12 @@ fn apply_camera_reply(s: &mut Sim, command: &str, text: &str) {
         let monitor_line = text.lines().find(|l| {
             l.starts_with("CAMERA_MONITOR ") && status_u32(l, "camera") == Some(camera as u32)
         });
+        if let Some(ms) = monitor_line
+            .and_then(|l| status_u32(l, "period_ms"))
+            .filter(|ms| (1000..=3_600_000).contains(ms))
+        {
+            c.monitor_period_ms = Some(ms);
+        }
         c.monitor_enabled = monitor_line
             .and_then(|l| status_value(l, "enabled"))
             .map(|v| v != 0);
@@ -2032,6 +2243,27 @@ fn apply_camera_reply(s: &mut Sim, command: &str, text: &str) {
                     return None;
                 }
                 Some(crate::sim::CameraMonitor {
+                    point: if status_u32(l, "point_valid") == Some(1) {
+                        status_value(l, "point_cC")
+                            .zip(status_u32(l, "point_x"))
+                            .zip(status_u32(l, "point_y"))
+                            .filter(|((t, x), y)| {
+                                *x < 32 && *y < 24 && (-32768..=32767).contains(t)
+                            })
+                            .map(|((t, x), y)| (t, x as u8, y as u8))
+                    } else {
+                        None
+                    },
+                    minimum: status_value(l, "min_cC")
+                        .zip(status_u32(l, "min_x"))
+                        .zip(status_u32(l, "min_y"))
+                        .filter(|((t, x), y)| {
+                            *x < 32
+                                && *y < 24
+                                && (-32768..=32767).contains(t)
+                                && status_value(l, "max_cC").is_some_and(|max| *t <= max)
+                        })
+                        .map(|((t, x), y)| (t, x as u8, y as u8)),
                     valid: status_value(l, "valid")? == 1,
                     error: status_value(l, "error")?,
                     sequence: status_u32(l, "seq")?,
@@ -2141,6 +2373,76 @@ mod ir_camera_tests {
         assert!(s.exp.camera[0].monitor.is_none());
         apply_camera_reply(&mut s, "exp_run camera_status 0", base); // old firmware
         assert!(s.exp.camera[0].monitor.is_none());
+    }
+
+    #[test]
+    fn monitor_minimum_comes_from_matching_frame_and_valid_coordinates() {
+        let mut s = Sim::new();
+        let base="CAMERA camera=1 initialized=1 result=OK\nCAMERA_MONITOR camera=1 valid=1 running=0 enabled=1 seq=7 max_cC=4100 mean_cC=1400 x=31 y=0 error=0 period_ms=10000";
+        apply_camera_reply(
+            &mut s,
+            "exp_run camera_status 1",
+            &format!("{base} min_cC=-1300 min_x=0 min_y=23"),
+        );
+        let m = s.exp.camera[1].monitor.as_ref().unwrap();
+        assert_eq!(m.minimum, Some((-1300, 0, 23)));
+        assert_eq!(m.sequence, 7);
+        assert!(s.exp.camera[0].monitor.is_none());
+        for fields in [
+            "",
+            " min_cC=-1300 min_x=32 min_y=23",
+            " min_cC=-1300 min_x=0 min_y=24",
+            " min_cC=4200 min_x=0 min_y=0",
+            " min_cC=-1300 min_x=0",
+        ] {
+            apply_camera_reply(
+                &mut s,
+                "exp_run camera_status 1",
+                &format!("{base}{fields}"),
+            );
+            assert_eq!(s.exp.camera[1].monitor.as_ref().unwrap().minimum, None);
+        }
+    }
+
+    #[test]
+    fn monitor_interval_draft_is_not_applied_until_confirmed_by_exp() {
+        let mut s = Sim::new();
+        s.exp.cam_sel = 1;
+        s.live.mode = Mode::Console;
+        s.enter_live();
+        assert!(is_local("exp.cam_monitor_interval"));
+        s.set_num("exp.cam_monitor_interval", 45);
+        assert_eq!(s.exp.camera[1].monitor_interval_s, 45);
+        assert_eq!(s.exp.camera[1].monitor_period_ms, None);
+        assert_eq!(
+            plan(&mut s, "exp.cam_monitor_interval_set", &Act::Run).unwrap()[0].text,
+            "exp_run camera_monitor_period 1 45"
+        );
+        assert_eq!(s.exp.camera[1].monitor_period_ms, None);
+        apply_camera_reply(
+            &mut s,
+            "exp_run camera_monitor_period 1 45",
+            "CAMERA_MONITOR_CONFIG camera=0 period_ms=45000 result=OK",
+        );
+        assert_eq!(s.exp.camera[1].monitor_period_ms, None);
+        apply_camera_reply(
+            &mut s,
+            "exp_run camera_monitor_period 1 45",
+            "CAMERA_MONITOR_CONFIG camera=1 period_ms=45000 result=INVALID",
+        );
+        assert_eq!(s.exp.camera[1].monitor_period_ms, None);
+        apply_camera_reply(
+            &mut s,
+            "exp_run camera_monitor_period 1 45",
+            "CAMERA_MONITOR_CONFIG camera=1 period_ms=45000 result=OK",
+        );
+        assert_eq!(s.exp.camera[1].monitor_period_ms, Some(45000));
+        assert_eq!(s.exp.camera[0].monitor_period_ms, None);
+        s.set_num("exp.cam_monitor_interval", 60);
+        apply_camera_reply(&mut s,"exp_run camera_status 1",
+            "CAMERA camera=1 initialized=1 result=OK\nCAMERA_MONITOR camera=1 enabled=1 running=0 period_ms=45000 valid=0 seq=0");
+        assert_eq!(s.exp.camera[1].monitor_interval_s, 60); // polling preserves draft
+        assert_eq!(s.exp.camera[1].monitor_period_ms, Some(45000));
     }
 
     #[test]
@@ -3981,6 +4283,9 @@ pub fn apply(s: &mut Sim, d: Done) {
                         camera.monitor = None;
                         camera.monitor_enabled = None;
                         camera.monitor_running = false;
+                        camera.monitor_period_ms = None;
+                        camera.pi_status = None;
+                        camera.pi_watch = false;
                         camera.peak = None;
                         camera.temp_centi = None;
                         camera.mean_centi = None;
@@ -4199,6 +4504,7 @@ pub fn apply(s: &mut Sim, d: Done) {
             }
             if !r.is_err() {
                 if let Some((0, text)) = proto::dec_exp_text(&r.payload) {
+                    apply_ir_pi_reply(s, &cmd.text, &text);
                     if cmd.text == "exp_run pump_type_get" {
                         if text.contains("Pump type: lowdriver") {
                             s.exp.u11.ptype = 0;
@@ -4774,5 +5080,91 @@ mod pdu_status_tests {
         let n = r.payload.len();
         r.payload[n - 1] = 1;
         assert_eq!(decode(&mut s, &proto::pwr_stat(), &r).0, Level::Err);
+    }
+}
+
+#[cfg(test)]
+mod heating_pi_tests {
+    use super::*;
+    fn receive(s: &mut Sim, channel: usize, phase: u8, reason: &str) {
+        let text=format!("IR_PI_CONFIG channel={channel} configured=1 feedback=MONITOR_POINT x=10 y=12 target_cC=4000 cutoff_cC=6000 max_pct=25 kp_milli=1000 ki_milli=10 timeout_ms=30000 slew_pct_s=5\nIR_PI_SAMPLE channel={channel} phase={phase} reason={reason} valid=1 point_cC=2700 point_x=10 point_y=12 min_cC=2500 max_cC=3500 min_x=31 min_y=23 monitor_seq=7 sample_ms=1000 requested_pct=15 applied_pct=14");
+        let mut payload = vec![0];
+        payload.extend_from_slice(&(text.len() as u16).to_le_bytes());
+        payload.extend_from_slice(text.as_bytes());
+        apply(
+            s,
+            Done {
+                cmd: Some(proto::exp_run(&format!("ir_temp_status {channel}"))),
+                why: Why::Action("exp.cam_pi_status".into()),
+                state: None,
+                result: Ok(Reply {
+                    ack: 2,
+                    code: 12,
+                    payload,
+                    text: String::new(),
+                    ok: true,
+                    tx: String::new(),
+                    rx: String::new(),
+                    ms: 0,
+                }),
+            },
+        );
+    }
+    #[test]
+    fn heating_settings_and_commands_are_independent_per_camera_in_live_mode() {
+        for mode in [Mode::Console, Mode::Rs422] {
+            let mut s = Sim::new();
+            s.live.mode = mode;
+            s.enter_live();
+            for (channel, target) in [(0, 40), (1, 50)] {
+                s.exp.cam_sel = channel;
+                s.set_num("exp.cam_pi_target", target);
+                s.set_num("exp.cam_pi_kp", 1250);
+                assert_eq!(s.exp.camera[channel].pi_draft.target, target);
+                assert!(s.exp.camera[channel].pi_status.is_none());
+                assert_eq!(s.live.pending, 0);
+                let mut config_commands = plan(&mut s, "exp.cam_pi_set", &Act::Run).unwrap();
+                assert_eq!(config_commands.len(), 1); // Set never starts heating.
+                let command = config_commands.remove(0);
+                assert_eq!((command.ty, command.addr), (2, 12));
+                assert_eq!(
+                    command.text,
+                    format!(
+                        "exp_run ir_pi_cfg {channel} 0 0 {} 6000 25 1.250 0.010 30 5",
+                        target * 100
+                    )
+                );
+                assert!(plan(&mut s, "exp.cam_pi_start", &Act::Run).is_err());
+                receive(&mut s, channel, 0, "NONE");
+                s.exp.camera[channel].pi_draft.x = 20;
+                s.exp.camera[channel].pi_draft.y = 21;
+                s.set_num("exp.cam_pi_target", target + 1);
+                let start_commands = plan(&mut s, "exp.cam_pi_start", &Act::Run).unwrap();
+                assert_eq!(start_commands.len(), 1); // Start never sends edited drafts.
+                assert_eq!(
+                    start_commands[0].text,
+                    format!("exp_run ir_temp_start {channel}")
+                );
+                assert_eq!(s.exp.camera[channel].pi_status.as_ref().unwrap().x, 10);
+                s.set_num("exp.cam_pi_target", target);
+                assert_eq!(
+                    plan(&mut s, "exp.cam_pi_stop", &Act::Run).unwrap()[0].text,
+                    format!("exp_run ir_temp_stop {channel}")
+                );
+                receive(&mut s, channel, 3, "NONE");
+                let a = s.exp.camera[channel].pi_status.as_ref().unwrap();
+                assert_eq!(a.minimum, Some(2500));
+                assert_eq!(a.reference, Some(2700));
+                assert_eq!((a.x, a.y), (10, 12));
+                assert_eq!(a.applied, 14);
+                assert!(s.exp.camera[channel].pi_watch);
+                assert_eq!(s.exp.camera[channel].pi_draft.target, target); // readback never overwrites edits
+            }
+            receive(&mut s, 0, 4, "CAMERA_ERROR");
+            assert_eq!(s.exp.camera[0].pi_status.as_ref().unwrap().phase, 4);
+            assert!(!s.exp.camera[0].pi_watch && s.exp.camera[1].pi_watch);
+            receive(&mut s, 1, 0, "NONE");
+            assert!(!s.exp.camera[1].pi_watch);
+        }
     }
 }

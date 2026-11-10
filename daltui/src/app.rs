@@ -228,6 +228,7 @@ pub struct State {
     pub rtc_edit: Option<String>,
     pub pc_name_edit: Option<String>,
     pub pwm_edit: Option<String>,
+    pub point_edit: Option<(usize, String, bool)>,
     pub num_edit: Option<(&'static str, String)>,
     pub num_edit_replace: bool,
     pub choice_edit: Option<(&'static str, usize)>,
@@ -580,6 +581,7 @@ impl State {
             rtc_edit: None,
             pc_name_edit: None,
             pwm_edit: None,
+            point_edit: None,
             num_edit: None,
             num_edit_replace: false,
             choice_edit: None,
@@ -1042,6 +1044,53 @@ impl State {
             }
             return;
         }
+        if let Some((camera, buf, replace)) = self.point_edit.as_mut() {
+            let camera = *camera;
+            match k.code {
+                KeyCode::Esc => self.point_edit = None,
+                KeyCode::Enter => {
+                    let values: Option<Vec<i32>> = buf
+                        .split(|ch: char| {
+                            ch == ',' || ch == ';' || ch == '(' || ch == ')' || ch.is_whitespace()
+                        })
+                        .filter(|v| !v.is_empty())
+                        .map(|v| v.parse::<i32>().ok())
+                        .collect();
+                    if let Some(v) = values.filter(|v| {
+                        v.len() == 2 && (0..32).contains(&v[0]) && (0..24).contains(&v[1])
+                    }) {
+                        self.sim.exp.camera[camera].pi_draft.x = v[0];
+                        self.sim.exp.camera[camera].pi_draft.y = v[1];
+                        self.point_edit = None;
+                    } else {
+                        self.push_local(Sub::Exp, Level::Err, "Enter x,y with x=0-31 and y=0-23");
+                    }
+                }
+                KeyCode::Backspace => {
+                    if *replace {
+                        buf.clear();
+                        *replace = false;
+                    } else {
+                        buf.pop();
+                    }
+                }
+                KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                    buf.clear();
+                    *replace = false;
+                }
+                KeyCode::Char(ch)
+                    if (ch.is_ascii_digit() || ",; ()-.".contains(ch)) && buf.len() < 24 =>
+                {
+                    if *replace {
+                        buf.clear();
+                        *replace = false;
+                    }
+                    buf.push(ch);
+                }
+                _ => {}
+            }
+            return;
+        }
         if let Some((id, buf)) = self.num_edit.as_mut() {
             let id = *id;
             match k.code {
@@ -1327,6 +1376,18 @@ impl State {
                     .live
                     .send(crate::proto::exp_run(&command), crate::link::Why::Refresh);
             }
+            if self.page[si] == 8 {
+                for camera in 0..2 {
+                    self.sim.live.send(
+                        crate::proto::exp_run(&format!("ir_temp_status {camera}")),
+                        crate::link::Why::Refresh,
+                    );
+                    self.sim.live.send(
+                        crate::proto::exp_run(&format!("camera_status {camera}")),
+                        crate::link::Why::Refresh,
+                    );
+                }
+            }
             if self.page[si] == 6 {
                 self.sim
                     .live
@@ -1423,7 +1484,11 @@ impl State {
                 }
             }
             Kind::Action => {
-                if c.id == "exp.burn_request" {
+                if c.id == "exp.cam_pi_point" {
+                    let camera = self.sim.exp.cam_sel;
+                    let p = &self.sim.exp.camera[camera].pi_draft;
+                    self.point_edit = Some((camera, format!("{},{}", p.x, p.y), true));
+                } else if c.id == "exp.burn_request" {
                     self.begin_burn_request();
                 } else if c.id == "obc.rtc_set" {
                     self.rtc_edit = Some(crate::sim::civil(self.sim.rtc_now()));
@@ -1471,6 +1536,92 @@ mod data_transfer_editor_tests {
             assert_eq!(st.sim.transfer.index, u32::MAX);
             assert!(!st.sim.transfer.busy);
             assert!(st.sim.transfer.selected.is_none());
+        }
+    }
+}
+
+#[cfg(test)]
+mod camera_point_editor_tests {
+    use super::*;
+    #[test]
+    fn point_editor_stages_coordinates_per_camera_without_sending() {
+        for mode in [Mode::Console, Mode::Rs422] {
+            let mut st = State::new();
+            st.tab = Tab::Exp;
+            st.page[Sub::Exp.idx()] = 8;
+            st.sim.live.mode = mode;
+            st.sim.enter_live();
+            let i = Sub::Exp
+                .controls(8)
+                .iter()
+                .position(|c| c.id == "exp.cam_pi_point")
+                .unwrap();
+            for (camera, text, expected) in [(0, "10,12", (10, 12)), (1, "31,23", (31, 23))] {
+                st.sim.exp.cam_sel = camera;
+                st.activate(Sub::Exp, i, 0, false);
+                for ch in text.chars() {
+                    st.on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+                }
+                st.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+                assert!(st.point_edit.is_none());
+                let d = &st.sim.exp.camera[camera].pi_draft;
+                assert_eq!((d.x, d.y), expected);
+                assert!(st.sim.exp.camera[camera].pi_status.is_none());
+                assert_eq!(st.sim.live.pending, 0);
+                assert!(
+                    crate::live::plan(&mut st.sim, "exp.cam_pi_start", &crate::live::Act::Run)
+                        .is_err()
+                );
+                st.activate(Sub::Exp, i, 0, false);
+                for ch in "32,0".chars() {
+                    st.on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+                }
+                st.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+                assert!(st.point_edit.is_some());
+                st.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+                let d = &st.sim.exp.camera[camera].pi_draft;
+                assert_eq!((d.x, d.y), expected);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod heating_pi_editor_tests {
+    use super::*;
+    #[test]
+    fn keyboard_edits_pi_settings_offline_in_each_camera_column() {
+        for mode in [Mode::Console, Mode::Rs422] {
+            let mut st = State::new();
+            st.tab = Tab::Exp;
+            st.page[Sub::Exp.idx()] = 8;
+            st.sim.live.mode = mode;
+            st.sim.enter_live();
+            for camera in 0..2 {
+                st.sim.exp.cam_sel = camera;
+                for (id, value) in [
+                    ("exp.cam_pi_target", "45"),
+                    ("exp.cam_pi_ki", "50"),
+                    ("exp.cam_pi_cutoff", "65"),
+                ] {
+                    let i = Sub::Exp
+                        .controls(8)
+                        .iter()
+                        .position(|c| c.id == id)
+                        .unwrap();
+                    st.activate(Sub::Exp, i, 0, false);
+                    for ch in value.chars() {
+                        st.on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+                    }
+                    st.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+                    assert!(st.num_edit.is_none());
+                    assert!(
+                        matches!(st.sim.value(id),Val::Num(v) if v==value.parse::<i32>().unwrap())
+                    );
+                    assert!(st.sim.exp.camera[camera].pi_status.is_none());
+                    assert_eq!(st.sim.live.pending, 0);
+                }
+            }
         }
     }
 }

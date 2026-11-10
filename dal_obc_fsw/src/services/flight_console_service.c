@@ -1086,6 +1086,15 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         *type = 2; *addr = BEE_DAL_EXP_RUN; *length = (uint16_t)n;
         return 0;
     }
+    else if (!strcmp(cmd, "exp_camera_monitor_period")) {
+        uint32_t camera, seconds;
+        if (number(token(&save), 1, &camera) || number(token(&save), 3600, &seconds) ||
+            seconds<1 || token(&save)) return -1;
+        int n=snprintf((char *)payload,96,"camera_monitor_period %" PRIu32 " %" PRIu32,camera,seconds);
+        if (n<=0 || n>95) return -1;
+        *type=2; *addr=BEE_DAL_EXP_RUN; *length=(uint16_t)n;
+        return 0;
+    }
     else if (!strcmp(cmd, "exp_run")) {
         if (!save) return -1;
         while (*save == ' ' || *save == '\t') ++save;
@@ -1759,6 +1768,7 @@ static void handle_client(int fd)
                            "rba_stat [get] (both motors and four optical limits)\n"
                            "tm_get | tm_obc_get\n"
                            "exp_ping | exp_tlm <section> | exp_run <EXP command>\n"
+                           "exp_camera_monitor_period <0|1> <seconds:1-3600>\n"
                            "burn_cfg_set <0|1> <duty_pct|burn_time_ms|max_total_current_ma> <value> (EXP 02/0C)\n"
                            "exp_csp_get <table> <field> | exp_csp_set 5 <field> <value...>\n"
                            "exp_csp_run <EXP command> | exp_csp_refresh 0 | exp_csp_result <ticket>\n"
@@ -1772,7 +1782,7 @@ static void handle_client(int fd)
                            "raw <type> <address> [byte ...] | debug_handoff yes\n"
                            "Values accept decimal or 0x hex.";
         if (json) {
-            char out[4096] = "{\"ok\":true,\"help\":";
+            char out[8192] = "{\"ok\":true,\"help\":";
             size_t used = strlen(out);
             put_json_string(out, sizeof(out), &used, help);
             append(out, sizeof(out), &used, "}\n");

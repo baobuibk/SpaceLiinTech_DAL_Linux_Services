@@ -257,6 +257,10 @@ pub fn status_lines(mut lines: Vec<Line<'static>>) -> Vec<Line<'static>> {
     for line in &mut lines {
         line.style = line.style.fg(Color::White);
         for span in &mut line.spans {
+            // Section dividers use the same dim style as control groups.
+            if span.style.fg == Some(Color::DarkGray) && span.content.starts_with("─ ") {
+                continue;
+            }
             span.style = span
                 .style
                 .fg(status_value_color(&span.content, span.style.fg));
@@ -322,6 +326,9 @@ pub fn draw(f: &mut Frame, st: &mut State) {
     }
     if let Some(value) = &st.pc_name_edit {
         draw_pc_name_editor(f, area, value);
+    }
+    if let Some((_, value, replace)) = &st.point_edit {
+        draw_point_editor(f, area, value, *replace);
     }
     if let Some(value) = &st.pwm_edit {
         draw_pwm_editor(f, area, value);
@@ -470,6 +477,29 @@ fn draw_choice_editor(f: &mut Frame, area: Rect, id: &str, draft: usize) {
         ),
         r,
     );
+}
+
+fn draw_point_editor(f: &mut Frame, area: Rect, value: &str, replace: bool) {
+    let w = 54.min(area.width);
+    let h = 8.min(area.height);
+    let rect = Rect::new(
+        area.x + (area.width - w) / 2,
+        area.y + (area.height - h) / 2,
+        w,
+        h,
+    );
+    let lines = vec![
+        Line::raw(" Point (x,y): x=0-31, y=0-23"),
+        Line::raw(""),
+        Line::from(txt(
+            format!(" [{value}]{}", if replace { "" } else { "_" }),
+            Color::Green,
+        )),
+        Line::raw(" Enter: save draft   Esc: cancel"),
+        Line::raw(" Set config sends the point to EXP."),
+    ];
+    f.render_widget(Clear, rect);
+    control_panel(f, rect, "Edit point", lines);
 }
 
 fn draw_pwm_editor(f: &mut Frame, area: Rect, value: &str) {
@@ -926,6 +956,10 @@ mod camera_layout_tests {
             txt("ERROR capture failed", Color::Yellow),
             txt("warning", Color::White),
             txt("51 dec", Color::White),
+            txt("─ Config ─────────", Color::DarkGray),
+            txt("ready", Color::Green),
+            txt("disabled", Color::Yellow),
+            txt("#5 saved", Color::Green),
         ])]);
         let colors: Vec<_> = lines[0].spans.iter().map(|s| s.style.fg.unwrap()).collect();
         assert_eq!(
@@ -935,9 +969,57 @@ mod camera_layout_tests {
                 Color::Indexed(153),
                 Color::Red,
                 Color::Yellow,
-                Color::White
+                Color::White,
+                Color::DarkGray,
+                Color::Indexed(153),
+                Color::Yellow,
+                Color::Indexed(153),
             ]
         );
+    }
+
+    #[test]
+    fn heating_pair_actual_status_and_controls_are_visible_independently() {
+        let mut st = State::new();
+        st.tab = Tab::Exp;
+        st.page[Sub::Exp.idx()] = 8;
+        for camera in 0..2 {
+            st.sim.exp.camera[camera].pi_status = Some(crate::sim::IrPiStatus {
+                configured: true,
+                point_feedback: true,
+                x: 10,
+                y: 12,
+                phase: if camera == 0 { 3 } else { 4 },
+                reason: if camera == 0 { "NONE" } else { "CAMERA_ERROR" }.into(),
+                target_centi: 4000 + camera as i32 * 1000,
+                applied: if camera == 0 { 10 } else { 0 },
+                ..Default::default()
+            });
+        }
+        st.on_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::End,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        let mut terminal = Terminal::new(TestBackend::new(120, 46)).unwrap();
+        terminal.draw(|f| draw(f, &mut st)).unwrap();
+        let b = terminal.backend().buffer();
+        let text: String = (0..46)
+            .map(|y| (0..120).map(|x| b[(x, y)].symbol()).collect::<String>() + "\n")
+            .collect();
+        for label in [
+            "40.0 C / 10%",
+            "50.0 C / 0%",
+            "RUN / MON OFF",
+            "FAULT CAMERA_ERROR",
+        ] {
+            assert!(text.contains(label), "missing {label}\n{text}");
+        }
+        for label in ["Set config", "Start", "Stop"] {
+            assert!(
+                text.contains(label),
+                "missing active-panel control {label}\n{text}"
+            );
+        }
     }
 
     #[test]
@@ -968,10 +1050,11 @@ mod camera_layout_tests {
             })
             .collect();
         for label in [
-            "Point (x,y,d)",
-            "Point center",
-            "Point max / avg",
-            "Measure temperature",
+            "Min/avg/max",
+            "Point / temp",
+            "Target/duty",
+            "Point (x,y)",
+            "Set config",
         ] {
             assert_eq!(text.matches(label).count(), 2, "missing {label}\n{text}");
         }

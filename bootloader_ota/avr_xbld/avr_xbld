@@ -8,7 +8,7 @@ import shlex
 import sys
 import time
 
-from boot_host import APP_LIMIT, BOOT_START, HW_ID, META_ADDR, Link, encode_frame, read_hex, validate_package
+from boot_host import APP_LIMIT, BOOT_START, HW_ID, META_ADDR, CommandError, Link, encode_frame, read_hex, validate_package
 
 
 DEFAULT_PORT = "/dev/ttyS3"
@@ -148,7 +148,26 @@ def request_bootloader(port):
     port.flush()
     # The command resets without a text reply after committing the EEPROM request.
     time.sleep(0.15)
-    return wait_for_bootloader(port, "text bootloader command")
+    try:
+        return wait_for_bootloader(port, "text bootloader command")
+    except CommandError as error:
+        if error.status != 2:
+            raise
+        # Older released PDU images ignore CLI text on USART0. They answer
+        # bhold with BAD_ARG and implement xTP ping/reboot instead. Confirm
+        # mode=app before sending the legacy reboot; never bypass bhold.
+        link = boot_link(port, timeout=1)
+        try:
+            info = link.command(0x02, "ping 0")
+        except (OSError, ValueError, RuntimeError, TimeoutError) as probe_error:
+            raise error from probe_error
+        if info.get("mode") != "app":
+            raise error
+        print("  Legacy PDU application detected; entering bootloader via xTP reboot 0...")
+        link.command(0x04, "reboot 0")
+        # Legacy app delays reset by 100 ms so its response can drain.
+        time.sleep(0.2)
+        return wait_for_bootloader(port, "legacy xTP reboot")
 
 
 def request_bootloader_modbus(port, slave):
@@ -248,7 +267,14 @@ def execute(command, operands, options, catalog):
             return catalog
         if command == "flash":
             print(f"  Entering bootloader via {options.entry}...")
-            link = enter_bootloader(port, options)
+            try:
+                link = enter_bootloader(port, options)
+            except (OSError, ValueError, RuntimeError, TimeoutError) as error:
+                raise RuntimeError(
+                    f"Firmware flash NOT started: bootloader entry failed ({error}). "
+                    "No erase or write commands were sent in this attempt. "
+                    "Run 'bootinfo', 'status' and 'ping' for diagnosis."
+                ) from error
         else:
             link = boot_link(port)
             geometry(link)
@@ -272,7 +298,13 @@ def execute(command, operands, options, catalog):
             save_state(path, "verifying")
             print("  Verified:", link.command(0x42, "bverify 0"))
             save_state(path, "verified")
-            link.command(0x43, "bjump 0")
+            print("  [OK] Firmware flashed successfully: written and CRC verified.")
+            try:
+                link.command(0x43, "bjump 0")
+            except (OSError, ValueError, RuntimeError, TimeoutError) as error:
+                print(f"  [WARN] Firmware flash succeeded, but application start was not confirmed: {error}")
+                print("  Check 'status' and 'bootinfo', then retry 'jump'; use 'ping' to check the application.")
+                return catalog
             save_state(path, "ok")
             print("  [OK] Application started")
         elif command == "verify":

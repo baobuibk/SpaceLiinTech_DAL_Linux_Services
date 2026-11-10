@@ -327,8 +327,8 @@ dialog is open. The Overview Burn request shortcut uses the same dialog.
 
 With EXP firmware build 456 or later, use **Start monitor temp** and
 **Stop monitor temp** for each camera in EXP > IR Camera. Monitoring defaults to
-OFF after boot, configuration and Initialize. When started, EXP's Camera worker
-samples that initialized camera on a 10-second target cadence independently of DALTUI.
+OFF after boot and reconfiguration. Start accepted during Initialize is preserved. When started, EXP's Camera worker
+samples that initialized camera at the configured interval (10 seconds by default) independently of DALTUI.
 Stop prevents new samples and cancels the active monitor read at the next I2C/conversion boundary (`stopping...`, then `stopped`); it preserves the last successful temperatures. Capture image can queue behind an in-progress monitor read; the
 monitor no longer causes an immediate BUSY refusal. Capture and point requests run
 before the next periodic sample, so monitoring can remain enabled. The last measured values remain visible.
@@ -337,7 +337,7 @@ Existing branch-enable/address rules apply: enable both branches only with
 verified distinct sensor addresses. Configure and Initialize each camera first.
 
 Run DALTUI with `--poll` to retrieve `camera_status 0/1` each housekeeping round.
-EXP > IR Camera shows `Auto monitor`, `Max temperature`, `Max position`, and `Average temp`.
+EXP > IR Camera starts with `Auto monitor`, `Average temp`, `Max temp / pos`, and `Min temp / pos`, in that order.
 Whole-frame statistics follow the latest acquisition; point/window results and saved image IDs are displayed separately.
 The last successful temperatures stay visible regardless of age. Status reports
 initialization, disabled I2C buffer, sensor restart, or read errors directly;
@@ -441,3 +441,43 @@ The window clips to x=0..31 and y=0..23. Changing draft coordinates preserves th
 previous result and its measured coordinates until a new request completes.
 The former separate Measure max/Measure average actions and width/height ROI CLI
 are removed. Whole-frame statistics and retained image IDs remain separate from point results.
+
+### IR monitor update interval
+
+Each IR Camera control provides **Monitor interval [EDIT]** (whole seconds,
+1–3600, default 10) and **Set monitor interval [RUN]**. Editing changes only the
+local draft; Set sends `camera_monitor_period <camera> <seconds>` through EXP_RUN
+and reads back `period_ms`. Auto monitor shows the actual interval from EXP.
+The value can change while monitoring or saving an image, without reinitializing
+or stopping. Each camera has an independent interval. It is runtime-only and
+returns to 10 seconds on EXP restart/Reset defaults; Initialize and Start/Stop
+preserve it. Requires EXP build 460 or later. It does not change sensor refresh
+rate or DALTUI housekeeping polling. The next read is scheduled a full new
+interval from Set; active acquisition is allowed to finish.
+
+### IR camera point-temperature PI heating
+
+Requires EXP build 464+. Camera 0 controls LED 0; Camera 1 controls LED 1.
+Both Control and Status cards follow Config → Capture image → Temperature control.
+
+1. Enable 12V_EXP and the camera I2C buffer; apply camera settings and initialize.
+2. Edit Point (x,y), Target temp, Overtemp, PI max duty, PI Kp and PI Ki.
+   Coordinates are zero-based: x=0..31, y=0..23. Gains use milli units (1000=1.000).
+3. Press **Set config** to send the draft to EXP. This does not start heating.
+4. Press **Start** to immediately request heating with the confirmed configuration.
+   Start never sends an edited draft. It enables monitoring and waits for a fresh
+   matching point sample before applying nonzero duty.
+5. **Stop** stops only this pair's LED. Monitoring and the other pair continue.
+   Stop and wait for STOPPED before applying another configuration.
+
+Feedback is the exact configured pixel in the existing monitor frame; global
+minimum/average/maximum remain available. The same frame's global maximum trips
+Overtemp. Point changes invalidate the old point until a matching frame arrives.
+Status shows confirmed settings, independently of unsent edits.
+Monitor interval defaults to 10s; the console can change it with
+`exp_camera_monitor_period <camera> <seconds>`. The UI preserves confirmed
+feedback timeout/rise limit when applying settings (otherwise defaults 30s/5% per s).
+Timeout must exceed interval + 1s and actual acquisition latency.
+Camera errors, stopped monitoring, feedback timeout, power faults and overheating
+turn output off. Profiles are RAM-only. Closing DALTUI or stopping OBC FSW does
+not stop heating; send Stop to each active pair.

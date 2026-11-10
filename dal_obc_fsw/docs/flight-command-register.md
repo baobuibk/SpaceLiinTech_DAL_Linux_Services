@@ -93,7 +93,7 @@ The older board/group `sen_stat` syntax below remains the separate `01/07` exten
 | `exp_csp_snapshot <0\|2\|3\|6\|12>` | `02/0F` | U8 RPARAM table ID | UTF-8 JSON cache envelope | Reads cached EXP identity, sensor, heater profile status, inventory, or compact ICD data; inspect `fresh`, `age_ms`, and table 12 `valid_mask`. Table 6 adds `download` with the latest OBC-saved filename and matching boot/object IDs, or `null`. DAL extension beyond PDF revision 1.0. |
 | `exp_csp_refresh 0` | `02/0D` | ASCII `refresh 0` | U32 request ticket | Rereads identity table 0 on the CSP worker. Fetch completion with `exp_csp_result <ticket>`. |
 | `exp_run <EXP command>` | `02/0C` | ASCII EXP CLI command (1–95 bytes) | U8 status, U16 text length, EXP UART CLI response | The same address covers EXP test GUI control commands; firmware waits for the EXP prompt or a 15 s timeout. |
-| `exp_run camera_config\|camera_address_set\|camera_capture\|camera_status\|camera_point ...` | `02/0C` | ASCII EXP camera CLI command | U8 status, U16 text length, EXP text | Configure and capture either MLX9064x camera. `camera_address_set` programs the sensor address on an isolated I2C branch; power-cycle the sensor if `restart_required=1`. `camera_point <0\|1> <x> <y> <delta>` queues a fresh SRAM-only measurement; poll `camera_status` for `CAMERA_POINT` center/max/mean and `CAMERA_STATS` whole-frame values. Delta clips at image edges. This does not publish an image object. |
+| `exp_run camera_config\|camera_address_set\|camera_capture\|camera_status\|camera_point\|camera_monitor\|camera_monitor_period ...` | `02/0C` | ASCII EXP camera CLI command | U8 status, U16 text length, EXP text | Configure and capture either MLX9064x camera. `camera_address_set` programs the sensor address on an isolated I2C branch; power-cycle the sensor if `restart_required=1`. `camera_point <0\|1> <x> <y> <delta>` queues a fresh SRAM-only measurement; poll `camera_status` for `CAMERA_POINT` center/max/mean and `CAMERA_STATS` whole-frame values. Delta clips at image edges. This does not publish an image object. |
 | `burn_cfg_set <0\|1> <duty_pct\|burn_time_ms\|max_total_current_ma> <value>` | `02/0C` | ASCII command without `exp_run` prefix | U8 status, U16 text length, `OK persisted` or EXP error text | Validated console alias. Ranges are 1–100%, 50–1000 ms, and 1–3000 mA absolute MOTOR 12 V current. Send all three, then read `exp_run burn_status` before arming. |
 | `exp_run bme688_cfg_get` | `02/0C` | ASCII EXP command | U8 status, U16 text length, applied EXP BME configuration text | EXP firmware supports runtime temperature/pressure/humidity oversampling and filter settings. |
 | `exp_run bme688_cfg_set <temp_os> <press_os> <hum_os> <filter> 0 0 0` | `02/0C` | ASCII EXP command | U8 status, U16 text length, `BME688 QUEUED id=N` text | Poll `exp_run bme688_result N`; gas and heater are unsupported on EXP. |
@@ -207,3 +207,33 @@ The socket accepts one newline-terminated command per connection and closes afte
 ## Unsupported entries from the PDF
 
 The current dispatcher does not implement the PDF's monitoring and reserved experiment entries (`02/05`–`02/09`), `01/05` and `01/06` as such (use the `02/0C` routes), `01/08`–`01/0F`, `01/19` (`rba_cfg`, reserved), `01/1F` and above, SFU (`TYPE 0x05`), or `tm_cfg` (`04/01`). Those frames return an error: unknown error `0x03` for TYPE `01`, `02` and `05`, otherwise invalid TC `0x00`. The EXP UART gateway extensions are `02/0A`–`02/0C`. Sending a reserved TYPE/ADDRESS with `raw` does not add support for it.
+
+### EXP temperature monitor interval
+
+`exp_camera_monitor_period <0|1> <seconds:1-3600>` is a validated console shorthand
+for `exp_run camera_monitor_period <camera> <seconds>`. Both use the existing
+02/0C ASCII EXP command gateway: no new native ICD address or binary payload.
+The EXP reply is `CAMERA_MONITOR_CONFIG camera=N period_ms=M result=OK`.
+Read `exp_run camera_status N` to verify the effective `CAMERA_MONITOR period_ms`.
+The per-camera value is runtime-only, defaults to 10 seconds, and can change
+without stopping monitoring or reinitializing the sensor. The next interval
+starts from Set; restart/reset restores the default.
+
+### IR camera monitor minimum temperature
+
+`exp_run camera_status <0|1>` forwards the EXP CAMERA_MONITOR text record through
+02/0C. EXP build 461 appends signed min_cC and zero-based min_x/min_y, in the same
+sample as max_cC/mean_cC and max x/y. seq/sample_ms/valid/error cover the whole
+sample. Missing fields or seq=0 do not represent a measured minimum. The gateway
+and binary response envelope are unchanged. No heating command is issued.
+
+### Independent monitor-point IR PI pairs
+
+EXP build 464+ accepts `ir_pi_cfg <channel> <x> <y> <target_cC> <cutoff_cC>
+<max_pct> <kp> <ki> <timeout_s> <slew_pct_s>` through the existing 02/0C EXP_RUN
+gateway. Coordinates: x=0..31, y=0..23. Set config only applies a stopped profile;
+`ir_temp_start <channel>` starts the confirmed profile without resending drafts.
+`ir_temp_stop|ir_temp_status <channel>` stop/read one pair independently.
+IR_PI_CONFIG reports `feedback=MONITOR_POINT x=... y=...`; IR_PI_SAMPLE reports
+`point_cC/point_x/point_y` separately from global `min_cC/max_cC`.
+No new native frame layout is introduced. Global maximum remains the safety cutoff.

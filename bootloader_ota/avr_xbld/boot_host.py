@@ -176,6 +176,15 @@ def fields(payload):
     return result
 
 
+class CommandError(RuntimeError):
+    """A valid xCLI reply rejected the command (distinct from a transport error)."""
+
+    def __init__(self, text, status, values):
+        self.status = status
+        self.values = values
+        super().__init__(f"{text}: bootloader status {status}, {values}")
+
+
 class Link:
     def __init__(self, serial_port, timeout=30):
         self.port = serial_port
@@ -230,7 +239,7 @@ class Link:
                                lambda data: len(data) >= 6 and data[:3] == bytes([1, identifier, request_sequence]))
         values = fields(answer)
         if answer[3] != 0 or values.get("ok", 1) != 1:
-            raise RuntimeError(f"{text}: bootloader status {answer[3]}, {values}")
+            raise CommandError(text, answer[3], values)
         return values
 
     def write(self, address, data):

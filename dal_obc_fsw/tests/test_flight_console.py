@@ -675,6 +675,13 @@ def main():
             assert "EXP offline hardware=255.255.255" in output, output
             output = json.loads(call(path, "--json", "exp_tlm", "sensors"))
             assert output["ok"] and json.loads(output["text"].split("\n", 1)[1])["section"] == "sensors", output
+            for camera, seconds in ((0, 1), (1, 3600), (0, 45)):
+                output = json.loads(call(path, "--json", "exp_camera_monitor_period", str(camera), str(seconds)))
+                assert output["ok"] and exp_commands[-1] == f"camera_monitor_period {camera} {seconds}", output
+            for camera, seconds in ((2, 10), (0, 0), (0, 3601), (0, -1)):
+                count = len(exp_commands)
+                output = json.loads(call(path, "--json", "exp_camera_monitor_period", str(camera), str(seconds)))
+                assert not output["ok"] and len(exp_commands) == count, output
             output = json.loads(call(path, "--json", "exp_run", "pc_status"))
             assert output["ok"] and "PC state=IDLE" in output["text"], output
             output = json.loads(call(path, "--json", "thm_cfg", "get"))

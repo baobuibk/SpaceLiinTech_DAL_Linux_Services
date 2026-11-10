@@ -389,20 +389,15 @@ fn exp_camera(s: &Sim, content_width: usize) -> (Vec<Panel>, Vec<Panel>) {
         let c = &e.camera[i];
         let temperature =
             |v: Option<i32>| v.map_or("n/a".into(), |v| format!("{:.2} °C", v as f32 / 100.0));
-        let saved = if c.saved_file.is_some() {
-            "saved"
-        } else if c.object_id > 0 && s.live.cam_download_wait[i].is_some() {
-            "waiting for FSW"
-        } else if c.object_id > 0 {
-            "not confirmed"
-        } else {
-            "n/a"
-        };
         let (monitor_status, monitor_color) = if c.monitor_enabled == Some(false) {
             if c.monitor_running {
                 ("stopping...".into(), Color::Magenta)
             } else {
-                ("stopped".into(), Color::White)
+                (
+                    c.monitor_period_ms
+                        .map_or("stopped".into(), |ms| format!("stopped / {}s", ms / 1000)),
+                    Color::White,
+                )
             }
         } else if c.address_restart_required {
             ("sensor restart needed".into(), Color::Yellow)
@@ -424,7 +419,11 @@ fn exp_camera(s: &Sim, content_width: usize) -> (Vec<Panel>, Vec<Panel>) {
             } else if !m.valid || m.sequence == 0 {
                 ("waiting for sample".into(), Color::Magenta)
             } else {
-                ("OK / 10s".into(), Color::Green)
+                (
+                    c.monitor_period_ms
+                        .map_or("OK".into(), |ms| format!("OK / {}s", ms / 1000)),
+                    Color::Green,
+                )
             }
         } else {
             ("not read".into(), Color::Yellow)
@@ -432,33 +431,93 @@ fn exp_camera(s: &Sim, content_width: usize) -> (Vec<Panel>, Vec<Panel>) {
         // Keep the last successfully read temperatures regardless of sample age
         // or a later failed attempt. The status above describes the interruption.
         let last_sample = c.monitor.as_ref().filter(|m| m.sequence > 0);
-        let peak = c
-            .peak
-            .or_else(|| last_sample.map(|m| (m.max_centi, m.x, m.y)));
-        let mean = c
-            .frame_mean_centi
-            .or_else(|| last_sample.map(|m| m.mean_centi));
+        let peak = last_sample.map(|m| (m.max_centi, m.x, m.y)).or(c.peak);
+        let mean = last_sample.map(|m| m.mean_centi).or(c.frame_mean_centi);
+        let pi = c.pi_status.as_ref();
+        let confirmed = pi.filter(|p| p.configured);
+        let actual_point = last_sample.and_then(|m| m.point);
+        let point = confirmed
+            .map(|p| (p.x, p.y))
+            .or_else(|| actual_point.map(|(_, x, y)| (x as i32, y as i32)));
+        let reference = actual_point
+            .filter(|(_, x, y)| point == Some((*x as i32, *y as i32)))
+            .map(|(t, _, _)| t)
+            .or_else(|| confirmed.and_then(|p| p.reference));
+        let (pi_text, pi_color) = match pi {
+            Some(p) if p.phase == 4 => (format!("FAULT {}", p.reason), Color::Red),
+            _ if monitor_color == Color::Red => (monitor_status.clone(), Color::Red),
+            Some(p) if p.configured && !p.point_feedback => ("UPDATE EXP FW".into(), Color::Yellow),
+            Some(p) if p.configured => (
+                format!(
+                    "{} / {}",
+                    ["STOP", "START", "WAIT", "RUN", "FAULT"][p.phase.min(4) as usize],
+                    if c.monitor_enabled == Some(true) {
+                        "MON ON"
+                    } else {
+                        "MON OFF"
+                    }
+                ),
+                match p.phase {
+                    1 | 2 => Color::Magenta,
+                    3 => Color::Green,
+                    _ => Color::Yellow,
+                },
+            ),
+            _ => (format!("n/a / {monitor_status}"), monitor_color),
+        };
+        let image = if let Some(_) = &c.saved_file {
+            format!("#{} saved", c.object_id)
+        } else if c
+            .image_result
+            .as_deref()
+            .is_some_and(|s| matches!(s, "QUEUED" | "RUNNING"))
+        {
+            c.image_result.clone().unwrap()
+        } else if c.object_id > 0 {
+            format!(
+                "#{} {}",
+                c.object_id,
+                if s.live.cam_download_wait[i].is_some() {
+                    "waiting"
+                } else {
+                    "available"
+                }
+            )
+        } else {
+            c.image_result.clone().unwrap_or("n/a".into())
+        };
+        let image_color = if c.saved_file.is_some() {
+            Color::Green
+        } else if c
+            .image_result
+            .as_deref()
+            .is_some_and(|s| matches!(s, "QUEUED" | "RUNNING"))
+            || s.live.cam_download_wait[i].is_some()
+        {
+            Color::Magenta
+        } else if c.object_id > 0 || c.image_result.as_deref() == Some("OK") {
+            Color::Green
+        } else {
+            Color::Yellow
+        };
+        let heading = |name: &str| {
+            let head = format!("─ {name} ");
+            Line::from(Span::styled(
+                format!(
+                    "{head}{}",
+                    "─".repeat(content_width.saturating_sub(head.chars().count()))
+                ),
+                dim(),
+            ))
+        };
         let lines = vec![
-            kv1("Auto monitor", 16, monitor_status, monitor_color),
+            heading("Config"),
             kv1(
-                "Max temperature",
-                16,
-                temperature(peak.map(|p| p.0)),
-                Color::White,
-            ),
-            kv1("Average temp", 16, temperature(mean), Color::White),
-            kv1(
-                "Max position",
-                16,
-                peak.map_or("n/a".into(), |(_, x, y)| format!("({x}, {y})")),
-                Color::White,
-            ),
-            kv1(
-                "Sensor / address",
-                16,
+                "Model / I2C",
+                14,
                 if c.confirmed {
                     format!(
-                        "{} / 0x{:02X}",
+                        "{} / {}",
                         ["MLX90640", "MLX90642"][c.actual_model],
                         c.actual_address
                     )
@@ -468,8 +527,8 @@ fn exp_camera(s: &Sim, content_width: usize) -> (Vec<Panel>, Vec<Panel>) {
                 Color::White,
             ),
             kv1(
-                "Format",
-                16,
+                "Pixel format",
+                14,
                 if c.confirmed {
                     ["int16", "float32"][c.actual_format]
                 } else {
@@ -479,7 +538,7 @@ fn exp_camera(s: &Sim, content_width: usize) -> (Vec<Panel>, Vec<Panel>) {
             ),
             kv1(
                 "Refresh rate",
-                16,
+                14,
                 if c.confirmed {
                     format!("{} Hz", c.actual_hz)
                 } else {
@@ -488,62 +547,69 @@ fn exp_camera(s: &Sim, content_width: usize) -> (Vec<Panel>, Vec<Panel>) {
                 Color::White,
             ),
             kv1(
-                "Ready / I2C",
-                16,
-                format!(
-                    "{} / {}",
-                    if c.initialized { "ready" } else { "not ready" },
-                    match c.buffer_enabled {
-                        Some(true) => "enabled",
-                        Some(false) => "disabled",
-                        None => "n/a",
-                    }
-                ),
-                if c.initialized && c.buffer_enabled == Some(true) {
-                    Color::Green
-                } else {
-                    Color::Yellow
-                },
-            ),
-            kv1(
-                "Operation",
-                16,
-                c.result.clone(),
-                if c.result == "OK" {
-                    Color::Green
-                } else {
-                    Color::Yellow
-                },
-            ),
-            kv1(
-                "Saved image",
-                16,
-                if c.object_id > 0 {
-                    format!("#{} {saved}", c.object_id)
-                } else {
-                    saved.into()
-                },
-                if c.saved_file.is_some() {
-                    Color::Green
-                } else {
-                    Color::White
-                },
-            ),
-            kv1(
-                "Point (x,y,d)",
-                16,
-                c.point_coords
-                    .map_or("n/a".into(), |(x, y, d)| format!("({x}, {y}, {d})")),
+                "Emissivity",
+                14,
+                c.actual_emissivity
+                    .map_or("n/a".into(), |v| format!("{:.3}", v as f64 / 1000.0)),
                 Color::White,
             ),
-            kv1("Point center", 16, temperature(c.temp_centi), Color::White),
+            kv(
+                "Init / I2C",
+                14,
+                vec![
+                    txt(
+                        if c.initialized { "ready" } else { "not ready" },
+                        if c.initialized {
+                            Color::Green
+                        } else {
+                            Color::Yellow
+                        },
+                    ),
+                    txt(" / ", Color::White),
+                    txt(
+                        match c.buffer_enabled {
+                            Some(true) => "enabled",
+                            Some(false) => "disabled",
+                            None => "n/a",
+                        },
+                        if c.buffer_enabled == Some(true) {
+                            Color::Green
+                        } else {
+                            Color::Yellow
+                        },
+                    ),
+                ],
+            ),
+            heading("Capture image"),
+            kv1("Image", 14, image, image_color),
+            heading("Temperature control"),
             kv1(
-                "Point max / avg",
-                16,
+                "Point / temp",
+                14,
+                point.map_or("n/a".into(), |(x, y)| {
+                    format!("({x},{y}) {}", temperature(reference))
+                }),
+                Color::White,
+            ),
+            kv1(
+                "Target/duty",
+                14,
+                confirmed.map_or("n/a".into(), |p| {
+                    format!("{:.1} C / {}%", p.target_centi as f64 / 100.0, p.applied)
+                }),
+                Color::White,
+            ),
+            kv1("PI / monitor", 14, pi_text, pi_color),
+            kv1(
+                "Min/avg/max",
+                14,
                 format!(
-                    "{} / {}",
-                    temperature(c.point_max_centi),
-                    temperature(c.mean_centi)
+                    "{}/{}/{} C",
+                    last_sample
+                        .and_then(|m| m.minimum)
+                        .map_or("n/a".into(), |(t, _, _)| format!("{:.1}", t as f32 / 100.0)),
+                    mean.map_or("n/a".into(), |t| format!("{:.1}", t as f32 / 100.0)),
+                    peak.map_or("n/a".into(), |(t, _, _)| format!("{:.1}", t as f32 / 100.0))
                 ),
                 Color::White,
             ),
@@ -571,7 +637,22 @@ fn exp_camera(s: &Sim, content_width: usize) -> (Vec<Panel>, Vec<Panel>) {
             }
         } else {
             transfer.push(Line::from(txt(
-                format!("Camera {i} saved file: n/a"),
+                format!(
+                    "C{i}: {}",
+                    if s.exp.camera[i].object_id > 0 {
+                        format!(
+                            "#{} {}",
+                            s.exp.camera[i].object_id,
+                            if s.live.cam_download_wait[i].is_some() {
+                                "waiting for FSW"
+                            } else {
+                                "not confirmed"
+                            }
+                        )
+                    } else {
+                        "n/a".into()
+                    }
+                ),
                 Color::White,
             )));
         }
@@ -1237,10 +1318,13 @@ mod monitor_tests {
     use crate::sim::CameraMonitor;
 
     #[test]
-    fn last_temperature_remains_visible_with_direct_interruption_status() {
+    fn camera_status_sections_show_confirmed_point_and_last_monitor_sample() {
         let mut sim = Sim::new();
         sim.exp.camera[0].initialized = true;
+        sim.exp.camera[0].monitor_enabled = Some(true);
         sim.exp.camera[0].monitor = Some(CameraMonitor {
+            point: Some((2600, 10, 12)),
+            minimum: Some((1234, 0, 23)),
             valid: true,
             error: 0,
             sequence: 1,
@@ -1249,46 +1333,41 @@ mod monitor_tests {
             x: 31,
             y: 23,
         });
-        let rows = |sim: &Sim| {
-            exp_camera(sim, 40).0[0]
+        let text = |s: &Sim| {
+            exp_camera(s, 40).0[0]
                 .lines
                 .iter()
-                .take(3)
-                .map(|line| {
-                    line.spans
+                .map(|l| {
+                    l.spans
                         .iter()
-                        .map(|span| span.content.as_ref())
+                        .map(|s| s.content.as_ref())
                         .collect::<String>()
                 })
                 .collect::<Vec<_>>()
+                .join("\n")
         };
-        let fresh = rows(&sim);
-        assert!(fresh[0].contains("OK"));
-        assert!(fresh[1].contains("32.10"));
-        assert!(fresh[2].contains("25.00"));
-        sim.t = 7.0;
-        let stale = rows(&sim);
-        assert!(stale[0].contains("OK"));
-        assert!(stale[1].contains("32.10") && stale[2].contains("25.00"));
-        let m = sim.exp.camera[0].monitor.as_mut().unwrap();
-        m.valid = false;
-        m.error = -12;
-        let failed = rows(&sim);
-        assert!(failed[0].contains("read failed (-12)"));
-        assert!(failed[1].contains("32.10"));
-        sim.exp.camera[0].buffer_enabled = Some(false);
-        assert!(rows(&sim)[0].contains("I2C buffer disabled"));
-        sim.exp.camera[0].initialized = false;
-        assert!(rows(&sim)[0].contains("don't init"));
-        assert!(rows(&sim)[1].contains("32.10"));
-        sim.exp.camera[0].monitor_enabled = Some(false);
-        sim.exp.camera[0].monitor_running = true;
-        assert!(rows(&sim)[0].contains("stopping..."));
-        sim.exp.camera[0].monitor_running = false;
-        assert!(rows(&sim)[0].contains("stopped"));
-        assert!(rows(&sim)[1].contains("32.10"));
+        let initial = text(&sim);
+        assert!(initial.find("─ Config").unwrap() < initial.find("─ Capture image").unwrap());
+        assert!(
+            initial.find("─ Capture image").unwrap()
+                < initial.find("─ Temperature control").unwrap()
+        );
+        assert!(initial.contains("(10,12) 26.00"));
+        assert!(initial.contains("12.3/25.0/32.1"));
+        sim.exp.camera[0].pi_draft.x = 20;
+        sim.exp.camera[0].pi_draft.y = 21; // draft must not alter status
+        sim.exp.camera[0].peak = Some((9900, 10, 10));
+        sim.exp.camera[0].frame_mean_centi = Some(8800);
+        assert!(text(&sim).contains("(10,12) 26.00"));
+        assert!(text(&sim).contains("12.3/25.0/32.1"));
+        sim.exp.camera[0].monitor.as_mut().unwrap().error = -12;
+        sim.exp.camera[0].monitor.as_mut().unwrap().valid = false;
+        assert!(text(&sim).contains("read failed (-12)"));
+        assert!(text(&sim).contains("26.00"));
         sim.exp.camera[0].monitor.as_mut().unwrap().sequence = 0;
-        assert!(rows(&sim)[1].contains("n/a"));
+        sim.exp.camera[0].peak = None;
+        sim.exp.camera[0].frame_mean_centi = None;
+        assert!(text(&sim).contains("n/a/n/a/n/a"));
     }
 }
 

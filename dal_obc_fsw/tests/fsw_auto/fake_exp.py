@@ -154,6 +154,8 @@ class ExpModel:
             return self.extra[command]
         if command == "version":
             return self.version_line or "ERROR"
+        if command.startswith("ir_pi_cfg ") or command.startswith("ir_temp_"):
+            return self.pi_command(command)
         if command.startswith("camera_"):
             return self.camera_command(command)
         if command.startswith("thp_wire_cfg "):
@@ -190,6 +192,33 @@ class ExpModel:
             return f"Power {self.LABELS[line]} {'ON' if state else 'OFF'}: OK"
         return "OK"
 
+    def pi_command(self, command):
+        words=command.split()
+        try:
+            channel=int(words[1])
+            if channel not in (0,1):return "ERROR IR_PI INVALID"
+            c=self.cameras[channel]
+            if words[0]=="ir_pi_cfg" and len(words)==11:
+                if c.get("pi_phase",0) in (1,2,3):return "ERROR IR_PI RUNNING"
+                x,y=int(words[2]),int(words[3])
+                if not 0<=x<32 or not 0<=y<24:return "ERROR IR_PI INVALID POINT"
+                target,cutoff,maximum=int(words[4]),int(words[5]),int(words[6])
+                kp,ki=float(words[7]),float(words[8]);timeout,slew=int(words[9]),int(words[10])
+                if target>=cutoff or not 1<=maximum<=100 or not 2<=timeout<=60 or not 1<=slew<=100:return "ERROR IR_PI INVALID"
+                c["pi_point"]=(x,y);c["pi_config"]=(target,cutoff,maximum,kp,ki,timeout,slew);c["pi_phase"]=0
+            elif words[0]=="ir_temp_start":
+                if not c.get("pi_config") or not c["initialized"]:return "ERROR IR_PI NOT_READY"
+                c["pi_phase"]=2;c["monitor_enabled"]=1;c["monitor_seq"]=c.get("monitor_seq",0)+1
+                return f"IR_TEMP STARTING channel={channel}"
+            elif words[0]=="ir_temp_stop":
+                c["pi_phase"]=0;return f"IR_TEMP STOP_REQUESTED channel={channel}"
+            elif words[0]!="ir_temp_status":return "ERROR IR_PI INVALID"
+            target,cutoff,maximum,kp,ki,timeout,slew=c.get("pi_config",(0,0,0,0,0,0,0))
+            x,y=c.get("pi_point",(0,0));phase=c.get("pi_phase",0)
+            return (f"IR_PI_CONFIG channel={channel} configured={int('pi_config' in c)} feedback=MONITOR_POINT x={x} y={y} target_cC={target} cutoff_cC={cutoff} max_pct={maximum} kp_milli={round(kp*1000)} ki_milli={round(ki*1000)} timeout_ms={timeout*1000} slew_pct_s={slew}\r\n"
+                    f"IR_PI_SAMPLE channel={channel} phase={phase} reason=NONE valid=0 point_cC=0 point_x={x} point_y={y} min_cC=0 max_cC=0 min_x=0 min_y=0 monitor_seq=0 sample_ms=0 requested_pct=0 applied_pct=0")
+        except (ValueError,IndexError):return "ERROR IR_PI INVALID"
+
     def camera_command(self, command):
         parts = command.split()
         name = parts[0]
@@ -198,6 +227,19 @@ class ExpModel:
             if i not in (0, 1):
                 return "ERROR CAMERA INVALID"
             c = self.cameras[i]
+            if name == "camera_monitor" and len(parts) == 3:
+                enabled=int(parts[2])
+                if enabled not in (0,1) or enabled and not c["initialized"]:
+                    return "ERROR CAMERA NOT_INITIALIZED"
+                c["monitor_enabled"]=enabled
+                if enabled: c["monitor_seq"]=c.get("monitor_seq",0)+1
+                return f"CAMERA_MONITOR_CONTROL camera={i} enabled={enabled} running=0 result=OK"
+            if name == "camera_monitor_period" and len(parts) == 3:
+                seconds = int(parts[2])
+                if not 1 <= seconds <= 3600:
+                    return "ERROR usage: camera_monitor_period <0|1> <seconds:1-3600>"
+                c["monitor_period_ms"] = seconds * 1000
+                return f"CAMERA_MONITOR_CONFIG camera={i} period_ms={seconds*1000} result=OK"
             if name == "camera_config" and len(parts) == 7:
                 model, address, fmt, hz, emiss = parts[2:]
                 address, hz, emiss = int(address, 0), int(hz), int(emiss)
@@ -244,6 +286,7 @@ class ExpModel:
                         f"initialized={int(c['initialized'])} data_exist={int(c['data_exist'])} "
                         f"request={c['request']} op=2 result={c['result']} error=0 "
                         f"object={c['object']} seq={c['request']}\r\n"
+                        f"CAMERA_MONITOR camera={i} enabled={c.get('monitor_enabled',0)} running=0 valid={int(c.get('monitor_seq',0)>0)} seq={c.get('monitor_seq',0)} period_ms={c.get('monitor_period_ms', 10000)} error=0 max_cC=4100 mean_cC=1400 x=31 y=0 min_cC=-1300 min_x=0 min_y=23 point_valid={int(c.get('monitor_seq',0)>0)} point_cC=2900 point_x={c.get('pi_point',(0,0))[0]} point_y={c.get('pi_point',(0,0))[1]}\r\n"
                         f"CAMERA address camera={i} requested=0x{c['address']:02X} "
                         f"restart_required={int(c['restart_required'])} verified=1\r\n"
                         f"CAMERA buffer={i} {'ENABLED' if c['buffer'] else 'DISABLED'} result=0\r\n"
