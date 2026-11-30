@@ -27,13 +27,27 @@ cargo build --release          # add --offline to use the local cargo cache
 ```
 
 Live mode defaults to **control-only**. DALTUI sends no startup, periodic,
-page-change, or automatic post-action status queries. It sends commands only
+page-change, or periodic status queries. It sends commands only
 when the operator selects a control, including an explicit Read status control.
 The HOME UPDATE button is disabled in this mode. Use `--poll` or `--manual` when
 housekeeping reads are needed. The flight software's own housekeeping worker
 continues independently. Heater controls that require a current ownership
 check ask for an explicit Read status first. Displayed rail and actuator states
 can be stale until an explicit read or a `--manual`/`--poll` update.
+
+EXP rail OFF first sends a normal request. If EXP refuses because a consumer owns
+the rail, DALTUI reads `power_all_get` to verify ownership, including in control-only
+mode, then opens **CANCEL / FORCE OFF** (default CANCEL, no countdown). Select
+FORCE OFF with arrows or Tab and press Enter to cut power even while it is owned;
+Esc cancels. This applies to EXP 12 V, SLN / HD and the shared MOTOR rail in
+Overview, Motors and Burn wire. All rails OFF can switch off unowned rails first;
+the dialog targets only rails whose owner refusal was confirmed. Force OFF cuts
+power to every consumer on those rails. Communication failures do not offer force.
+The ICD `pwr_en` command (01/03, global mask and force flag) is used in console and
+RS-422 modes; no new frame fields are introduced.
+
+On **EXP → Motors**, turn **MOTOR rail** ON and select **Initialize driver**.
+Use **Driver status** to read the **Initialized** and **Fault** fields.
 
 Use a terminal of at least 100x35 (120x40 recommended).
 
@@ -61,13 +75,13 @@ OBC and EXP tabs have several pages, switched with `<` / `>` (or `,` / `.`). The
 | Tab | Pages |
 | --- | --- |
 | HOME | **Housekeeping** strip (Update Housekeeping AUTO / MANUAL and the UPDATE button), then three cards (OBC, EXP, PDU) with health badge and key telemetry |
-| OBC | **Overview**: system, devices, temperatures, 8 PAC1934 rails; eFuses, editable UTC Set Time, reboot. **Camera**: USB controls and JPEG capture on the left; CAMERA_LED PWM, four USB power switches, and camera selection. MIPI controls and PNG capture on the right; two boards, four sensors each, route and power actions. The original RAW is retained. Capture status and saved paths appear below the controls. |
+| OBC | **Overview**: system, devices, temperatures, 8 PAC1934 rails; eFuses, editable UTC Set Time, reboot. **Camera**: USB controls and JPEG capture on the left; CAMERA_LED PWM, four USB power switches, camera selection and manual exposure/focus. Edit both UVC params, then use Set UVC params to apply them to that camera. MIPI controls and PNG capture on the right; two boards with four sensors each. Select the board and sensor, turn Power (selected) ON and press Capture PNG. The original RAW is retained. Capture status and saved paths appear below the controls. |
 | EXP | **Overview**: rails, heaters, IR, burn wire, MCU reset. **Pump U11** (single pump): set/read type, detect, init, frequency, voltage, enable. **Pump U15** (four-channel): detect, init, channel, shared frequency, per-channel voltage, enable. **Motors**: MOTOR rail, DRV8910, per-motor mode, max speed, PWM, optical MIN/MAX mapping and polarity; separate MANUAL and OPERATION command panels. **IR LEDs**: output status and limits, select channel, stage duty and PWM limits, queue configuration, read status, on/off. **Burn wire**: runtime and both wire status cards, separate controls per wire, Set config, Read status, and a timed Burn request confirmation. **Crystallization**: PC status and log location, valve/flow/route mapping, profile fields, Test/Replace/Circulation/ground operations, and manual V1–V4/U11 controls. **Heaters**: manual limits/duty, PID profile configuration, auto start/stop/resume and profile status. **IR Camera**: configure either EXP MLX9064x camera, enable its I2C buffer, detect/init/capture, inspect the PSRAM object ID, automatically display the full-frame maximum and its coordinates after capture, and request fresh point/window temperatures using center X/Y and delta. |
-| PDU | Mode, flags, VOUT/+12/+5_TRANS/+5 rails, faults, events; VOUT/TRANS enable, setpoint, mode, fault clear, temperature limit, heartbeat LED, bootloader |
+| PDU | Mode, flags, VOUT/+12/+5_TRANS/+5 rails, faults, events; VOUT/TRANS enable, setpoint, fault clear, PDU reset |
 | LOG | Every command, refusal and fault, newest last |
 
 Capture paths follow the flight software: USB `/home/bee/data/images/usb/USBn_NNNNNNNN.jpg`
-(MJPG), MIPI `/home/bee/data/images/mipi/MIPIc.s_H_NNNNNN.png` with a matching `.raw`
+(MJPG), MIPI `/home/bee/data/images/mipi/Mcs_NNNNNN.png` with a matching `.raw`
 (5120x3840 BG10) retained alongside it.
 Frequency, voltage and speed values are *staged*: they change on screen (yellow `->` shows
 the pending value) and are only sent by the matching Set / Jog action, like the firmware CLI.
@@ -108,7 +122,7 @@ Open **EXP → Crystallization**. The left column shows MCU state and configurat
 the right column sends PC operation commands. Press `>` to focus PC OPERATION and `<` to
 return to PC SETTINGS; `k/j` stays in the focused panel. Press Enter on a numeric field
 to type its value, or on a choice to open its picker. Set the U11 pump type on **Pump U11** before
-**Activate**. If `pc_ctl activate` returns flight error `0x01`, check the U11 type shown in
+**Activate**. If `exp_ctl activate` returns flight error `0x01`, check the U11 type shown in
 the PC status panel. With the SLN/HD rail off, choose the fitted `lowdriver` or
 `highdriver` on **Pump U11**, press **Set type**, then retry **Activate**. The MCU may
 also reject activation if its MRAM save fails; the FSW `[PC]` log prints that reason.
@@ -129,7 +143,7 @@ Global Run mode is Volume.
 For **Test**, **Replace**, or **Circulation**, the profile includes minimum flow in 0.001 µL/min
 units, check enable, grace period after pump start, and `none`, `warn`, or `stop` for low flow.
 Test/Replace also allow 1–100 failing samples; Circulation uses one. Each changed field is a
-separate `pc_cfg profile` transaction. Failed fields remain marked for retry. Change profiles
+separate `exp_cfg profile` transaction. Failed fields remain marked for retry. Change profiles
 only while PC is in STANDBY.
 
 In the current MCU code, `none` and `warn` both keep the run active and still update `last_error`;
@@ -144,8 +158,8 @@ global field: it waits after turning the pump off before changing valves. The lo
 interval (default 1000 ms) applies only to PCLG recording, not the safety check.
 
 **Read detailed status** asks the MCU for activation, state, error, flow, volume, case, run mode,
-remaining time, datalog and auto-resume flags. The one-byte `pc_stat` is still included in routine
-housekeeping. Select case Both/A/B and start Test, Replace or Circulation on the right. `pc_ctl`
+remaining time, datalog and auto-resume flags. The one-byte `exp_stat` is still included in routine
+housekeeping. Select case Both/A/B and start Test, Replace or Circulation on the right. `exp_ctl`
 ACKs Test/Replace/Circulation when the MCU accepts the CLI request, so the TUI follows up with
 `pc_status` to check the resulting state. **Stop**, **Standby** and **Clear error** remain
 available as recovery commands. Datalog and auto-resume are persisted on the MCU; changing the
@@ -169,7 +183,14 @@ file. The `log_pc` UART trace is separate from saved PCLG data.
 `[` `]` / `Tab` / `1-6` switch tab · `,` `.` switch page · `<` `>` switch control panel · `k/j` select within that panel · `Enter`/`Space` edit, toggle or run ·
 `u` update housekeeping now (live sources) · `f` inject a fault on the current subsystem
 (OBC: NTC1 over-temp, EXP: CAN link loss, PDU: TRANS eFuse fault) · `p` pause the simulation (SIM only) · `q` quit.
-Controls marked `[ ! ]` (reboot, resets, bootloader) ask for `Y` first. Burn request uses its own timed CANCEL/FIRE dialog.
+OBC Reboot, EXP Reset MCU and Reset PDU use a CANCEL/REBOOT or
+CANCEL/RESET confirmation dialog, initially on CANCEL. Select with arrows/Tab and press Enter;
+Esc cancels. There is no countdown, and opening the dialog sends no command.
+OBC Reboot sends `sys_reboot confirm` through DAL extension 01/37 after REBOOT
+is selected and confirmed. FSW replies accepted, then requests graceful Linux
+reboot after about one second; console and RS-422 disconnect until it returns.
+ACK does not mean the reboot has completed. Update FSW and DALTUI together. Other `[ ! ]` controls retain their Y confirmation. Burn request keeps its separate
+timed CANCEL/FIRE dialog.
 
 Step-by-step procedures (simulation, rig, running on the board, cross-build with `tools/build-board.sh`) are in the MkDocs site: `mkdocs/docs/operation.md` (`cd mkdocs && mkdocs serve`).
 
@@ -196,14 +217,15 @@ only queues jobs and drains results, so a slow EXP command never blocks the keys
 | Panel | Command (TYPE/ADDR) |
 | --- | --- |
 | OBC onboard temp, NTC1-4, BME688, PAC U6/U2 | `tm_obc_get` 04/02 |
-| OBC eFuse, USB, MIPI switches; set | `pwr_stat OBC` 01/04; `pwr_en OBC <out> on\|off` 01/03 |
-| EXP rails, heaters, IR | `pwr_stat all`, `pwr_en EXP`; `thm_stat` 01/15, `exp_run heater_set` / `ir_set` 02/0C |
+| EXP NTC0-3, board temperature, BME688, SLF flow | ICD v1.2 `tm_get` 04/00, empty TC / 57-byte TM payload |
+| OBC eFuse, USB, MIPI switches; set | `pwr_stat OBC` 01/04; `pwr_en on\|off <global_mask>` 01/03 |
+| EXP rails, heaters, IR | `pwr_stat all`, `pwr_en on\|off <global_mask>`; `thm_stat` 01/15, `thm_ctl heater` 01/14 |
 | Pumps U11/U15 | `fld_stat` 01/18; `fld_ctl pump` 01/17; `fld_cfg pump detect`/`pump_type` 01/16; `exp_run pump_init` |
-| PC crystallization | `pc_stat` 02/00; `pc_cfg` 02/01 for valve/flow/routes/profile/datalog; `pc_ctl` 02/02 for operations; `exp_run pc_status` / `pc_profile_show` 02/0C for details |
+| PC crystallization | `exp_stat` 02/00; `exp_cfg` 02/01 for valve/flow/routes/profile/datalog; `exp_ctl` 02/02 for operations; `exp_run pc_status` / `pc_profile_show` 02/0C for details |
 | DRV8910, motors | `rba_stat` 01/1B; `rba_ctl init\|home\|stop\|stop_hold` 01/1A; `exp_run motor5_mode_set`, `motor5_run`, `motor5_move`, `motor5_cfg_set`, `motor5_pwm_freq_set`, `motor5_limits_set`, `limit_cfg_set` 02/0C |
-| PDU VOUT, TRANS, inputs, setpoint | `pwr_stat PDU`, `pdu_vout get\|set` 01/02, `pwr_en PDU` |
+| PDU VOUT, TRANS, inputs, setpoint | `pwr_stat PDU`, `pwr_adj_cfg get\|set` 01/02, `pwr_en on\|off <global_mask>` |
 | PDU latched eFuse fault clear | `pdu_fault_clear` 01/1C; PDU refuses while a live fault remains |
-| PDU heartbeat and bootloader | `pdu_heartbeat` 01/1D reads/sets LED enable and on/off periods; `pdu_bootloader enter` 01/1E resets the PDU into its bootloader |
+| Reset PDU | `sys_rtc_cfg pdu reset` 01/01 restarts the PDU application |
 | PDU temperature, mode | `gui_state` (console only) |
 | Board online, versions | `sys_info` 01/00 |
 | USB camera capture | `uvc_ctl` 01/11, `uvc_stat` 01/12 |
@@ -227,14 +249,16 @@ The staged I2C address in **Apply settings** selects an address already programm
 **Program sensor addr** changes the physical address with only that branch enabled; power-cycle
 the sensor if the MCU reports `restart_required=1`.
 
-MIPI route/capture use `gui_shell` in Console mode. EXP temperatures and flows use
-the cached RPARAM table 2 snapshot in `gui_state` (Console mode); they remain `n/a`
-over RS-422. Not wired yet: EXP/OBC reset and the PDU registers beyond VOUT/TRANS/setpoint/fault clear/heartbeat/bootloader (the flight
-software does not expose them). Ranges for pump frequency/voltage and motor speed are the
-firmware limits from `flight_console_service.c`.
+Capture PNG selects the MIPI route and captures through `uvc_ctl` (01/11), and status uses `uvc_stat` (01/12) on both links. RS-422 clients require updated OBC FSW; they poll the
+accepted job until PNG saved or failed, even in control-only mode. PNG/RAW files
+remain on OBC; use SCI1 Data transfer to download them. EXP temperatures and flows use
+native ICD v1.2 `tm_get` in Console and RS-422 modes. EXP reset sends `sys_rtc_cfg exp reset`.
+Reset PDU sends `sys_rtc_cfg pdu reset`. Both use explicit button
+confirmation. Ranges for pump frequency/voltage and motor speed are the firmware
+limits from `flight_console_service.c`.
 
-The rig's EXP model implements the PC CLI replies expected by `pc_cfg` and `pc_ctl`.
-If `pc_cfg valve map 0 1 2 3` returns flight error `0x01` in an older rig process,
+The rig's EXP model implements the PC CLI replies expected by `exp_cfg` and `exp_ctl`.
+If `exp_cfg valve map 0 1 2 3` returns flight error `0x01` in an older rig process,
 restart `python3 tools/fsw_rig.py`: its generic `OK` reply does not match the MCU's
 `OK pc_valve_conf_channel`. This error is a rejected response, not a valve-map range error.
 
@@ -288,12 +312,15 @@ IR LEDs uses three columns with IR 0 above IR 1 in each column:
 for Max duty, Duty, PWM, and On time. Each Set writes only that field and reads
 back EXP status, including when polling is disabled. Drafts are never overwritten
 by status. If confirmation times out, Output retains the last observed values.
-IR ON uses the applied duty, not an unsubmitted edit; use Read status first in live
-mode. Set Duty while ON changes output without restarting the running timer.
+IR ON uses the applied duty on EXP. Set Duty while ON changes output without restarting the running timer.
+With EXP build 465+, enabled logical duty 0–100% maps to physical PWM 14–100%
+(`14 + 0.86*duty`) for AL8834. Manual ON at 0% means 14% PWM; use OFF to stop.
+PI positive output uses the same mapping, while zero PI demand is OFF.
+Status and max-duty limits remain logical values (25% means 35.5% physical PWM).
+
 Duty and Max duty span 0–100%; maximum defaults to 100%. On time spans 0–5000 ms;
 zero stays on until OFF. Changes to On time apply on the next ON. Settings are RAM
-only. The firmware must support `ir_cfg_set <ch> duty_pct <value>` and report
-`set_duty_pct` in `ir_status`.
+only. With EXP firmware build 476 and matching OBC FSW, Set config applies all four staged IR fields in one A2 request. Individual Set actions update one field. The control header shows the one-based ICD index alongside the physical channel. Read status requests `thm_cfg get` and `thm_stat`.
 
 ### IR camera point measurements
 
@@ -346,14 +373,12 @@ there is no STALE state. Before the first successful sample temperatures are n/a
 Use a terminal at least 120 columns by 46 rows for all camera/transfer rows.
 The sampling cadence can slip during manual work or sensor timeouts.
 
-### Reset EXP MCU
+### Reset EXP
 
-EXP > Overview > **Reset EXP MCU [!]** uses the normal Y confirmation and sends
-`exp_run reset` over either Console or RS-422. Install the updated OBC FSW as well
-as DALTUI: FSW handles this no-prompt command without a false UART timeout.
-The result means the command was sent, not that reboot has been confirmed.
-Read EXP status after startup. The existing EXP firmware reset command is used;
-no firmware reflash is needed for this UI/gateway fix.
+In EXP → Overview, select **Reset EXP** in the **Reset** group. The confirmation
+dialog opens on CANCEL. Select RESET and press Enter to send
+`sys_rtc_cfg exp reset` through Console or RS-422. Read EXP status after
+startup to confirm recovery.
 
 ### Native ICD v1.2 sensor configuration
 
@@ -372,14 +397,19 @@ FSW and DALTUI on OBC/Pi together; the older power board/mask request is rejecte
 
 ### OBC → Data transfer (ICD v1.2)
 
+DALTUI reads the complete ASCII basename from the 20-byte filename field of the native `dat_sel` reply. New OBC filenames occupy at most 19 bytes including the extension. The file category and naming convention identify the source folder under the data root. Legacy names that fill the field cannot be recovered through this interface.
+
 Use List files → Select file → Download file → optional Mark selected → Deselect file.
 The status panel shows OBC counts and selected metadata, transfer progress, CRC32 and local filename.
 Read next chunk transfers one sequential chunk; Pause download stops after the pending chunk.
 Download resumes until completion. Delete selected file requires explicit confirmation and never runs automatically.
 
 `dat_sel` now sends seven bytes (U8 type, U32 index, U16 chunk size); update OBC FSW with DALTUI.
-Chunks are 1–32768 bytes. Empty files have zero chunks. Downloads stream to `./downloads`
-on the client machine, or `$DAL_TUI_DOWNLOAD_DIR`; partial files retain `.part` and final
+Chunks are 1–32768 bytes. Empty files have zero chunks. Downloads mirror the OBC
+relative path under `./data` on the client machine, or `$DAL_TUI_DOWNLOAD_DIR`:
+`logs/hk`, `images/exp`, `images/usb`, `images/mipi`, `logs/lwl`, `logs/pc`.
+The final basename is identical to the source, with no prefix or suffix; existing
+destinations are rejected rather than renamed or overwritten. Partial files retain `.part` and final
 files are published only after size/CRC32 verification. After an error or reconnect, list/select again.
 Only one file-transfer client may use the OBC selection at a time. Simulation does not download files.
 
@@ -417,7 +447,8 @@ Build natively from PowerShell with Rust + MSVC C++ Build Tools/Windows SDK:
 Both scripts package EXE/README/SHA256SUMS under `target/windows-x64/`.
 The Windows dependency is target-specific; the Linux transport is retained.
 For downloads, set `$env:DAL_TUI_DOWNLOAD_DIR` to a writable local NTFS folder;
-otherwise files go to `.\downloads`. Existing CRC-verified publication uses hard links.
+otherwise files go to `.\data` with the same subdirectories as on the OBC.
+Existing CRC-verified publication uses hard links.
 See [Windows setup and build guide](../dal_obc_fsw/docs/daltui-windows.md).
 The Windows GNU build is cross-compiled; physical Windows adapter testing remains required.
 
@@ -481,3 +512,84 @@ Timeout must exceed interval + 1s and actual acquisition latency.
 Camera errors, stopped monitoring, feedback timeout, power faults and overheating
 turn output off. Profiles are RAM-only. Closing DALTUI or stopping OBC FSW does
 not stop heating; send Stop to each active pair.
+
+### EXP Overview NTC telemetry over RS-422
+
+AUTO polling and manual UPDATE include native ICD v1.2 `tm_get` (04/00) in both
+Console and RS-422 modes. Its 57-byte payload carries EXP NTC0..3 at payload
+offsets 15/17/19/21 (frame offsets 20/22/24/26), signed little-endian I16 in
+0.01 °C. These readings feed EXP > Overview, independently of OBC NTC1..4 from
+`tm_obc_get` (04/02). The same native reply supplies EXP board, BME and flow data.
+No console-only `gui_state` call or additional EXP capture/read is needed.
+
+`0x8000` is unavailable and displays n/a; valid negative values and real 0 °C
+are preserved. Partial system status does not hide valid NTCs. Invalid length,
+native error or transport failure clears the affected EXP telemetry instead of
+retaining a stale reading. Control-only mode still needs explicit UPDATE/manual
+or `--poll` for automatic collection. No new ICD payload fields or schema are added.
+
+Burn wire power: both BURN 0 CONTROL and BURN 1 CONTROL start with
+**Power → Motor power [ON/OFF]**. This is the same shared MOTOR 12 V rail as
+EXP Overview and Motors, using native ICD `pwr_en on 0x400` or `pwr_en off 0x400` (01/03).
+Turning the rail ON does not arm or fire a wire. Burn request keeps its separate
+CANCEL/FIRE confirmation; the existing MCU power-ownership interlocks govern OFF.
+
+OBC BME688 **Gas resist** is the compensated gas resistance in **Ohm**, not
+a percentage or IAQ value. Missing/invalid gas samples show `n/a`; humidity
+continues to use `%RH`. The FSW wire payload remains unchanged.
+
+## EXP → Dosing: Primer / Dose / Delivery
+
+The editable process parameters are Vprime (default 100 uL), Vdrop
+(default 23 uL), Delivery time (default 1000 ms), common per-step Timeout
+(default 3000 ms), and Inter-step delay (default 10 ms). Vgen1 and Time/Volume mode have been removed. B2 measures
+Vdrop directly; no fixed volume is added. Hardware frequency/amplitude remain
+separate drive settings.
+
+Choose physical V1/V2, P1 water pump, P2 air pump and F1, then Apply configuration.
+Start B1: open both valves, start P1, detect liquid, integrate Vprime, stop P1;
+close both valves. Water already present is accepted without a prior air event.
+Start B2 after B1 DONE: open both valves, start P1, measure Vdrop, stop P1,
+close V1 and V2. Start B3 after B2 DONE: V1 and V2 closed, P2 ON for
+Delivery time, then OFF. B3 does not depend on flow readiness.
+
+Choose the individual buttons or **Run all steps**. In automatic mode EXP waits the configured delay after B1 and B2 have closed both valves. Each step shows its own MCU state;
+the status panel identifies the current step and phase. Timeout starts at each
+step request, including preparation/valves/water detection. On Timeout or STOP,
+stop the pump and close valves; wait for busy=0. The next allowed step resets
+to B1 after failure, STOP or Apply. Editing changes only the draft; QUEUED is not
+completion. Update EXP firmware, FSW and DALTUI together. See
+`dal_obc_fsw/docs/exp-dosing.md` for commands and exact semantics.
+
+## EXP → Flow sensors
+
+Two EXP-owned flow channels use zero-based indices 0/1 and addresses 0x0A/0x0B.
+Enable/disable via Sensor Manager, initialize, stage water/IPA calibration then
+Set calibration, read status/cached samples/identity, or queue Acquire sample.
+Requests are polled to DONE/terminal error; queued is never physical completion.
+The status shows signed µL/min, °C, validity, desired/applied enable, MCU mode,
+product/error and sample-matched air/high-flow/smoothing flags. Periodic data
+comes from cached `exp_csp_snapshot 2`; CLI details are read on request, with no
+extra acquisition task. FSW logs both channels to `logs/hk/HK2_YYYYMMDD.csv`
+every 5 s. Update OBC FSW and DALTUI together. The current EXP Flow Service CLI
+is required; some older firmware documentation incorrectly labels channels 1/2.
+See `dal_obc_fsw/docs/exp-flow-sensors.md` for the complete workflow.
+
+Flow sensors layout and controls
+Flow and Temperature occupy separate, stable rows for both measurements and n/a.
+Both Enable and Disable remain visible and selectable. Enable is dimmed gray when
+MCU-applied enable is true; Disable is dimmed gray when it is false. Unknown state
+leaves both in their normal colors. This matches the camera buffer button style.
+
+### MIPI result priority during polling
+
+With `--rs422 ... --poll`, MIPI status queries bypass queued housekeeping reads
+and are issued once per second after the previous status reply. There is at most
+one outstanding MIPI request. Explicit operator commands retain higher priority;
+the current serial exchange always finishes before another frame is sent.
+While a MIPI job is active, background reads requiring direct EXP/PDU transactions
+are postponed. Already queued slow reads are locally skipped and excluded from
+housekeeping success/error counts. Fast OBC/cache reads continue; the full polling
+set resumes after completion, rejection or timeout. Explicit operator reads are
+preserved. A transient status transport error triggers another status read. This scheduling change needs only a rebuilt
+DALTUI client; it does not change FSW or RS-422 frame/payload definitions.

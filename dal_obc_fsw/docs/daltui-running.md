@@ -77,8 +77,7 @@ same `A5…CRC16` ICD frames as an external ground PC; it does **not** open
 `/dev/ttyS1` itself. Flight software continues to serve the physical RS-422
 port in parallel. The frame socket accepts one client at a time. Use
 `--manual` with DALTUI to request one housekeeping update using `u`; the default
-control-only mode sends no automatic reads. Commands available only through the local text console, such as
-MIPI route/capture through `gui_shell`, require `--console` instead.
+control-only mode sends no automatic reads. Use `uvc_cfg` for an explicit MIPI route, `uvc_ctl` for automatic routing and capture, and `uvc_stat` for the result on either link.
 
 ## Run from an external host over RS-422
 
@@ -90,7 +89,7 @@ cargo build --release
 ./target/release/daltui --rs422 /dev/ttyUSB0 --baud 921600
 ```
 
-The serial link uses 921600 baud, 8N1, and no flow control. Substitute the actual adapter device and ensure your host user can open it. DALTUI sends the ICD `A5…CRC16` frames and receives telemetry on the same serial link. The Unix `console.sock` and optional `rs422.sock` are local to the OBC and cannot be opened from an external host. Features without an RS-422 command, such as MIPI route and capture through `gui_shell`, show as unavailable; use console mode on the OBC for those operations. Check the **CFG** page for link status and command history.
+The serial link uses 921600 baud, 8N1, and no flow control. Substitute the actual adapter device and ensure your host user can open it. DALTUI sends the ICD `A5…CRC16` frames and receives telemetry on the same serial link. The Unix `console.sock` and optional `rs422.sock` are local to the OBC and cannot be opened from an external host. OBC → Camera supports MIPI route and capture over physical RS-422. Check the **CFG** page for link status and command history.
 
 ## Collect OBC files
 
@@ -146,3 +145,12 @@ Timeout must exceed interval + 1s and actual acquisition latency.
 Camera errors, stopped monitoring, feedback timeout, power faults and overheating
 turn output off. Profiles are RAM-only. Closing DALTUI or stopping OBC FSW does
 not stop heating; send Stop to each active pair.
+
+### EXP Overview NTC on Console and physical RS-422
+
+Use `--poll` or manual UPDATE to read standard ICD v1.2 `tm_get` (04/00).
+EXP NTC0..3 are I16 little-endian centi-°C at payload offsets 15/17/19/21 in
+the fixed 57-byte reply. The client shows `0x8000` as n/a and preserves negative
+and zero readings. Board/BME/flow use the same cached telemetry reply; OBC NTCs
+remain separate under 04/02. This replaces dependence on console-only gui_state
+for EXP Overview. No FSW protocol or EXP firmware change is required.

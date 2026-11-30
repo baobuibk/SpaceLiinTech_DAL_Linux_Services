@@ -52,9 +52,6 @@ pub struct Live {
     pub console_path: String,
     pub rs422_path: String,
     pub baud: u32,
-    pub port_values: [String; 9],
-    pub port_loaded: bool,
-    pub port_restart_pending: bool,
     pub link: Option<Link>,
     pub pending: usize,
     pub poll_every: f64,
@@ -69,6 +66,9 @@ pub struct Live {
     pub last_update: Option<Updated>,
     pub connected: bool,
     pub last_err: String,
+    pub power_generation: u64,
+    pub power_intent: Option<(u16, u16, bool)>,
+    pub power_owner_check: Option<(u64, u16)>,
     pub hist: VecDeque<Txn>,
     pub ok_count: u32,
     pub err_count: u32,
@@ -76,11 +76,17 @@ pub struct Live {
     pub uvc: [Option<(u32, f64)>; 4],
     pub next_req: u32,
     pub uvc_clock: f64,
+    /// MIPI job: packed target/tag, accepted time, next query, capture (rather than route).
+    pub mipi_job: Option<(u32, f64, f64, bool)>,
+    pub mipi_request_pending: bool,
+    last_mipi_summary: Option<u16>,
     /// Explicit EXP thermal-camera operations awaiting their asynchronous MCU result.
     pub cam_wait: [Option<f64>; 2],
     /// Capture whose archived filename has not yet been reported by FSW.
     pub cam_download_wait: [Option<f64>; 2],
     pub cam_clock: f64,
+    buffer_probe_attempts: u8,
+    buffer_probe_at: f64,
     /// Pending asynchronous pump detect: (request id, target 0 = U11 / 1 = U15, sent at).
     pub pump_req: Option<(u32, u8, f64)>,
     pub valve_verify_at: Option<f64>,
@@ -92,7 +98,6 @@ pub struct Live {
     pub heater_preflight: Option<String>,
     /// Latest `gui_state` for the CFG page.
     pub gui_state_age: f64,
-    pub ir_verify_at: f64,
     /// Short status follow-up after a burn; the immediate reply can still say FIRING.
     pub burn_verify_until: Option<f64>,
     pub burn_verify_at: f64,
@@ -114,20 +119,6 @@ impl Live {
             console_path: console_path.into(),
             rs422_path: rs422_path.into(),
             baud: 921_600,
-            port_values: [
-                "/dev/ttyS1",
-                "/dev/ttyS4",
-                "250000",
-                "/dev/ttyS3",
-                "1",
-                "/dev/ttyS2",
-                "115200",
-                "2",
-                "1",
-            ]
-            .map(str::to_string),
-            port_loaded: false,
-            port_restart_pending: false,
             link: None,
             pending: 0,
             poll_every: 2.0,
@@ -139,22 +130,30 @@ impl Live {
             last_update: None,
             connected: false,
             last_err: String::new(),
+            power_generation: 0,
+            power_intent: None,
+            power_owner_check: None,
             hist: VecDeque::new(),
             ok_count: 0,
             err_count: 0,
             uvc: [None; 4],
-            next_req: (unix_now() as u32) & 0x00FF_FFFF | 1,
+            next_req: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map_or(1, |d| (d.subsec_nanos() ^ std::process::id()) & 0x00ff_ffff),
             uvc_clock: 0.0,
+            mipi_job: None,
+            mipi_request_pending: false,
+            last_mipi_summary: None,
             cam_wait: [None; 2],
             cam_download_wait: [None; 2],
             cam_clock: 0.0,
+            buffer_probe_attempts: 0,
+            buffer_probe_at: 0.0,
             pump_req: None,
             valve_verify_at: None,
             heater_pending: [None; 4],
             thermal_verify_at: None,
             heater_preflight: None,
             gui_state_age: -1.0,
-            ir_verify_at: 0.0,
             burn_verify_until: None,
             burn_verify_at: 0.0,
         };
@@ -171,12 +170,19 @@ impl Live {
 
     /// Drop the old link (closing its socket) and open one for `mode`.
     pub fn set_mode(&mut self, mode: Mode) {
+        self.buffer_probe_attempts = 0;
+        self.buffer_probe_at = 0.0;
         self.link = None;
         self.mode = mode;
+        self.last_mipi_summary = None;
         self.pending = 0;
+        self.mipi_job = None;
+        self.mipi_request_pending = false;
         self.connected = false;
         self.last_err.clear();
-        self.port_loaded = false;
+        self.power_generation = self.power_generation.wrapping_add(1);
+        self.power_intent = None;
+        self.power_owner_check = None;
         self.uvc = [None; 4];
         self.cam_wait = [None; 2];
         self.cam_download_wait = [None; 2];
@@ -187,7 +193,6 @@ impl Live {
         self.round = None;
         self.last_update = None;
         self.poll_clock = self.poll_every; // poll at the next tick
-        self.ir_verify_at = 0.0;
         self.burn_verify_until = None;
         self.burn_verify_at = 0.0;
         if mode != Mode::Sim {
@@ -227,11 +232,28 @@ impl Live {
         }
     }
 
+    fn mipi_active(&self) -> bool {
+        self.mipi_job.is_some() || self.mipi_request_pending
+    }
+
+    fn finish_mipi(&mut self) {
+        self.mipi_job = None;
+        self.mipi_request_pending = false;
+        if let Some(link) = &self.link {
+            link.set_mipi_active(false);
+        }
+    }
+
     pub fn send(&mut self, cmd: Cmd, why: Why) {
+        if !cmd.implemented_in_v12() { return; }
         if self.control_only && !matches!(why, Why::Action(_)) {
             return;
         }
         if let Some(l) = &self.link {
+            if matches!(&why, Why::Action(id) if matches!(id.as_str(), "obc.mipi_capture" | "obc.mipi_result")) {
+                self.mipi_request_pending = true;
+                l.set_mipi_active(true);
+            }
             l.send(cmd, why);
             self.pending += 1;
         }
@@ -242,29 +264,30 @@ impl Live {
 
 /// One telemetry round. The first column names the UI field family it feeds.
 fn poll_set() -> Vec<Cmd> {
-    vec![
-        proto::ping(),                     // OBC uptime
-        proto::sys_info(),                 // board online flags and versions
-        proto::sys_rtc_get(),              // RTC
-        proto::tm_obc_get(),               // OBC onboard temp, NTC1-4, BME688, PAC U6/U2
-        proto::pwr_stat(),                 // aggregate OBC / EXP / PDU power status
-        proto::pdu_vout_get(),             // VOUT setpoint
-        proto::pdu_heartbeat_get(),        // heartbeat enable and on/off periods
-        proto::thm_stat(),                 // heaters and IR LEDs
-        proto::exp_csp_snapshot(3),        // four heater profiles from FSW housekeeping cache
-        proto::fld_stat(),                 // pump U11 / U15
-        proto::rba_stat(),                 // DRV8910 and motors
-        proto::pc_stat(),                  // PC experiment
-        proto::exp_run("camera_status 0"), // cached autonomous thermal samples (no capture)
-        proto::exp_run("camera_status 1"),
-        proto::exp_run("ir_temp_status 0"),
-        proto::exp_run("ir_temp_status 1"),
-    ]
+    let mut commands = vec![
+        proto::ping(), proto::sys_info(), proto::sys_rtc_get(), proto::sen_temperature(),
+        proto::sen_flow(), proto::tm_get(), proto::pwr_stat(), proto::pdu_vout_get(),
+        proto::uvc_stat(), proto::thm_stat(), proto::fld_stat(), proto::rba_stat(), proto::exp_stat(),
+    ];
+    commands.extend((0..2).map(|i| proto::ir_profile_action(i, 0)));
+    commands.extend((0..4).map(|i| proto::thp_en(i, 0)));
+    commands
 }
 
 impl Sim {
     /// Called when leaving the simulator: values the real system does not report become n/a.
     pub fn enter_live(&mut self) {
+        self.exp.flows = crate::flow::Flow::default();
+        self.exp.dose.actual = None;
+        self.exp.dose.status = None;
+        self.exp.dose.seen = None;
+        self.exp.dose.watch = false;
+        self.exp.dose.actual = None;
+        self.exp.dose.seen = None;
+        self.exp.dose.watch = false;
+        self.exp.dose.message =
+            "Read EXP status to verify configuration after connection change".into();
+        self.exp.power_off_request = None;
         let o = &mut self.obc;
         o.cpu_pct = f32::NAN;
         o.mem_pct = f32::NAN;
@@ -272,6 +295,10 @@ impl Sim {
         o.rx_frames = NA_U32;
         o.tx_frames = NA_U32;
         o.fsw_up = false;
+        o.bme_gas = None;
+        o.ntc = [f32::NAN; 4];
+        o.temp_onboard = f32::NAN;
+        o.bme_t = f32::NAN;
         let e = &mut self.exp;
         e.link = false;
         e.board_t = f32::NAN;
@@ -281,6 +308,7 @@ impl Sim {
         e.ir = [false; 2];
         e.ir_actual_duty = [0; 2];
         e.ir_status_seen = [false; 2];
+        e.ir_limits = [None; 2];
         e.ir_applied = [None; 2];
         for c in &mut e.camera {
             c.actual_emissivity = None;
@@ -305,10 +333,13 @@ impl Sim {
         }
         e.ht_status_seen = [false; 4];
         e.ht_status_at = None;
+        e.ht_native_seen_at = [None; 4];
+        e.ht_loaded = [false; 4];
         e.ht_main_temp = [f32::NAN; 4];
         e.ht_sec_temp = [f32::NAN; 4];
         e.motor_mode_verified = [false; 2];
         e.motor_limits_verified = [false; 2];
+        e.burn_armed_until = None;
         e.burn_state = "UNKNOWN".into();
         e.burn_active_wire = None;
         e.burn_status_seen = [false; 2];
@@ -332,8 +363,25 @@ impl Sim {
     /// Live-mode replacement for the physics step.
     pub fn live_tick(&mut self, dt: f64) {
         self.t += dt;
+        if self.live.buffer_probe_attempts == 0 {
+            for camera in &mut self.exp.camera {
+                camera.buffer_enabled = None;
+            }
+        }
+        if self.exp.dose.watch && self.live.pending == 0 && self.t - self.exp.dose.queried >= 1.0 {
+            self.exp.dose.queried = self.t;
+            self.live.send(
+                proto::dosing_cfg(3,&self.exp.dose).expect("fixed status operation"),
+                Why::Action("dose follow-up".into()),
+            );
+        }
         if self.pdu.poll_age.is_finite() {
             self.pdu.poll_age += dt;
+        }
+        for i in 0..4 {
+            if self.exp.ht_native_seen_at[i].is_some_and(|at| self.t - at > 3.0) {
+                self.exp.ht_status_seen[i] = false;
+            }
         }
         if self.exp.ht_status_at.is_some_and(|at| self.t - at > 3.0) {
             self.exp.ht_status_seen = [false; 4];
@@ -350,9 +398,22 @@ impl Sim {
                     (None, Ok(r)) => !r.is_err(),
                     _ => false,
                 };
-                self.round_progress(good);
+                self.round_progress(good, d.deferred);
             }
-            apply(self, d);
+            if !d.deferred {
+                apply(self, d);
+            }
+        }
+        if self.live.buffer_probe_attempts < 3 && self.t >= self.live.buffer_probe_at
+            && self.live.link.is_some() && self.live.pending == 0
+        {
+            if self.exp.camera.iter().any(|c| c.buffer_enabled.is_none()) {
+                self.live.send(proto::uvc_stat(), Why::Action("exp.cam_status".into()));
+                self.live.buffer_probe_attempts += 1;
+                self.live.buffer_probe_at = self.t + 3.0;
+            } else {
+                self.live.buffer_probe_attempts = 3;
+            }
         }
         self.obc.uptime += dt;
         self.live.poll_clock += dt;
@@ -361,46 +422,22 @@ impl Sim {
         self.live.gui_state_age += dt;
         self.obc.snapshot_age += dt;
 
-        // Read back explicitly requested IR field changes, including control-only mode.
-        for i in 0..2 {
-            if self.exp.ir_set_pending[i].is_some()
-                && self.exp.ir_config_pending[i].is_some_and(|t| self.t - t >= 10.0)
-            {
-                self.exp.ir_set_pending[i] = None;
-                self.exp.ir_config_pending[i] = None;
-                self.log(
-                    Sub::Exp,
-                    Level::Warn,
-                    format!("IR {i} setting not confirmed; Read status for actual values"),
-                );
-            }
-        }
-        if self.exp.ir_set_pending.iter().any(Option::is_some)
-            && self.t >= self.live.ir_verify_at
-            && self.live.pending == 0
-        {
-            self.live.send(
-                proto::exp_run("ir_status"),
-                Why::Action("exp.ir0.read".into()),
-            );
-            self.live.ir_verify_at = self.t + 1.0;
-        }
         // Complete an explicitly requested camera capture even with background polling off.
         if self.live.cam_clock >= 1.0 && self.live.pending == 0 {
             self.live.cam_clock = 0.0;
+            let mut poll_camera = false;
             for camera in 0..2 {
-                if let Some(since) = self.live.cam_wait[camera] {
-                    if self.t - since > 30.0 {
-                        self.live.cam_wait[camera] = None;
-                        self.exp.camera[camera].result =
-                            "timeout waiting for camera operation".into();
-                    } else {
-                        self.live.send(
-                            proto::exp_run(&format!("camera_status {camera}")),
-                            Why::Action("exp.cam_status".into()),
-                        );
-                    }
+                if self.live.cam_wait[camera].is_some_and(|t| self.t - t > 75.0) {
+                    self.live.cam_wait[camera] = None;
+                    self.exp.camera[camera].result = "camera status timeout".into();
                 }
+                if self.live.cam_download_wait[camera].is_some_and(|t| self.t - t > 600.0) {
+                    self.live.cam_download_wait[camera] = None;
+                }
+                poll_camera |= self.live.cam_wait[camera].is_some() || self.live.cam_download_wait[camera].is_some();
+            }
+            if poll_camera {
+                self.live.send(proto::uvc_stat(), Why::Action("exp.cam_status".into()));
             }
             for camera in 0..2 {
                 let c = &self.exp.camera[camera];
@@ -417,7 +454,7 @@ impl Sim {
             for camera in 0..2 {
                 if self.exp.camera[camera].pi_watch {
                     self.live.send(
-                        proto::exp_run(&format!("ir_temp_status {camera}")),
+                        proto::ir_profile_action(camera, 0),
                         Why::Action("exp.cam_pi_status".into()),
                     );
                     if self.live.cam_wait[camera].is_none() {
@@ -428,23 +465,43 @@ impl Sim {
                     }
                 }
             }
-            let mut check_download = false;
-            for camera in 0..2 {
-                if let Some(since) = self.live.cam_download_wait[camera] {
-                    if self.t - since > 120.0 {
-                        self.live.cam_download_wait[camera] = None;
-                    } else {
-                        check_download = true;
-                    }
+        }
+        // Follow an explicitly requested MIPI job even without housekeeping polling.
+        if let Some((id, since, next, capture)) = self.live.mipi_job {
+            if self.t - since > 620.0 {
+                self.live.finish_mipi();
+                if capture {
+                    self.obc.mipi_shot.state = ShotState::Failed;
+                    self.obc.mipi_shot.note = "MIPI result timeout; check OBC logs".into();
                 }
-            }
-            if check_download {
+                self.log(Sub::Obc, Level::Err, "MIPI result timeout");
+            } else if self.t >= next && !self.live.mipi_request_pending && self.live.link.is_some()
+            {
+                self.live.mipi_job = Some((id, since, self.t + 1.0, capture));
                 self.live.send(
-                    proto::exp_csp_snapshot(6),
-                    Why::Action("exp.cam_status".into()),
+                    proto::uvc_stat(),
+                    Why::Action("obc.mipi_result".into()),
                 );
             }
         }
+        // USB capture: poll the request until it is saved or failed.
+        if self.live.uvc.iter().any(Option::is_some) && self.live.uvc_clock >= 1.0 && self.live.pending == 0 {
+            self.live.uvc_clock = 0.0;
+            let mut needs_status = false;
+            for cam in 0..4 {
+                if let Some((_, since)) = self.live.uvc[cam] {
+                    if self.t - since > 60.0 {
+                        self.live.uvc[cam] = None;
+                        self.obc.usb_shot[cam].state = ShotState::Failed;
+                        self.obc.usb_shot[cam].note = "no result after 60 s".into();
+                    } else {
+                        needs_status = true;
+                    }
+                }
+            }
+            if needs_status { self.live.send(proto::uvc_stat(), Why::Action("obc.usb_result".into())); }
+        }
+
         if self.live.control_only {
             return;
         }
@@ -454,42 +511,7 @@ impl Sim {
         }
         if self.live.thermal_verify_at.is_some_and(|at| self.t >= at) && self.live.pending == 0 {
             self.live.thermal_verify_at = None;
-            self.live.send(proto::exp_csp_snapshot(3), Why::Refresh);
-        }
-        for i in 0..2 {
-            if let Some(since) = self.exp.ir_config_pending[i] {
-                if self.t - since > 10.0 {
-                    self.exp.ir_config_pending[i] = None;
-                    self.log(
-                        Sub::Exp,
-                        Level::Warn,
-                        format!("IR {i} limits not confirmed by MCU; check Read status"),
-                    );
-                }
-            }
-        }
-        if self.exp.ir_config_pending.iter().any(Option::is_some)
-            && self.t >= self.live.ir_verify_at
-            && self.live.pending == 0
-        {
-            self.live.send(proto::exp_run("ir_status"), Why::Refresh);
-            self.live.ir_verify_at = self.t + 1.0;
-        }
-        // USB capture: poll the request until it is saved or failed.
-        if self.live.uvc_clock >= 1.0 && self.live.pending == 0 {
-            self.live.uvc_clock = 0.0;
-            for cam in 0..4 {
-                if let Some((id, since)) = self.live.uvc[cam] {
-                    if self.t - since > 60.0 {
-                        self.live.uvc[cam] = None;
-                        self.obc.usb_shot[cam].state = ShotState::Failed;
-                        self.obc.usb_shot[cam].note = "no result after 60 s".into();
-                    } else {
-                        self.live
-                            .send(proto::uvc_stat(cam as u8 + 1, id), Why::Refresh);
-                    }
-                }
-            }
+            for channel in 0..4 { self.live.send(proto::thp_en(channel, 0), Why::Refresh); }
         }
         if let Some((id, _, since)) = self.live.pump_req {
             if self.t - since > 30.0 {
@@ -502,7 +524,7 @@ impl Sim {
         if self.live.valve_verify_at.is_some_and(|at| self.t >= at) && self.live.pending == 0 {
             self.live.valve_verify_at = None;
             self.live.send(proto::fld_stat(), Why::Refresh);
-            self.live.send(proto::pc_stat(), Why::Refresh);
+            self.live.send(proto::exp_stat(), Why::Refresh);
         }
         if let Some(until) = self.live.burn_verify_until {
             if self.t >= until {
@@ -513,7 +535,7 @@ impl Sim {
                     "burn status has not reached IDLE; inspect EXP and read status again",
                 );
             } else if self.t >= self.live.burn_verify_at && self.live.pending == 0 {
-                self.live.send(proto::exp_run("burn_status"), Why::Refresh);
+                self.live.send(proto::rba_stat(), Why::Refresh);
                 self.live.burn_verify_at = self.t + 0.5;
             }
         }
@@ -522,21 +544,20 @@ impl Sim {
         } else {
             self.live.update_req
         };
-        if due && self.live.pending == 0 && self.live.burn_verify_until.is_none() {
+        if due
+            && self.live.pending == 0
+            && self.live.burn_verify_until.is_none()
+        {
             self.live.poll_clock = 0.0;
             let manual = self.live.update_req;
             self.live.update_req = false;
-            let cmds = poll_set();
-            let mut sent = cmds.len();
+            let cmds: Vec<_> = poll_set()
+                .into_iter()
+                .filter(|cmd| !self.live.mipi_active() || crate::link::mipi_safe_poll(cmd))
+                .collect();
+            let sent = cmds.len();
             for c in cmds {
                 self.live.send(c, Why::Poll);
-            }
-            if self.live.mode == Mode::Console {
-                if let Some(l) = &self.live.link {
-                    l.request_state();
-                    self.live.pending += 1;
-                    sent += 1;
-                }
             }
             self.live.round = Some(Round {
                 sent,
@@ -549,12 +570,16 @@ impl Sim {
     }
 
     /// Count one finished poll command; when the round is complete keep its summary.
-    fn round_progress(&mut self, good: bool) {
+    fn round_progress(&mut self, good: bool, deferred: bool) {
         let Some(r) = self.live.round.as_mut() else {
             return;
         };
-        r.done += 1;
-        r.ok += good as usize;
+        if deferred {
+            r.sent = r.sent.saturating_sub(1);
+        } else {
+            r.done += 1;
+            r.ok += good as usize;
+        }
         if r.done < r.sent {
             return;
         }
@@ -607,13 +632,25 @@ impl Sim {
                     );
                 } else {
                     self.live.heater_preflight = Some(id.to_string());
-                    self.live.send(proto::exp_csp_snapshot(3), Why::Refresh);
+                    self.live.send(proto::thp_en(i as u8, 0), Why::Action(format!("heater.preflight.{i}")));
                 }
                 return true;
             }
         }
         match plan(self, id, &act) {
             Ok(cmds) => {
+                for command in &cmds {
+                    note_exp_power_intent(self, command);
+                }
+                if id == "exp.mmode_apply" {
+                    self.exp.motor_mode_verified[self.exp.mc] = false;
+                }
+                if id == "exp.reset" {
+                    self.live.power_generation = self.live.power_generation.wrapping_add(1);
+                    self.live.power_intent = None;
+                    self.live.power_owner_check = None;
+                    self.exp.power_off_request = None;
+                }
                 if matches!(id, "exp.cam_pi_start" | "exp.cam_pi_stop") {
                     self.exp.camera[self.exp.cam_sel].pi_watch = true;
                 }
@@ -652,26 +689,6 @@ impl Sim {
                 if id == "exp.pc_profile_apply" {
                     self.exp.pc_apply_pending = cmds.len();
                 }
-                if let Some((i, field)) = crate::controls::ir_field(id) {
-                    let c = self.exp.ir_setup[i];
-                    self.exp.ir_set_pending[i] = match field {
-                        "set_max" => Some(("max_duty_pct", c.max_duty)),
-                        "set_duty" => Some(("set_duty_pct", c.duty)),
-                        "set_pwm" => Some(("pwm_hz", c.pwm_hz)),
-                        "set_time" => Some(("on_ms", c.on_ms)),
-                        _ => self.exp.ir_set_pending[i],
-                    };
-                    if field.starts_with("set_") {
-                        self.exp.ir_config_pending[i] = Some(self.t);
-                        self.live.ir_verify_at = self.t + 1.0;
-                    }
-                }
-                if id == "exp.ir_apply" {
-                    let i = self.exp.ir_sel;
-                    self.exp.ir_config_pending[i] = Some(self.t);
-                    self.exp.ir_configured[i] = false;
-                    self.live.ir_verify_at = self.t + 1.0;
-                }
                 for c in cmds {
                     self.log(sub, Level::Info, format!("send: {}", c.text));
                     self.live.send(c, Why::Action(id.to_string()));
@@ -686,8 +703,8 @@ impl Sim {
                 }
                 if !matches!(
                     id,
-                    "obc.led_pwm"
-                        | "obc.mipi_route"
+                    "obc.led_pwm" | "obc.usb_params_set"
+                        | "obc.reboot" | "pdu.reset"
                         | "obc.mipi_capture"
                         | "exp.reset"
                         | "exp.burn_arm"
@@ -703,7 +720,9 @@ impl Sim {
                         | "exp.mmode_apply"
                         | "exp.mmode_read"
                         | "exp.mmap_read"
-                ) && !id.starts_with("exp.pc_")
+                ) && !id.starts_with("exp.dose_")
+                    && !id.starts_with("exp.flow_")
+                    && !id.starts_with("exp.pc_")
                     && !id.starts_with("exp.ht_")
                     && !id.starts_with("exp.sensor_")
                 {
@@ -730,7 +749,7 @@ impl Sim {
                     "exp.cam_pi_set" | "exp.cam_pi_start" | "exp.cam_pi_stop"
                 ) {
                     self.live.send(
-                        proto::exp_run(&format!("ir_temp_status {}", self.exp.cam_sel)),
+                        proto::ir_profile_action(self.exp.cam_sel, 0),
                         Why::Action("exp.cam_pi_status".into()),
                     );
                     self.live.send(
@@ -738,15 +757,12 @@ impl Sim {
                         Why::Action("exp.cam_status".into()),
                     );
                 }
-                if id == "exp.cam_apply" {
-                    self.live.send(
-                        proto::exp_run(&format!("camera_status {}", self.exp.cam_sel)),
-                        Why::Refresh,
-                    );
+                if matches!(id,"exp.cam_buffer_on" | "exp.cam_buffer_off") {
+                    self.live.send(proto::uvc_stat(), Why::Action("exp.cam_status".into()));
                 }
                 if id == "exp.cam_status" {
                     self.live.send(
-                        proto::exp_run(&format!("ir_temp_status {}", self.exp.cam_sel)),
+                        proto::ir_profile_action(self.exp.cam_sel, 0),
                         Why::Action("exp.cam_pi_status".into()),
                     );
                 }
@@ -761,19 +777,12 @@ impl Sim {
                 {
                     self.live.thermal_verify_at = Some(self.t + 1.2);
                 }
-                if matches!(id, "exp.burn" | "exp.burn_abort" | "exp.burn_apply") {
-                    self.live.send(proto::exp_run("burn_status"), Why::Refresh);
-                }
                 let motor = if matches!(id, "exp.mlimits_apply" | "exp.mlevels_apply") {
                     self.exp.map_motor
                 } else {
                     self.exp.mc
                 };
                 let verify = match id {
-                    "exp.mmax_apply" => Some(format!("motor5_cfg_get {motor}")),
-                    "exp.mdrive_apply" => Some(format!("motor5_cfg_get {motor}")),
-                    "exp.mmode_apply" => Some(format!("motor5_cfg_get {motor}")),
-                    "exp.mpwm_apply" => Some(format!("motor5_pwm_freq_get {motor}")),
                     "exp.mlimits_apply" | "exp.mlevels_apply" => {
                         Some(format!("motor5_limit_get {motor}"))
                     }
@@ -802,24 +811,39 @@ fn sub_of(id: &str) -> Sub {
 /// Controls with no flight command behind them. `None` = wired.
 pub fn unwired(id: &str) -> Option<&'static str> {
     match id {
-        "obc.reboot" => Some("The flight software has no reboot command."),
         "pdu.vout_en" | "pdu.trans_en" | "pdu.vout_set" | "pdu.fault_clear" | "pdu.heartbeat"
-        | "pdu.led_on" | "pdu.led_off" | "pdu.bootloader" => None,
+        | "pdu.led_on" | "pdu.led_off" | "pdu.reset" => None,
         _ if id.starts_with("pdu.") => Some("PDU register not exposed by the flight software."),
         _ => None,
     }
 }
 
 pub fn unwired_in(mode: Mode, id: &str) -> Option<&'static str> {
-    if mode == Mode::Rs422 && matches!(id, "obc.mipi_route" | "obc.mipi_capture") {
-        Some("This hardware action requires the local console socket.")
-    } else {
-        unwired(id)
+    if mode != Mode::Sim && !is_local(id) && (
+        (id.starts_with("exp.cam_") && !id.starts_with("exp.cam_pi_") && !matches!(id,
+            "exp.cam_apply" | "exp.cam_capture" | "exp.cam_status" | "exp.cam_init" | "exp.cam_buffer_on" | "exp.cam_buffer_off")) ||
+        matches!(id,
+            "pdu.fault_clear" | "pdu.heartbeat" | "pdu.led_on" | "pdu.led_off" |
+            "exp.mlimits_apply" |
+            "exp.mlevels_apply" |
+            "exp.pc_profile_read" | "exp.u11_init" | "exp.u15_init" | "exp.pc_manual_pump_init" |
+            "exp.ir_apply") ) {
+        return Some("Unavailable through ICD v1.2");
     }
+    unwired(id)
 }
 
 /// Selectors and staged values only edit the draft; the matching Set action sends them.
 fn is_local(id: &str) -> bool {
+    if matches!(id, "exp.flow_channel" | "exp.flow_mode") {
+        return true;
+    }
+    if crate::dose::field(id).is_some() {
+        return true;
+    }
+    if crate::dose::field(id).is_some() {
+        return true;
+    }
     if crate::controls::sensor_field(id).is_some() {
         return true;
     }
@@ -831,7 +855,7 @@ fn is_local(id: &str) -> bool {
     }
     matches!(
         id,
-        "obc.usb_sel"
+        "obc.usb_sel" | "obc.usb_focus" | "obc.usb_exposure"
             | "obc.mipi_sel"
             | "obc.mipi_sensor"
             | "exp.u11_type"
@@ -898,9 +922,7 @@ fn is_local(id: &str) -> bool {
             | "exp.cam_y"
             | "exp.cam_delta"
             | "exp.burn_sel"
-            | "exp.burn_duty"
             | "exp.burn_time"
-            | "exp.burn_max_total_current"
             | "exp.pc_v1"
             | "exp.pc_v2"
             | "exp.pc_v3"
@@ -939,12 +961,11 @@ fn refresh_after(sub: Sub) -> Vec<Cmd> {
             proto::thm_stat(),
             proto::fld_stat(),
             proto::rba_stat(),
-            proto::pc_stat(),
+            proto::exp_stat(),
         ],
         Sub::Pdu => vec![
             proto::pwr_stat(),
             proto::pdu_vout_get(),
-            proto::pdu_heartbeat_get(),
         ],
     }
 }
@@ -957,7 +978,7 @@ pub fn motor_group_reason(s: &Sim, group: &str) -> Option<&'static str> {
     };
     let i = s.exp.mc;
     if !s.exp.motor_mode_verified[i] {
-        Some("Read mode from MCU before using this command panel")
+        Some("Read mode to confirm MANUAL or OPERATION")
     } else if s.exp.motor_mode[i] != required {
         Some(if required == 0 {
             "Set motor to MANUAL first"
@@ -988,7 +1009,7 @@ fn pc_profile_setting(target: usize, field: u8, value: u32, name: &str, display:
     p[3] = field;
     p[4..8].copy_from_slice(&value.to_le_bytes());
     let profile = ["global", "test", "replace", "circulation"][target];
-    proto::pc_cfg(format!("pc_cfg profile {profile} {name} {display}"), p)
+    proto::exp_cfg(format!("exp_cfg profile {profile} {name} {display}"), p)
 }
 
 fn pc_profile_name_setting(name: &str) -> Cmd {
@@ -996,7 +1017,7 @@ fn pc_profile_name_setting(name: &str) -> Cmd {
     p[1] = 6;
     p[3] = 17;
     p[4..4 + name.len()].copy_from_slice(name.as_bytes());
-    proto::pc_cfg(format!("pc_cfg profile global name {name}"), p)
+    proto::exp_cfg(format!("exp_cfg profile global name {name}"), p)
 }
 
 fn sync_pc_field(exp: &mut crate::sim::Exp, target: usize, index: usize, value: i32) {
@@ -1022,34 +1043,30 @@ fn sync_pc_field(exp: &mut crate::sim::Exp, target: usize, index: usize, value: 
 
 /// Control id + action -> flight commands. `Err` explains why nothing is sent.
 pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
+    if let Some(reason) = unwired_in(s.live.mode, id) { return Err(reason.into()); }
+    let commands = plan_actions(s, id, act)?;
+    if commands.iter().any(|c| !c.implemented_in_v12()) {
+        return Err("This operation or value is unavailable through ICD v1.2".into());
+    }
+    Ok(commands)
+}
+
+fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
+    if id.starts_with("exp.flow_") { return s.exp.flows.plan(id); }
     if id.starts_with("obc.dat_") {
         return s.transfer.plan(id);
     }
     if let Some((i, field)) = crate::controls::ir_field(id) {
         let c = s.exp.ir_setup[i];
-        let command = match field {
-            "set_max" if (0..=100).contains(&c.max_duty) => {
-                format!("ir_cfg_set {i} max_duty_pct {}", c.max_duty)
-            }
-            "set_duty" if (0..=100).contains(&c.duty) => {
-                format!("ir_cfg_set {i} duty_pct {}", c.duty)
-            }
-            "set_pwm" if (100..=100000).contains(&c.pwm_hz) => {
-                format!("ir_cfg_set {i} pwm_hz {}", c.pwm_hz)
-            }
-            "set_time" if (0..=5000).contains(&c.on_ms) => {
-                format!("ir_cfg_set {i} on_ms {}", c.on_ms)
-            }
-            "on" => {
-                let c =
-                    s.exp.ir_applied[i].ok_or("Read status first to obtain the applied duty")?;
-                format!("ir_set {i} {}", c.duty)
-            }
-            "off" => format!("ir_off {i}"),
-            "read" => return Ok(vec![proto::exp_run("ir_status")]),
-            _ => return Err("IR field is local or outside its allowed range".into()),
+        return match field {
+            "set_all" => Ok(vec![proto::ir_config_all(i, &c)?, proto::thm_stat()]),
+            "set_max" | "set_pwm" | "set_time" | "set_duty" =>
+                Ok(vec![proto::ir_setting(i, field, &c)?, proto::thm_stat()]),
+            "on" => Ok(vec![proto::ir_on(i), proto::thm_stat()]),
+            "off" => Ok(vec![proto::ir_manual(i, None)?, proto::thm_stat()]),
+            "read" => Ok(vec![proto::thm_cfg_get(), proto::thm_stat()]),
+            _ => Err("Unavailable through ICD v1.2".into()),
         };
-        return Ok(vec![proto::exp_run(&command), proto::exp_run("ir_status")]);
     }
 
     if let Some(why) = unwired_in(s.live.mode, id) {
@@ -1064,9 +1081,7 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
     let num = if let Act::Num(v) = act { *v } else { 0 };
     let e = &s.exp;
     let one = |c: Cmd| Ok(vec![c]);
-    let exp = |t: String| Ok(vec![proto::exp_run(&t)]);
     match id {
-        "exp.reset" => one(proto::exp_run("reset")),
         "exp.sensor_get" => one(proto::sen_cfg_get()),
         "exp.sensor_bme_read" => one(proto::sen_stat(false)),
         "exp.sensor_imu_read" => one(proto::sen_stat(true)),
@@ -1075,143 +1090,51 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
         "exp.sensor_set_gyro" => one(proto::sen_cfg_set(&e.sensor_draft, 2)),
         "exp.sensor_set_freefall" => one(proto::sen_cfg_set(&e.sensor_draft, 3)),
         "exp.sensor_set_wakeup" => one(proto::sen_cfg_set(&e.sensor_draft, 4)),
-        "exp.cam_apply" => {
-            let c = &e.camera[e.cam_sel];
-            exp(format!(
-                "camera_config {} {} {} {} {} {}",
-                e.cam_sel,
-                ["mlx90640", "mlx90642"][c.model],
-                c.address,
-                ["int16", "float32"][c.format],
-                [2, 4, 8, 16][c.hz],
-                c.emissivity
-            ))
-        }
-        "exp.cam_buffer_on" => exp(format!("camera_buffer_enable {}", e.cam_sel)),
-        "exp.cam_buffer_off" => exp(format!("camera_buffer_disable {}", e.cam_sel)),
-        "exp.cam_address_set" => exp(format!(
-            "camera_address_set {} {}",
-            e.cam_sel, e.camera[e.cam_sel].address
-        )),
-        "exp.cam_detect" => exp(format!("camera_detect {}", e.cam_sel)),
-        "exp.cam_init" => exp(format!("camera_init {}", e.cam_sel)),
-        "exp.cam_pi_set" => {
-            let p = &e.camera[e.cam_sel].pi_draft;
-            if p.target >= p.cutoff || p.kp == 0 && p.ki == 0 {
-                return Err("target must be below cutoff and Kp or Ki must be positive".into());
-            }
-            let actual = e.camera[e.cam_sel]
-                .pi_status
-                .as_ref()
-                .filter(|s| s.configured);
-            let timeout = actual
-                .map(|s| (s.timeout_ms / 1000) as i32)
-                .filter(|v| (2..=60).contains(v))
-                .unwrap_or(p.timeout);
-            let slew = actual
-                .map(|s| s.slew)
-                .filter(|v| (1..=100).contains(v))
-                .unwrap_or(p.slew);
-            exp(format!(
-                "ir_pi_cfg {} {} {} {} {} {} {:.3} {:.3} {} {}",
-                e.cam_sel,
-                p.x,
-                p.y,
-                p.target * 100,
-                p.cutoff * 100,
-                p.max_duty,
-                p.kp as f64 / 1000.0,
-                p.ki as f64 / 1000.0,
-                timeout,
-                slew
-            ))
-        }
+        "exp.cam_pi_set" => one(proto::ir_profile(e.cam_sel, &e.camera[e.cam_sel].pi_draft)?),
         "exp.cam_pi_start" => {
-            if !e.camera[e.cam_sel]
-                .pi_status
-                .as_ref()
-                .is_some_and(|s| s.configured && s.point_feedback)
-            {
-                return Err("Set config and confirm point-feedback support on the updated EXP firmware first".into());
+            if !e.camera[e.cam_sel].pi_status.as_ref().is_some_and(|p| p.configured && p.point_feedback) {
+                return Err("Set the point profile and wait for EXP confirmation before Start".into());
             }
-            exp(format!("ir_temp_start {}", e.cam_sel))
+            one(proto::ir_profile_action(e.cam_sel, 1))
         }
-        "exp.cam_pi_stop" => exp(format!("ir_temp_stop {}", e.cam_sel)),
-        "exp.cam_pi_status" => exp(format!("ir_temp_status {}", e.cam_sel)),
-        "exp.cam_monitor_interval_set" => exp(format!(
-            "camera_monitor_period {} {}",
-            e.cam_sel,
-            e.camera[e.cam_sel].monitor_interval_s.clamp(1, 3600)
-        )),
-        "exp.cam_monitor_start" => exp(format!("camera_monitor {} 1", e.cam_sel)),
-        "exp.cam_monitor_stop" => exp(format!("camera_monitor {} 0", e.cam_sel)),
-        "exp.cam_capture" => exp(format!("camera_capture {}", e.cam_sel)),
-        "exp.cam_status" | "exp.cam_image_info" => exp(format!("camera_status {}", e.cam_sel)),
-        "exp.cam_temp" => {
-            let c = &e.camera[e.cam_sel];
-            c.point_region()
-                .ok_or("invalid point coordinates or delta")?;
-            exp(format!(
-                "camera_point {} {} {} {}",
-                e.cam_sel, c.x, c.y, c.delta
-            ))
-        }
-        // OBC power switches: pwr_en OBC <output> on|off (TYPE 01 / ADDR 03)
+        "exp.cam_pi_stop" => one(proto::ir_profile_action(e.cam_sel, 2)),
+        "exp.cam_pi_status" => one(proto::ir_profile_action(e.cam_sel, 0)),
         "obc.ai_efuse" => one(proto::pwr_en(Board::Obc, 0, on, false)),
         "obc.fpga_efuse" => one(proto::pwr_en(Board::Obc, 1, on, false)),
         "obc.usb0" | "obc.usb1" | "obc.usb2" | "obc.usb3" => {
             one(proto::pwr_en(Board::Obc, 2 + idx(id), on, false))
         }
-        "obc.mipi_power" if s.live.mode == Mode::Console => one(proto::gui_hw(
-            &format!(
-                "mipi-power {} {}",
-                s.obc.mipi_sel + 1,
-                if on { "on" } else { "off" }
-            ),
-            15,
-        )),
+        "exp.cam_apply" => one(proto::ir_camera_config(e.cam_sel, &e.camera[e.cam_sel])),
+        "exp.cam_status" => one(proto::uvc_stat()),
+        "exp.cam_capture" | "exp.cam_init" | "exp.cam_buffer_on" | "exp.cam_buffer_off" => {
+            let action = match id { "exp.cam_capture" => 1, "exp.cam_init" => 2, "exp.cam_buffer_on" => 3, _ => 4 };
+            s.live.next_req = s.live.next_req.wrapping_add(1).max(1);
+            one(proto::ir_camera_control(e.cam_sel, action, s.live.next_req))
+        }
+        "obc.mipi_capture" => {
+            if s.live.mipi_active() { return Err("A MIPI request is already pending".into()); }
+            let board = s.obc.mipi_sel;
+            s.live.next_req = s.live.next_req.wrapping_add(1).max(1);
+            one(proto::mipi_capture(board as u8 + 1,
+                s.obc.mipi_sensor[board] as u8, s.live.next_req))
+        }
         "obc.mipi_power" => one(proto::pwr_en(Board::Obc, 6 + s.obc.mipi_sel, on, false)),
+        "obc.usb_params_set" => {
+            let i = s.obc.usb_sel;
+            one(proto::uvc_manual_params(i as u8 + 1, s.obc.usb_exposure[i] as u32, s.obc.usb_focus[i] as u16))
+        }
         "obc.led_pwm" => one(proto::uvc_led_pwm(
             s.obc.usb_sel as u8 + 1,
             num.clamp(0, 100) as u8,
         )),
-        "obc.mipi_route" => one(proto::gui_hw(
-            &format!(
-                "mipi-route {} {}",
-                s.obc.mipi_sel + 1,
-                s.obc.mipi_sensor[s.obc.mipi_sel]
-            ),
-            15,
-        )),
-        "obc.mipi_capture" => {
-            if s.obc.mipi_shot.state == ShotState::Capturing {
-                return Err("MIPI capture already in progress".into());
-            }
-            s.obc.mipi_shot = Shot {
-                state: ShotState::Capturing,
-                path: String::new(),
-                bytes: 0,
-                left: 0.0,
-                note: format!(
-                    "camera {} sensor {}",
-                    s.obc.mipi_sel + 1,
-                    s.obc.mipi_sensor[s.obc.mipi_sel]
-                ),
-            };
-            one(proto::gui_hw(
-                &format!(
-                    "mipi-capture {} {}",
-                    s.obc.mipi_sel + 1,
-                    s.obc.mipi_sensor[s.obc.mipi_sel]
-                ),
-                120,
-            ))
-        }
+        "obc.reboot" => one(proto::obc_reboot()),
+        "exp.reset" => one(proto::exp_reset()),
+        "pdu.reset" => one(proto::pdu_reset()),
         "obc.rtc_set" => match act {
             Act::Epoch(epoch) => one(proto::sys_rtc_set(*epoch)),
             _ => Err("UTC time is required".into()),
         },
-        "obc.hk_refresh" => one(proto::tm_obc_get()),
+        "obc.hk_refresh" => Ok(vec![proto::sen_temperature(), proto::pwr_stat(), proto::tm_get()]),
         "obc.capture" => {
             let cam = s.obc.usb_sel;
             if s.live.uvc[cam].is_some() {
@@ -1230,6 +1153,15 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             one(proto::uvc_capture(cam as u8 + 1, rid))
         }
 
+        "exp.dose_apply" => one(proto::dosing_cfg(1,&e.dose)?),
+        "exp.dose_status" => Ok(vec![proto::dosing_cfg(2,&e.dose)?,proto::dosing_cfg(3,&e.dose)?]),
+        "exp.dose_stop" => one(proto::dosing_ctl(2,0)),
+        "exp.dose_b1" | "exp.dose_b2" | "exp.dose_b3" | "exp.dose_all" => {
+            if !e.dose.matches_actual() { return Err("Read or apply Dosing configuration first".into()); }
+            let step=match id { "exp.dose_b1"=>1,"exp.dose_b2"=>2,"exp.dose_b3"=>3,_=>0 };
+            one(proto::dosing_ctl(1,step))
+        }
+
         // PC experiment: native ICD 02/01 configuration and 02/02 operations.
         "exp.pc_map_apply" => {
             let v = e.pc_valves;
@@ -1241,8 +1173,8 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             for i in 0..4 {
                 p[2 + i] = v[i] as u8;
             }
-            one(proto::pc_cfg(
-                format!("pc_cfg valve map {} {} {} {}", v[0], v[1], v[2], v[3]),
+            one(proto::exp_cfg(
+                format!("exp_cfg valve map {} {} {} {}", v[0], v[1], v[2], v[3]),
                 p,
             ))
         }
@@ -1250,8 +1182,8 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             let mut p = [0u8; 32];
             p[1] = 2;
             p[4..8].copy_from_slice(&(e.pc_pulse as u32).to_le_bytes());
-            one(proto::pc_cfg(
-                format!("pc_cfg valve pulse {}", e.pc_pulse),
+            one(proto::exp_cfg(
+                format!("exp_cfg valve pulse {}", e.pc_pulse),
                 p,
             ))
         }
@@ -1282,9 +1214,9 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
                 format!(" {}", ["a", "b"][selection])
             };
             let bits = e.pc_route_valves.map(|v| if v { 1 } else { 0 });
-            one(proto::pc_cfg(
+            one(proto::exp_cfg(
                 format!(
-                    "pc_cfg route {kind}{selection_text} {} {} {} {}",
+                    "exp_cfg route {kind}{selection_text} {} {} {} {}",
                     bits[0], bits[1], bits[2], bits[3]
                 ),
                 p,
@@ -1294,8 +1226,8 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             let mut p = [0u8; 32];
             p[1] = 3;
             p[4] = e.pc_flow_ch as u8;
-            one(proto::pc_cfg(
-                format!("pc_cfg flow channel {}", e.pc_flow_ch),
+            one(proto::exp_cfg(
+                format!("exp_cfg flow channel {}", e.pc_flow_ch),
                 p,
             ))
         }
@@ -1303,8 +1235,8 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             let mut p = [0u8; 32];
             p[1] = 4;
             p[4..8].copy_from_slice(&(e.pc_log_ms as u32).to_le_bytes());
-            one(proto::pc_cfg(
-                format!("pc_cfg flow interval {}", e.pc_log_ms),
+            one(proto::exp_cfg(
+                format!("exp_cfg flow interval {}", e.pc_log_ms),
                 p,
             ))
         }
@@ -1427,16 +1359,19 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             p[1] = if id == "exp.pc_datalog" { 10 } else { 7 };
             p[4] = on as u8;
             let text = if id == "exp.pc_datalog" {
-                format!("pc_cfg datalog {}", if on { "on" } else { "off" })
+                format!("exp_cfg datalog {}", if on { "on" } else { "off" })
             } else {
-                format!("pc_cfg resume {}", on as u8)
+                format!("exp_cfg resume {}", on as u8)
             };
-            one(proto::pc_cfg(text, p))
+            one(proto::exp_cfg(text, p))
         }
-        "exp.pc_status" => exp("pc_status".into()),
-        "exp.pc_profile_read" => exp("pc_profile_show".into()),
-        "exp.pc_activate" => one(proto::pc_ctl(1, 0, "pc_ctl activate".into())),
-        "exp.pc_deactivate" => one(proto::pc_ctl(2, 0, "pc_ctl deactivate".into())),
+        "exp.pc_status" => {
+            let mut record=[0;32];
+            record[1]=12;
+            Ok(vec![proto::exp_stat(),proto::exp_cfg("exp_cfg pc status".into(),record)])
+        }
+        "exp.pc_activate" => one(proto::exp_ctl(1, 0, "exp_ctl activate".into())),
+        "exp.pc_deactivate" => one(proto::exp_ctl(2, 0, "exp_ctl deactivate".into())),
         "exp.pc_test" | "exp.pc_replace" | "exp.pc_circulate" => {
             let (op, verb) = match id {
                 "exp.pc_test" => (3, "test"),
@@ -1444,23 +1379,23 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
                 _ => (5, "circulation"),
             };
             let choice = e.pc_case as u8;
-            one(proto::pc_ctl(
+            one(proto::exp_ctl(
                 op,
                 choice,
-                format!("pc_ctl {verb} {}", ["both", "a", "b"][e.pc_case]),
+                format!("exp_ctl {verb} {}", ["both", "a", "b"][e.pc_case]),
             ))
         }
         "exp.pc_ground_apply" => {
             let route = ["protein_a", "protein_b", "precip_respol", "precip_rsvb"][e.pc_ground];
-            one(proto::pc_ctl(
+            one(proto::exp_ctl(
                 6,
                 e.pc_ground as u8,
-                format!("pc_ctl ground {route}"),
+                format!("exp_ctl ground {route}"),
             ))
         }
-        "exp.pc_standby" => one(proto::pc_ctl(7, 0, "pc_ctl standby".into())),
-        "exp.pc_stop" => one(proto::pc_ctl(8, 0, "pc_ctl stop".into())),
-        "exp.pc_reset_error" => one(proto::pc_ctl(9, 0, "pc_ctl reset_error".into())),
+        "exp.pc_standby" => one(proto::exp_ctl(7, 0, "exp_ctl standby".into())),
+        "exp.pc_stop" => one(proto::exp_ctl(8, 0, "exp_ctl stop".into())),
+        "exp.pc_reset_error" => one(proto::exp_ctl(9, 0, "exp_ctl reset_error".into())),
         "exp.pc_manual_valves_apply" => {
             if !e.pc_activated || !matches!(e.pc_state.as_str(), "STANDBY" | "ONGROUND") {
                 return Err(
@@ -1476,18 +1411,6 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
                 .enumerate()
                 .fold(0u8, |bits, (i, &v)| bits | ((v as u8) << i));
             one(proto::fld_valve_mask(mask))
-        }
-        "exp.pc_manual_pump_init" => {
-            if e.pc_activated {
-                return Err("deactivate PC before manual U11 control".into());
-            }
-            if !e.sln {
-                return Err("turn on the SLN/HD rail first".into());
-            }
-            if !e.u11.ptype_configured {
-                return Err("select the fitted U11 driver type on Pump U11 page first".into());
-            }
-            exp("pump_init".into())
         }
         "exp.pc_manual_pump_freq_set"
         | "exp.pc_manual_pump_volt_set"
@@ -1519,13 +1442,13 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
                 _ => one(proto::fld_pump(1, 0, 0, 0)),
             }
         }
-        "exp.pc_manual_pump_status" => exp("pump_state".into()),
+        "exp.pc_manual_pump_status" => one(proto::fld_stat()),
         // EXP rails: pwr_en EXP <output> on|off
         "exp.exp12v" => one(proto::pwr_en(Board::Exp, 0, on, false)),
         "exp.sln" => one(proto::pwr_en(Board::Exp, 1, on, false)),
         "exp.motor" => one(proto::pwr_en(Board::Exp, 2, on, false)),
-        "exp.power_all_on" => one(proto::pwr_en_mask(Board::Exp, 7, 7, false, None)),
-        "exp.power_all_off" => one(proto::pwr_en_mask(Board::Exp, 7, 0, false, None)),
+        "exp.power_all_on" => one(proto::pwr_en_mask(Board::Exp, 7, true, false)),
+        "exp.power_all_off" => one(proto::pwr_en_mask(Board::Exp, 7, false, false)),
         "exp.ht_limits_read" => one(proto::thm_cfg_get()),
         "exp.ht_limits_apply" => {
             let p = e.ht_profile[e.ht_sel];
@@ -1536,7 +1459,7 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
         }
         "exp.ht_manual_set" => {
             if !e.ht_status_seen[e.ht_sel] {
-                return Err("heater profile status unavailable; refresh table 3 first".into());
+                return Err("heater profile status unavailable; use Read status first".into());
             }
             if e.ht_phase[e.ht_sel] != 0 {
                 return Err(format!(
@@ -1556,7 +1479,7 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
         }
         "exp.ht_manual_off" => {
             if !e.ht_status_seen[e.ht_sel] {
-                return Err("heater profile status unavailable; refresh table 3 first".into());
+                return Err("heater profile status unavailable; use Read status first".into());
             }
             if e.ht_phase[e.ht_sel] != 0 {
                 return Err(format!(
@@ -1577,12 +1500,12 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             }
             one(proto::thp_cfg_set(e.ht_sel as u8, &p))
         }
-        "exp.ht_status" => one(proto::exp_csp_snapshot(3)),
+        "exp.ht_status" => Ok((0..4).map(|i| proto::thp_en(i, 0)).collect()),
         "exp.ht_toggle0" | "exp.ht_toggle1" | "exp.ht_toggle2" | "exp.ht_toggle3" => {
             let i = id.as_bytes()[id.len() - 1] - b'0';
             if !e.ht_status_seen[i as usize] {
                 return Err(format!(
-                    "profile {i} status unavailable; refresh table 3 first"
+                    "profile {i} status unavailable; use Read status first"
                 ));
             }
             if !e.ht_running[i as usize] && !e.exp12v {
@@ -1597,95 +1520,42 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             {
                 return Err(format!("profile {i} NTC readings are unavailable"));
             }
-            one(proto::thp_ctl(
+            one(proto::thp_en(
                 i,
                 if e.ht_running[i as usize] { 2 } else { 1 },
             ))
         }
-        "exp.ht_start" => one(proto::thp_ctl(e.ht_sel as u8, 1)),
-        "exp.ht_stop" => one(proto::thp_ctl(e.ht_sel as u8, 2)),
-        "exp.ht_resume" => one(proto::thp_ctl(e.ht_sel as u8, 3)),
-        // Heaters and IR: EXP CLI through exp_run (TYPE 02 / ADDR 0C)
+        "exp.ht_start" => one(proto::thp_en(e.ht_sel as u8, 1)),
+        "exp.ht_stop" => one(proto::thp_en(e.ht_sel as u8, 2)),
+        "exp.ht_resume" => one(proto::thp_en(e.ht_sel as u8, 3)),
         "exp.heater0" | "exp.heater1" | "exp.heater2" | "exp.heater3" => {
-            if num > 0 {
-                exp(format!("heater_set {} {} 60000", idx(id), num))
-            } else {
-                exp(format!("heater_stop {}", idx(id)))
-            }
+            if !(0..=100).contains(&num) { return Err("Heater duty must be 0–100%".into()); }
+            one(proto::thm_ctl(idx(id) as u8, num as u8, 60000))
         }
-        "exp.heater_stop" => exp("heater_stop all".into()),
+        "exp.heater_stop" => Ok((0..4).map(|i| proto::thm_ctl(i, 0, 0)).collect()),
         "exp.ir0" | "exp.ir1" => {
             if on {
                 let duty = e.ir_setup[idx(id)].duty;
                 if !(0..=100).contains(&duty) {
                     return Err("set IR duty on the IR LEDs page first".into());
                 }
-                exp(format!("ir_set {} {}", idx(id), duty))
+                one(proto::ir_manual(idx(id), Some(duty))?)
             } else {
-                exp(format!("ir_off {}", idx(id)))
+                one(proto::ir_manual(idx(id), None)?)
             }
         }
-        "exp.ir_apply" => {
-            let c = e.ir_setup[e.ir_sel];
-            if c.max_duty < 0
-                || c.max_duty > 100
-                || c.on_ms < 0
-                || c.on_ms > 5000
-                || c.pwm_hz < 100
-                || c.pwm_hz > 100000
-            {
-                return Err("set max duty 0..100%, on time 0..5000 ms (0 = continuous), and PWM 100..100000 Hz before Set config".into());
-            }
-            if !(0..=c.max_duty).contains(&c.duty) {
-                return Err("IR duty must be between 0 and Max duty".into());
-            }
-            exp(format!(
-                "ir_config {} {} {} {} {}",
-                e.ir_sel, c.max_duty, c.on_ms, c.pwm_hz, c.duty
-            ))
-        }
-        "exp.ir_start" => exp(format!("ir_set {} {}", e.ir_sel, e.ir_setup[e.ir_sel].duty)),
-        "exp.ir_stop" => exp(format!("ir_off {}", e.ir_sel)),
-        "exp.ir_status" => exp("ir_status".into()),
-        "exp.burn_apply" => {
-            let c = e.burn_setup[e.burn_sel];
-            if !c.valid() {
-                return Err("burn configuration invalid; set duty 1..100%, time 50..1000 ms and max total current 1..3000 mA".into());
-            }
-            let fields = [
-                ("duty_pct", c.duty),
-                ("burn_time_ms", c.burn_time_ms),
-                ("max_total_current_ma", c.max_total_current_ma),
-            ];
-            Ok(fields
-                .into_iter()
-                .map(|(key, value)| proto::burn_cfg_set(e.burn_sel, key, value))
-                .collect())
-        }
-        "exp.burn_status" => exp("burn_status".into()),
-        "exp.burn_arm" => exp(format!("burn_arm {}", e.burn_sel)),
-        "exp.burn_abort" => exp("burn_abort".into()),
-        "exp.burn" => {
-            if !e
-                .burn_armed_until
-                .is_some_and(|(wire, until)| wire == e.burn_sel && s.t < until)
-            {
-                return Err("arm the selected wire, then fire within 5 seconds".into());
-            }
-            exp("burn_fire".into())
-        }
-        // Pump U11
+        "exp.ir_start" => one(proto::ir_manual(e.ir_sel, Some(e.ir_setup[e.ir_sel].duty))?),
+        "exp.ir_stop" => one(proto::ir_manual(e.ir_sel, None)?),
+        "exp.ir_status" => one(proto::thm_stat()),
         "exp.u11_type_set" => one(proto::fld_pump_type(e.u11.ptype_staged == 1)),
-        "exp.u11_type_get" => exp("pump_type_get".into()),
+        "exp.u11_type_get" => one(proto::fld_stat()),
         "exp.u11_detect" => one(proto::fld_pump_detect(0)),
-        "exp.u11_init" => exp("pump_init".into()),
         "exp.u11_freq_set" => one(proto::fld_pump(1, 2, 0, e.u11.freq_staged as u32)),
         "exp.u11_volt_set" => one(proto::fld_pump(1, 3, 0, e.u11.volt_staged as u32)),
         "exp.u11_en" => one(proto::fld_pump(1, on as u8, 0, 0)),
-        "exp.u11_state" => exp("pump_state".into()),
+        "exp.u11_state" => one(proto::fld_stat()),
         // Pump U15
         "exp.u15_detect" => one(proto::fld_pump_detect(1)),
-        "exp.u15_init" => exp("pump4_init".into()),
         "exp.u15_freq_set" => one(proto::fld_pump(2, 2, 0, e.u15.freq_staged as u32)),
         "exp.u15_volt_set" => one(proto::fld_pump(
             2,
@@ -1694,22 +1564,27 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             e.u15.volt_staged as u32,
         )),
         "exp.u15_en" => one(proto::fld_pump(2, on as u8, 0, 0)),
-        "exp.u15_state" => exp("pump4_state".into()),
+        "exp.u15_state" => one(proto::fld_stat()),
+        "exp.burn_apply" => one(proto::burn_time(e.burn_sel, e.burn_setup[e.burn_sel].burn_time_ms)?),
+        "exp.burn_arm" => one(proto::burn_control(e.burn_sel, 1)),
+        "exp.burn" => one(proto::burn_control(e.burn_sel, 2)),
+        "exp.burn_abort" => one(proto::burn_control(e.burn_sel, 6)),
+        "exp.burn_status" => Ok(vec![proto::rba_cfg_get(), proto::rba_stat()]),
         // Motors / DRV8910
-        "exp.drv_detect" | "exp.drv_status" => exp("drv8910_status".into()),
-        "exp.drv_init" => one(proto::rba_init()),
-        "exp.drv_fault_clear" => exp("drv8910_fault_clear".into()),
+        "exp.drv_status" => one(proto::rba_stat()),
+        "exp.drv_init" => {
+            if !s.exp.motor {
+                return Err("Turn MOTOR rail ON first".into());
+            }
+            one(proto::rba_init())
+        }
+        "exp.drv_fault_clear" => one(proto::rba_clear_faults()),
         "exp.motor_stop_all" => one(proto::rba_stop(None)),
         "exp.mjog" => {
             if e.msps > e.motor_max_sps[e.mc] {
                 return Err("jog speed exceeds selected motor's max speed".into());
             }
-            exp(format!(
-                "motor5_run {} {} {}",
-                e.mc,
-                ["cw", "ccw"][e.mdir],
-                e.msps
-            ))
+            one(proto::rba_motion(e.mc, None, e.mdir == 0, e.msps, false)?)
         }
         "exp.mmove" | "exp.mmove_op" => {
             if id == "exp.mmove_op" && !e.motor_limits_verified[e.mc] {
@@ -1725,7 +1600,7 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             } else {
                 e.move_steps[e.mc]
             };
-            exp(format!("motor5_move {} {} {}", e.mc, steps, e.msps))
+            one(proto::rba_motion(e.mc, Some(steps), e.mdir == 0, e.msps, id == "exp.mmove_op")?)
         }
         "exp.mstop" | "exp.mstop_op" => one(if e.motors[e.mc].holding {
             proto::rba_stop(Some(e.mc as u8))
@@ -1738,73 +1613,16 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             }
             one(proto::rba_home(e.mc as u8))
         }
-        "exp.mmode_apply" => exp(format!(
-            "motor5_mode_set {} {}",
-            e.mc,
-            ["manual", "operation"][e.motor_mode_draft[e.mc]]
-        )),
-        "exp.mmode_read" => exp(format!("motor5_cfg_get {}", e.mc)),
-        "exp.mmax_apply" => exp(format!(
-            "motor5_cfg_set {} max_speed_sps {}",
-            e.mc, e.motor_max_sps[e.mc]
-        )),
-        "exp.mdrive_apply" => exp(format!(
-            "motor5_cfg_set {} drive_pct {}",
-            e.mc, e.motor_drive_pct[e.mc]
-        )),
-        "exp.mpwm_apply" => exp(format!(
-            "motor5_pwm_freq_set {} {}",
-            e.mc,
-            [80, 100, 200, 2000][e.motor_pwm[e.mc]]
-        )),
-        "exp.mlimits_apply" => {
-            let i = e.map_motor;
-            if e.motor_min[i] == e.motor_max[i] {
-                return Err("MIN and MAX must use different inputs".into());
-            }
-            exp(format!(
-                "motor5_limits_set {i} {} {} {} {}",
-                ["pmu", "pml"][e.motor_bank[i]],
-                e.motor_min[i],
-                e.motor_max[i],
-                ["min", "max"][e.motor_home_end[i]]
-            ))
-        }
-        "exp.mlevels_apply" => {
-            let i = e.map_motor;
-            Ok(vec![
-                proto::exp_run(&format!(
-                    "limit_cfg_set {i} min active_level {}",
-                    ["low", "high"][e.motor_min_level[i]]
-                )),
-                proto::exp_run(&format!(
-                    "limit_cfg_set {i} max active_level {}",
-                    ["low", "high"][e.motor_max_level[i]]
-                )),
-            ])
-        }
-        "exp.msettings_read" => {
-            let i = e.mc;
-            Ok([
-                format!("motor5_cfg_get {i}"),
-                format!("motor5_pwm_freq_get {i}"),
-                format!("motor5_limit_get {i}"),
-            ]
-            .iter()
-            .map(|line| proto::exp_run(line))
-            .collect())
-        }
-        "exp.mmap_read" => exp(format!("motor5_limit_get {}", e.map_motor)),
+        "exp.mmax_apply" => one(proto::rba_cfg_set(e.mc, 1, e.motor_max_sps[e.mc] as u16)),
+        "exp.mdrive_apply" => one(proto::rba_cfg_set(e.mc, 2, e.motor_drive_pct[e.mc] as u16)),
+        "exp.mpwm_apply" => one(proto::rba_cfg_set(e.mc, 3, [80, 100, 200, 2000][e.motor_pwm[e.mc]])),
+        "exp.mmode_apply" => one(proto::rba_cfg_set(e.mc, 4, e.motor_mode_draft[e.mc] as u16)),
+        "exp.msettings_read" | "exp.mmode_read" | "exp.mmap_read" => one(proto::rba_cfg_get()),
 
-        // PDU: pwr_en PDU VOUT|TRANS, pdu_vout set (TYPE 01 / ADDR 02, 03)
+        // PDU: pwr_en PDU VOUT|TRANS, pwr_adj_cfg set (TYPE 01 / ADDR 02, 03)
         "pdu.vout_en" => one(proto::pwr_en(Board::Pdu, 0, on, false)),
         "pdu.trans_en" => one(proto::pwr_en(Board::Pdu, 1, on, false)),
         "pdu.vout_set" => one(proto::pdu_vout_set(num.clamp(800, 20_000) as u16)),
-        "pdu.fault_clear" => one(proto::pdu_fault_clear()),
-        "pdu.heartbeat" => one(proto::pdu_heartbeat_set(1, on as u32)),
-        "pdu.led_on" => one(proto::pdu_heartbeat_set(2, num.clamp(100, 5_000) as u32)),
-        "pdu.led_off" => one(proto::pdu_heartbeat_set(3, num.clamp(100, 5_000) as u32)),
-        "pdu.bootloader" => one(proto::pdu_bootloader_enter()),
         _ if id.starts_with("pdu.") => {
             Err("PDU register not exposed by the flight software (only VOUT/TRANS/setpoint)".into())
         }
@@ -1825,7 +1643,7 @@ mod pump_type_tests {
         sim.exp.pc_state = "STANDBY".into();
         let valve = plan(&mut sim, "exp.pc_manual_valves_apply", &Act::Run).unwrap();
         assert_eq!(valve[0].text, "fld_ctl valve mask 5");
-        assert_eq!(valve[0].payload, [0, 0, 0, 5, 0, 0, 0, 0]);
+        assert_eq!(valve[0].payload, [1, 1, 1, 5, 0, 0, 0, 0]);
         assert!(plan(&mut sim, "exp.pc_manual_pump_on", &Act::Run).is_err());
         sim.exp.pc_activated = false;
         sim.exp.sln = true;
@@ -1834,11 +1652,11 @@ mod pump_type_tests {
         sim.exp.u11.freq_staged = 240;
         assert_eq!(
             plan(&mut sim, "exp.pc_manual_pump_freq_set", &Act::Run).unwrap()[0].text,
-            "fld_job pump u11 frequency 240"
+            "fld_ctl pump u11 frequency 240"
         );
         assert_eq!(
             plan(&mut sim, "exp.pc_manual_pump_on", &Act::Run).unwrap()[0].text,
-            "fld_job pump u11 on"
+            "fld_ctl pump u11 on"
         );
         let pump = proto::fld_pump(1, 1, 0, 0);
         let reply = Reply {
@@ -1852,7 +1670,7 @@ mod pump_type_tests {
             ms: 0,
         };
         decode(&mut sim, &pump, &reply);
-        assert_eq!(sim.live.pump_req.map(|r| r.0), Some(42));
+        assert!(sim.live.pump_req.is_none());
     }
 
     #[test]
@@ -1922,13 +1740,34 @@ mod rtc_tests {
     use super::*;
 
     #[test]
+    fn manual_usb_params_are_staged_per_camera_and_use_one_request() {
+        for mode in [Mode::Console, Mode::Rs422] {
+            let mut sim = Sim::new();
+            sim.live.mode = mode;
+            sim.obc.usb_sel = 2;
+            sim.set_num("obc.usb_exposure", 5000);
+            sim.set_num("obc.usb_focus", 1023);
+            assert_eq!(sim.obc.usb_exposure, [157, 157, 5000, 157]);
+            assert_eq!(sim.obc.usb_focus, [330, 330, 1023, 330]);
+            assert_eq!(sim.obc.usb_params_actual[2], None);
+            let commands = plan(&mut sim, "obc.usb_params_set", &Act::Run).unwrap();
+            assert_eq!(commands.len(), 1);
+            let c = &commands[0];
+            assert_eq!(c.text, "uvc_cfg usb 3 set exposure manual exposure_time 5000 autofocus off focus 1023");
+            assert_eq!(&c.payload[..6], &[1,3,0,1,0xb0,1]);
+            assert_eq!(&c.payload[16..21], &[1,0x88,0x13,0,0]);
+            assert_eq!(&c.payload[23..26], &[0,0xff,3]);
+        }
+    }
+
+    #[test]
     fn set_time_sends_entered_utc_epoch() {
         let mut sim = Sim::new();
         let epoch = crate::sim::parse_utc("2024-02-29 12:34:56").unwrap();
         let commands = plan(&mut sim, "obc.rtc_set", &Act::Epoch(epoch)).unwrap();
         assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0].text, format!("sys_rtc {epoch}"));
-        assert_eq!(commands[0].payload, epoch.to_le_bytes());
+        assert_eq!(commands[0].text, format!("sys_rtc_cfg rtc set {epoch}"));
+        assert_eq!(commands[0].payload, [&[1,1,0,0][..], &epoch.to_le_bytes()].concat());
     }
 
     #[test]
@@ -1948,38 +1787,14 @@ mod rtc_tests {
             led[0].payload
         );
         sim.live.mode = Mode::Console;
-        let route = plan(&mut sim, "obc.mipi_route", &Act::Run).unwrap();
-        assert!(route[0].text.ends_with("--gui-hw mipi-route 2 3"));
-        let capture = plan(&mut sim, "obc.mipi_capture", &Act::Run).unwrap();
-        assert!(capture[0].text.ends_with("--gui-hw mipi-capture 2 3"));
-        assert_eq!(sim.obc.mipi_shot.state, ShotState::Capturing);
-        let reply = Reply { ack: 0xFE, code: 0, payload: vec![], text: "MIPI camera 2 sensor 3 selected\nSaved /home/bee/data/images/mipi/MIPI1.3_H_000001.raw (39321600 bytes)\nSaved /home/bee/data/images/mipi/MIPI1.3_H_000001.png (8000000 bytes)\n".into(), ok: true, tx: String::new(), rx: String::new(), ms: 1 };
-        sim.obc.mipi_sel = 0; // Selection changed while capture was running.
-        let (level, _) = apply_gui_hw(
-            &mut sim,
-            &Why::Action("obc.mipi_capture".into()),
-            &capture[0],
-            &reply,
-        );
-        assert_eq!(level, Level::Ok);
-        assert_eq!(sim.obc.mipi_shot.state, ShotState::Saved);
-        assert_eq!(sim.obc.mipi_shot.bytes, 8_000_000);
-        assert_eq!(sim.obc.mipi_route, Some((1, 3)));
-        assert_eq!(
-            sim.obc.mipi_shot.path,
-            "/home/bee/data/images/mipi/MIPI1.3_H_000001.png"
-        );
-        let failed = Reply { ok: false, text: "Saved /home/bee/data/images/mipi/MIPI1.3_H_000002.raw (39321600 bytes)\nMIPI PNG conversion failed\n".into(), ..reply };
-        let (level, _) = apply_gui_hw(
-            &mut sim,
-            &Why::Action("obc.mipi_capture".into()),
-            &capture[0],
-            &failed,
-        );
-        assert_eq!(level, Level::Err);
-        assert_eq!(sim.obc.mipi_shot.state, ShotState::Failed);
-        sim.live.mode = Mode::Rs422;
-        assert!(plan(&mut sim, "obc.mipi_capture", &Act::Run).is_err());
+        for mode in [Mode::Console, Mode::Rs422] {
+            sim.live.mode = mode;
+            let commands = plan(&mut sim, "obc.mipi_capture", &Act::Run).unwrap();
+            assert_eq!(commands.len(), 1);
+            assert_eq!((commands[0].ty, commands[0].addr), (1, 0x11));
+            assert_eq!(commands[0].payload[..4], [2, 2, 3, 1]);
+        }
+        assert_ne!(sim.obc.mipi_shot.state, ShotState::Capturing);
     }
 }
 
@@ -2000,6 +1815,107 @@ fn heater_applied(text: &str, channel: usize) -> Option<u8> {
     let rest = text.split_once(&marker)?.1;
     let value = rest.split_once('%')?.0.parse::<u8>().ok()?;
     (value <= 100).then_some(value)
+}
+
+fn exp_power_intent(command: &Cmd) -> Option<(u16, u16, bool)> {
+    if (command.ty, command.addr) != (1, 3) { return None; }
+    let word = u16::from_le_bytes(command.payload.as_slice().try_into().ok()?);
+    if word & !(0x0700 | 0x2000 | 0x4000) != 0 { return None; }
+    let select = (word >> 8) & 7;
+    if select == 0 { return None; }
+    Some((select, if word & 0x2000 != 0 { select } else { 0 }, word & 0x4000 != 0))
+}
+
+pub(crate) fn note_exp_power_intent(s: &mut Sim, command: &Cmd) {
+    if let Some(intent) = exp_power_intent(command) {
+        s.live.power_generation = s.live.power_generation.wrapping_add(1);
+        s.live.power_intent = Some(intent);
+        s.live.power_owner_check = None;
+        s.exp.power_off_request = None;
+    }
+}
+
+fn inspect_exp_power_off(s: &mut Sim, command: &Cmd, why: &Why, r: &Reply) {
+    let Why::Action(id) = why else {
+        return;
+    };
+    if let Some(tag) = id.strip_prefix("exp.power_owner_check:") {
+        if command.text != "exp_run power_all_get" || (command.ty, command.addr) != (2, 0x0c) {
+            return;
+        }
+        let Some((generation, mask)) = s.live.power_owner_check else {
+            return;
+        };
+        if tag != format!("{generation}:{mask}") || generation != s.live.power_generation {
+            return;
+        }
+        s.live.power_owner_check = None;
+        if r.is_err() || !r.ok {
+            return;
+        }
+        let Some((0, text)) = proto::dec_exp_text(&r.payload) else {
+            return;
+        };
+        let mut owned = 0;
+        for (bit, name) in [(1, "12V_EXP"), (2, "SLN HD"), (4, "MOTOR")] {
+            if mask & bit == 0 {
+                continue;
+            }
+            let prefix = format!("Power {name} requested=");
+            let Some(start) = text.find(&prefix) else {
+                continue;
+            };
+            let section = &text[start..];
+            let first = section.lines().next().unwrap_or("");
+            // Never borrow owners from another rail or offer force for a
+            // transport/readback failure. Require an actual owner refusal.
+            let rest = &section[first.len()..];
+            let end = rest.find("Power ").unwrap_or(rest.len());
+            if status_word(first, "requested") == Some("ON")
+                && status_word(first, "last") == Some("REFUSED")
+                && status_u32(&rest[..end], "owners").is_some_and(|n| n > 0)
+            {
+                owned |= bit;
+            }
+        }
+        if owned != 0 {
+            s.exp.power_off_request = Some(crate::sim::PowerOffRequest {
+                mask: owned,
+                confirm_selected: false,
+            });
+            s.log(
+                Sub::Exp,
+                Level::Warn,
+                "Rail is owned. Select CANCEL or FORCE OFF.",
+            );
+        } else {
+            s.log(
+                Sub::Exp,
+                Level::Warn,
+                "Owner refusal not confirmed; Force OFF was not offered",
+            );
+        }
+        return;
+    }
+    let Some(intent @ (select, 0, false)) = exp_power_intent(command) else {
+        return;
+    };
+    // A native refusal carries only ERR DATA. Verify each selected rail before offering force.
+    if s.live.power_intent != Some(intent) || !r.is_err() || r.code != 1
+        || s.live.power_owner_check.is_some() || s.exp.power_off_request.is_some() {
+        return;
+    }
+    if s.live.mode != Mode::Sim {
+        s.log(Sub::Exp, Level::Warn, "Power OFF refused; ICD status does not identify rail owners");
+        return;
+    }
+    let blocked = select;
+    let generation = s.live.power_generation;
+    s.live.power_owner_check = Some((generation, blocked));
+    s.live.send(
+        proto::exp_run("power_all_get"),
+        Why::Action(format!("exp.power_owner_check:{generation}:{blocked}")),
+    );
 }
 
 fn status_value(line: &str, key: &str) -> Option<i32> {
@@ -2405,82 +2321,29 @@ mod ir_camera_tests {
     }
 
     #[test]
-    fn monitor_interval_draft_is_not_applied_until_confirmed_by_exp() {
-        let mut s = Sim::new();
-        s.exp.cam_sel = 1;
-        s.live.mode = Mode::Console;
-        s.enter_live();
-        assert!(is_local("exp.cam_monitor_interval"));
-        s.set_num("exp.cam_monitor_interval", 45);
-        assert_eq!(s.exp.camera[1].monitor_interval_s, 45);
-        assert_eq!(s.exp.camera[1].monitor_period_ms, None);
-        assert_eq!(
-            plan(&mut s, "exp.cam_monitor_interval_set", &Act::Run).unwrap()[0].text,
-            "exp_run camera_monitor_period 1 45"
-        );
-        assert_eq!(s.exp.camera[1].monitor_period_ms, None);
-        apply_camera_reply(
-            &mut s,
-            "exp_run camera_monitor_period 1 45",
-            "CAMERA_MONITOR_CONFIG camera=0 period_ms=45000 result=OK",
-        );
-        assert_eq!(s.exp.camera[1].monitor_period_ms, None);
-        apply_camera_reply(
-            &mut s,
-            "exp_run camera_monitor_period 1 45",
-            "CAMERA_MONITOR_CONFIG camera=1 period_ms=45000 result=INVALID",
-        );
-        assert_eq!(s.exp.camera[1].monitor_period_ms, None);
-        apply_camera_reply(
-            &mut s,
-            "exp_run camera_monitor_period 1 45",
-            "CAMERA_MONITOR_CONFIG camera=1 period_ms=45000 result=OK",
-        );
-        assert_eq!(s.exp.camera[1].monitor_period_ms, Some(45000));
-        assert_eq!(s.exp.camera[0].monitor_period_ms, None);
-        s.set_num("exp.cam_monitor_interval", 60);
-        apply_camera_reply(&mut s,"exp_run camera_status 1",
-            "CAMERA camera=1 initialized=1 result=OK\nCAMERA_MONITOR camera=1 enabled=1 running=0 period_ms=45000 valid=0 seq=0");
-        assert_eq!(s.exp.camera[1].monitor_interval_s, 60); // polling preserves draft
-        assert_eq!(s.exp.camera[1].monitor_period_ms, Some(45000));
+    fn v12_rejects_cam_monitor_interval_set() {
+        for mode in [Mode::Rs422, Mode::Console] {
+            let mut s = Sim::new();
+            s.live.mode = mode;
+            for id in ["exp.cam_monitor_interval_set"] {
+                assert!(unwired_in(mode, id).is_some(), "{id}");
+                assert!(plan(&mut s, id, &Act::Run).is_err());
+                assert_eq!(s.live.pending, 0);
+            }
+        }
     }
 
     #[test]
-    fn monitor_controls_target_selected_camera_and_wait_for_confirmation() {
-        let mut s = Sim::new();
-        s.exp.cam_sel = 1;
-        assert_eq!(
-            plan(&mut s, "exp.cam_monitor_start", &Act::Run).unwrap()[0].text,
-            "exp_run camera_monitor 1 1"
-        );
-        assert_eq!(
-            plan(&mut s, "exp.cam_monitor_stop", &Act::Run).unwrap()[0].text,
-            "exp_run camera_monitor 1 0"
-        );
-        assert_eq!(s.exp.camera[1].monitor_enabled, None);
-        apply_camera_reply(
-            &mut s,
-            "exp_run camera_monitor 1 1",
-            "CAMERA_MONITOR_CONTROL camera=1 enabled=1 running=0 result=OK",
-        );
-        assert_eq!(s.exp.camera[1].monitor_enabled, Some(true));
-        assert_eq!(s.exp.camera[0].monitor_enabled, None);
-        apply_camera_reply(
-            &mut s,
-            "exp_run camera_monitor 1 0",
-            "CAMERA_MONITOR_CONTROL camera=1 enabled=0 running=1 result=OK",
-        );
-        assert_eq!(s.exp.camera[1].monitor_enabled, Some(false));
-        assert!(s.exp.camera[1].monitor_running);
-        apply_camera_reply(
-            &mut s,
-            "exp_run camera_monitor 1 1",
-            "CAMERA_MONITOR_CONTROL camera=1 enabled=1 running=0 result=NOT_INITIALIZED",
-        );
-        assert_eq!(s.exp.camera[1].monitor_enabled, Some(false));
-        apply_camera_reply(&mut s, "exp_run camera_status 1", "CAMERA camera=1 initialized=1 request=0 result=OK\nCAMERA_MONITOR camera=1 valid=0 running=0 enabled=0 seq=0 max_cC=0 mean_cC=0 x=0 y=0 error=0");
-        assert!(!s.exp.camera[1].monitor_running);
-        assert_eq!(s.exp.camera[1].monitor_enabled, Some(false));
+    fn v12_rejects_cam_monitor_start() {
+        for mode in [Mode::Rs422, Mode::Console] {
+            let mut s = Sim::new();
+            s.live.mode = mode;
+            for id in ["exp.cam_monitor_start", "exp.cam_monitor_stop"] {
+                assert!(unwired_in(mode, id).is_some(), "{id}");
+                assert!(plan(&mut s, id, &Act::Run).is_err());
+                assert_eq!(s.live.pending, 0);
+            }
+        }
     }
 
     #[test]
@@ -2491,11 +2354,8 @@ mod ir_camera_tests {
         s.exp.camera[0].x = 10;
         s.exp.camera[0].y = 10;
         s.exp.camera[0].delta = 2;
-        let command = plan(&mut s, "exp.cam_temp", &Act::Run).unwrap()[0]
-            .text
-            .clone();
-        assert_eq!(command, "exp_run camera_point 0 10 10 2");
-        apply_camera_reply(&mut s, &command, "CAMERA camera=0 request=10 result=QUEUED");
+        assert!(plan(&mut s, "exp.cam_temp", &Act::Run).is_err());
+        apply_camera_reply(&mut s, "exp_run camera_point 0 10 10 2", "CAMERA camera=0 request=10 result=QUEUED");
         assert_eq!(s.exp.camera[0].point_request_id, 10);
         apply_camera_reply(&mut s, "exp_run camera_status 0",
             "CAMERA camera=0 initialized=1 request=10 op=5 result=OK object=7\nCAMERA_STATS camera=0 valid=1 request=10 max_cC=3100 mean_cC=2700 x=31 y=0 sample_ms=200\nCAMERA_POINT camera=0 request=10 valid=1 x=10 y=10 delta=2 center_cC=2400 max_cC=2800 mean_cC=2500 sample_ms=200 error=0");
@@ -2531,28 +2391,16 @@ mod ir_camera_tests {
     }
 
     #[test]
-    fn camera_commands_and_fresh_point_measurement_use_exp_gateway() {
-        let mut s = Sim::new();
-        s.exp.cam_sel = 1;
-        let cfg = plan(&mut s, "exp.cam_apply", &Act::Run).unwrap();
-        assert_eq!(
-            cfg[0].text,
-            "exp_run camera_config 1 mlx90640 51 float32 8 1000"
-        );
-        assert_eq!(
-            plan(&mut s, "exp.cam_capture", &Act::Run).unwrap()[0].text,
-            "exp_run camera_capture 1"
-        );
-        assert_eq!(
-            plan(&mut s, "exp.cam_address_set", &Act::Run).unwrap()[0].text,
-            "exp_run camera_address_set 1 51"
-        );
-        assert_eq!(
-            plan(&mut s, "exp.cam_temp", &Act::Run).unwrap()[0].text,
-            "exp_run camera_point 1 0 0 0"
-        );
-        s.exp.camera[1].x = 32;
-        assert!(plan(&mut s, "exp.cam_temp", &Act::Run).is_err());
+    fn v12_rejects_unsupported_camera_actions() {
+        for mode in [Mode::Rs422, Mode::Console] {
+            let mut s = Sim::new();
+            s.live.mode = mode;
+            for id in ["exp.cam_address_set", "exp.cam_temp"] {
+                assert!(unwired_in(mode, id).is_some(), "{id}");
+                assert!(plan(&mut s, id, &Act::Run).is_err());
+                assert_eq!(s.live.pending, 0);
+            }
+        }
     }
 
     #[test]
@@ -2580,6 +2428,7 @@ mod ir_camera_tests {
 }
 
 fn apply_exp_config_status(s: &mut Sim, command: &str, payload: &[u8]) {
+    s.exp.dose.receive(command, payload, s.t);
     let Some((0, text)) = proto::dec_exp_text(payload) else {
         return;
     };
@@ -2638,56 +2487,7 @@ fn apply_exp_config_status(s: &mut Sim, command: &str, payload: &[u8]) {
             }
             s.exp.ir_status_seen[i] = true;
         }
-    } else if command == "exp_run burn_status" {
-        for line in text.lines() {
-            let line = line.trim();
-            if line.starts_with("burn state=") {
-                if let Some(state) = status_word(line, "state") {
-                    s.exp.burn_state = state.into();
-                }
-                s.exp.burn_active_wire = status_value(line, "active_wire")
-                    .and_then(|wire| usize::try_from(wire).ok())
-                    .filter(|&wire| wire < 2);
-                if s.exp.burn_state != "ARMED" {
-                    s.exp.burn_armed_until = None;
-                }
-                if s.exp.burn_state == "IDLE" {
-                    s.live.burn_verify_until = None;
-                }
-            }
-            let Some(wire) = line
-                .strip_prefix("wire")
-                .and_then(|rest| rest.chars().next())
-                .and_then(|c| c.to_digit(10))
-                .filter(|&n| n < 2)
-            else {
-                continue;
-            };
-            let i = wire as usize;
-            let c = &mut s.exp.burn_setup[i];
-            for (key, dst) in [
-                ("duty_pct", &mut c.duty),
-                ("burn_time_ms", &mut c.burn_time_ms),
-                ("max_total_current_ma", &mut c.max_total_current_ma),
-            ] {
-                if let Some(v) = status_value(line, key) {
-                    *dst = v;
-                }
-            }
-            if let Some(configured) = status_value(line, "configured") {
-                s.exp.burn_configured[i] = configured == 1;
-                s.exp.burn_status_seen[i] = true;
-            }
-            if let Some(outcome) = status_word(line, "last") {
-                s.exp.burn_last[i] = outcome.into();
-            }
-            if let Some(attempt) = status_value(line, "attempt") {
-                s.exp.burn_attempt[i] = attempt as u32;
-            }
-            if let Some(peak) = status_value(line, "peak_delta_ma") {
-                s.exp.burn_peak_ma[i] = peak as u32;
-            }
-        }
+
     }
 }
 
@@ -2920,6 +2720,29 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
         )
     };
     match (cmd.ty, cmd.addr) {
+        (2, 0x0f) if cmd.payload == [2] => {
+            match std::str::from_utf8(p)
+                .ok()
+                .and_then(|text| Json::parse(text).ok())
+            {
+                Some(j) => {
+                    s.exp.flows.snapshot(
+                        j.get("data"),
+                        j.get("fresh").bool() == Some(true),
+                        j.get("age_ms")
+                            .i64()
+                            .unwrap_or(u32::MAX as i64)
+                            .clamp(0, u32::MAX as i64) as u32,
+                        s.t,
+                    );
+                    (Level::Info, "EXP flow cache updated".into())
+                }
+                None => {
+                    s.exp.flows.snapshot(&Json::Null, false, 0, s.t);
+                    bad("EXP sensor snapshot")
+                }
+            }
+        }
         (2, 0x0f) if cmd.payload == [3] => match apply_thermal_snapshot(s, p) {
             Ok(summary) => (Level::Info, summary),
             Err(reason) => {
@@ -2931,12 +2754,34 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             Ok(summary) => (Level::Info, summary),
             Err(reason) => (Level::Warn, reason),
         },
-        (1, 0x10 | 0x30) if p.len() == 32 && (1..=4).contains(&p[0]) => {
-            let cam = (p[0] - 1) as usize;
-            s.obc.usb_led_pwm[cam] = if p[3] & 0x10 != 0 { p[31] as i32 } else { 0 };
+        (1, 0x10) if p.len()==32 && p[0]==3 && p[1]<2 && (1..=2).contains(&p[4]) && (1..=2).contains(&p[6]) => {
+            let c=&mut s.exp.camera[p[1] as usize];
+            c.actual_model=usize::from(p[4]-1);
+            c.actual_address=p[5].into();
+            c.actual_format=usize::from(p[6]-1);
+            c.actual_hz=p[7].into();
+            c.actual_emissivity=Some(u16::from_le_bytes([p[8],p[9]]).into());
+            c.initialized=false;
+            c.confirmed=true;
+            (Level::Ok,format!("IR {} configured",p[1]))
+        }
+        (1, 0x10) if p.len() == 32 && p[0]==1 && (1..=4).contains(&p[1]) => {
+            let cam = (p[1] - 1) as usize;
+            let mask = u16::from_le_bytes([p[4], p[5]]);
+            s.obc.usb_params_actual[cam] = if mask & 0x01b0 == 0x01b0 && p[16] == 1 && p[23] == 0 {
+                Some((u32::from_le_bytes(p[17..21].try_into().unwrap()), u16::from_le_bytes([p[24], p[25]])))
+            } else { None };
+            s.obc.usb_led_pwm[cam] = if p[5] & 0x10 != 0 { p[31] as i32 } else { 0 };
+            if cmd.payload.get(4) == Some(&0xb0) && cmd.payload.get(5) == Some(&1) {
+                return match s.obc.usb_params_actual[cam] {
+                    Some((exp, focus)) if cmd.payload.get(1) == Some(&p[1]) =>
+                        (Level::Ok, format!("USB {} exposure {:.1} ms, focus {focus}", p[1], f64::from(exp)/10.0)),
+                    _ => bad("USB manual exposure/focus readback"),
+                };
+            }
             (
                 Level::Ok,
-                format!("camera {} LED profile {}%", p[0], s.obc.usb_led_pwm[cam]),
+                format!("camera {} LED profile {}%", p[1], s.obc.usb_led_pwm[cam]),
             )
         }
         (0, 0) => {
@@ -2972,9 +2817,50 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                 s.obc.rtc_offset = e - unix_now();
                 (Level::Info, format!("epoch {e}"))
             } else {
-                bad("sys_rtc")
+                bad("sys_rtc_cfg")
             }
         }
+        (4, 0) => match proto::dec_payload_telemetry(p) {
+            Some(h) => {
+                let celsius = |v: Option<i16>| v.map_or(f32::NAN, |n| n as f32 / 100.0);
+                s.exp.ntc = h.ntc_centi.map(celsius);
+                for i in 0..4 {
+                    if s.exp.ht_loaded[i] {
+                        let hp=&s.exp.ht_profile[i];
+                        s.exp.ht_main_temp[i]=s.exp.ntc.get(hp.main_ntc).copied().unwrap_or(f32::NAN);
+                        s.exp.ht_sec_temp[i]=s.exp.ntc.get(hp.sec_ntc).copied().unwrap_or(f32::NAN);
+                    }
+                }
+                s.exp.board_t = celsius(h.board_centi[1]);
+                // All BME fields share the native source-validity group. Do not
+                // turn missing pressure/humidity into a plausible zero reading.
+                s.exp.bme_t = match (h.bme_centi, h.pressure_10pa, h.humidity_centi) {
+                    (Some(t), Some(p), Some(rh)) => {
+                        s.exp.bme_p_pa = p as i32 * 10;
+                        s.exp.bme_rh = rh as f32 / 100.0;
+                        t as f32 / 100.0
+                    }
+                    _ => f32::NAN,
+                };
+                for i in 0..2 {
+                    s.exp.flow[i] = h.flow[i][1].map_or(f32::NAN, |n| n as f32 / 1000.0);
+                }
+                let ntc = h
+                    .ntc_centi
+                    .map(|n| n.map_or("n/a".into(), |n| format!("{:.2}", n as f32 / 100.0)));
+                (
+                    Level::Info,
+                    format!(
+                        "EXP NTC {}/{}/{}/{} °C; system status {}",
+                        ntc[0], ntc[1], ntc[2], ntc[3], h.system_status
+                    ),
+                )
+            }
+            None => {
+                clear_exp_payload(s);
+                bad("tm_get v1.2 (57 bytes)")
+            }
+        },
         (4, 2) => match proto::dec_obc_hk(p) {
             Some(h) => {
                 let o = &mut s.obc;
@@ -2984,7 +2870,7 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                 o.bme_t = h.bme_c;
                 o.bme_p_pa = h.press_pa as i32;
                 o.bme_rh = h.rh;
-                o.bme_gas = h.gas_ohm as i32;
+                o.bme_gas = (h.valid & 0x60 == 0x60 && h.gas_ohm > 0).then_some(h.gas_ohm);
                 for i in 0..4 {
                     o.u6[i].mv = h.mv[i] as i32;
                     o.u6[i].ma = h.ma[i] as i32;
@@ -2995,7 +2881,7 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                 (
                     Level::Info,
                     format!(
-                        "onboard {:.2} C, NTC {:.2}/{:.2}/{:.2}/{:.2} C",
+                        "onboard {:.2} °C, NTC {:.2}/{:.2}/{:.2}/{:.2} °C",
                         h.onboard_c, h.ntc_c[0], h.ntc_c[1], h.ntc_c[2], h.ntc_c[3]
                     ),
                 )
@@ -3017,8 +2903,21 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
         },
         (1, 6) => match proto::dec_sen_stat(p) {
             Some(values) => {
-                let i = if values.len() == 3 { 0 } else { 1 };
-                s.exp.sensor_readings[i] = Some(values);
+                let celsius = |v: Option<i16>| v.map_or(f32::NAN, |n| n as f32 / 100.0);
+                match (cmd.payload.as_slice(), values.len()) {
+                    ([1], 11) => {
+                        s.obc.temp_onboard = celsius(values[0]);
+                        for i in 0..4 { s.obc.ntc[i] = celsius(values[i+1]); }
+                        s.exp.board_t = celsius(values[6]);
+                        for i in 0..4 { s.exp.ntc[i] = celsius(values[i+7]); }
+                    }
+                    ([4], 4) => for i in 0..2 {
+                        s.exp.flows.channels[i].reported = Some((values[2*i], values[2*i+1]));
+                    },
+                    ([2], 3) => s.exp.sensor_readings[0] = Some(values),
+                    ([3], 7) => s.exp.sensor_readings[1] = Some(values),
+                    _ => return bad("sen_stat response group"),
+                }
                 (Level::Info, "Sensor status updated".into())
             }
             None => bad("sen_stat"),
@@ -3088,7 +2987,12 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                                 0..=3 => rail_set(&mut s.exp.pac[x.bit as usize], mv, ma),
                                 4 if x.state_known => s.exp.exp12v = x.on,
                                 5 if x.state_known => s.exp.sln = x.on,
-                                6 if x.state_known => s.exp.motor = x.on,
+                                6 if x.state_known => {
+                                    s.exp.motor = x.on;
+                                    if !x.on {
+                                        s.exp.drv.inited = false;
+                                    }
+                                }
                                 _ => {}
                             }
                         }
@@ -3146,27 +3050,42 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             }
             result
         }
-        (1, 0x32) => match proto::dec_pwr_en(p) {
-            Some((b, on, known, failed)) => {
-                if b == Board::Exp as u8 {
-                    if known & 1 != 0 {
-                        s.exp.exp12v = on & 1 != 0;
-                    }
-                    if known & 2 != 0 {
-                        s.exp.sln = on & 2 != 0;
-                    }
-                    if known & 4 != 0 {
-                        s.exp.motor = on & 4 != 0;
-                    }
-                }
-                let lvl = if failed != 0 { Level::Err } else { Level::Ok };
+        (1, 0x37) => {
+            if p.as_slice() == [1] {
                 (
-                    lvl,
-                    format!("board {b} on=0x{on:04X} failed=0x{failed:04X}"),
+                    Level::Ok,
+                    "OBC reboot accepted; connection will drop while Linux restarts".into(),
                 )
+            } else {
+                bad("sys_reboot")
             }
-            None => bad("pwr_en"),
-        },
+        }
+        (1, 3) => {
+            let Ok(bytes) = p.as_slice().try_into() else { return bad("pwr_en"); };
+            let word = u16::from_le_bytes(bytes);
+            if word & 0x2000 != 0 {
+                s.obc.ai_efuse = word & 1 != 0;
+                s.obc.fpga_efuse = word & 2 != 0;
+                s.obc.usb = std::array::from_fn(|i| word & (1 << (2 + i)) != 0);
+                s.obc.mipi = [word & 0x40 != 0, word & 0x80 != 0];
+                if s.obc.mipi_route.is_some_and(|(board, _)| !s.obc.mipi[board]) {
+                    s.obc.mipi_route = None;
+                }
+            }
+            if word & 0x4000 != 0 {
+                s.exp.exp12v = word & 0x100 != 0;
+                s.exp.sln = word & 0x200 != 0;
+                s.exp.motor = word & 0x400 != 0;
+                if !s.exp.motor {
+                    s.exp.drv.inited = false;
+                }
+            }
+            if word & 0x8000 != 0 {
+                s.pdu.vout_en = word & 0x0800 != 0;
+                s.pdu.trans_en = word & 0x1000 != 0;
+            }
+            (Level::Ok, format!("power status 0x{word:04X}"))
+        }
         (1, 2) => match proto::dec_pdu_vout(p) {
             Some(v) => {
                 if let Some(sp) = v.set_mv {
@@ -3184,7 +3103,7 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                     ),
                 )
             }
-            None => bad("pdu_vout"),
+            None => bad("pwr_adj_cfg"),
         },
         (1, 0x1c) if p.as_slice() == [0] => {
             s.pdu.latched = false;
@@ -3208,7 +3127,7 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             Level::Warn,
             "PDU accepted bootloader request; Modbus may go offline".into(),
         ),
-        (1, 0x13) if p.len() == 32 && p[0] == 1 => {
+        (1, 0x13) if p.len() == 32 && matches!(p[0], 1 | 2) && p[1] == 0x3f => {
             for i in 0..4 {
                 let o = 2 + 4 * i;
                 let hp = &mut s.exp.ht_profile[i];
@@ -3216,9 +3135,22 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                 hp.manual_slew = p[o + 1] as i32;
                 hp.max_on = u16::from_le_bytes([p[o + 2], p[o + 3]]) as i32 * 10;
             }
-            (Level::Info, "heater limits read from EXP".into())
+            for (i, r) in p[18..].chunks_exact(7).enumerate() {
+                if p[0] == 2 {
+                    s.exp.ir_limits[i] = None;
+                    s.exp.ir_applied[i] = Some(crate::sim::IrSetup {
+                        max_duty: i32::from(r[0]), duty: i32::from(r[1]),
+                        pwm_hz: i32::from_le_bytes([r[2], r[3], r[4], 0]),
+                        on_ms: i32::from(u16::from_le_bytes([r[5], r[6]])),
+                    });
+                } else if cmd.payload.is_empty() || cmd.payload[1] & (0x10 << i) != 0 || s.exp.ir_applied[i].is_none() {
+                    s.exp.ir_applied[i] = None;
+                    s.exp.ir_limits[i] = r.try_into().ok();
+                }
+            }
+            (Level::Info, "Thermal limits received".into())
         }
-        (1, 0x14) if p.len() == 4 => (Level::Ok, "heater manual command accepted".into()),
+        (1, 0x14) if p.len() == 4 => (Level::Ok, "thermal control accepted".into()),
         (2, 0x03 | 0x10) if p.len() == 32 && p[1] == 0 && p[2] < 4 => {
             let i = p[2] as usize;
             let hp = &mut s.exp.ht_profile[i];
@@ -3235,10 +3167,37 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             hp.ki = (f32::from_le_bytes(p[20..24].try_into().unwrap()) * 1000.0).round() as i32;
             hp.kd = (f32::from_le_bytes(p[24..28].try_into().unwrap()) * 1000.0).round() as i32;
             s.exp.ht_loaded[i] = true;
+            s.exp.ht_main_temp[i] = s.exp.ntc.get(hp.main_ntc).copied().unwrap_or(f32::NAN);
+            s.exp.ht_sec_temp[i] = s.exp.ntc.get(hp.sec_ntc).copied().unwrap_or(f32::NAN);
             (Level::Info, format!("heater {i} profile read from EXP"))
         }
+        (2, 3) if p.len()==32 && p[1]==1 && p[2]<2 && p[3]==p[2] => {
+            let state=s.exp.camera[p[2] as usize].pi_status.get_or_insert_with(Default::default);
+            state.configured=true;
+            state.point_feedback=p[6]==1 && p[7]==1;
+            state.x=i32::from(p[4]); state.y=i32::from(p[5]);
+            state.target_centi=i16::from_le_bytes([p[8],p[9]]) as i32;
+            state.cutoff_centi=i16::from_le_bytes([p[10],p[11]]) as i32;
+            state.max_duty=p[18] as i32; state.slew=p[19] as i32;
+            state.timeout_ms=u16::from_le_bytes([p[16],p[17]]) as u32;
+            state.kp=(f32::from_le_bytes(p[20..24].try_into().unwrap())*1000.0).round() as i32;
+            state.ki=(f32::from_le_bytes(p[24..28].try_into().unwrap())*1000.0).round() as i32;
+            (Level::Ok,format!("IR {} point profile confirmed",p[2]))
+        }
+        (2, 4) if p.len()==1 && cmd.payload.first().is_some_and(|b| b&4!=0) => {
+            let i=(cmd.payload[0]&1) as usize;
+            let state=s.exp.camera[i].pi_status.get_or_insert_with(Default::default);
+            state.configured=p[0]&0x40!=0;
+            state.phase=p[0]&7;
+            state.reason=format!("code {}",(p[0]>>3)&7);
+            let summary=format!("IR {i} phase {} reason {}",state.phase,state.reason);
+            s.exp.camera[i].pi_watch = matches!(state.phase, 1..=3);
+            (Level::Info,summary)
+        }
         (2, 0x04) if p.len() == 1 => {
-            let i = (cmd.payload[0] & 3) as usize;
+            let i = (cmd.payload.first().copied().unwrap_or(0) & 3) as usize;
+            s.exp.ht_native_seen_at[i] = Some(s.t);
+            s.exp.ht_status_seen[i] = true;
             s.exp.ht_phase[i] = p[0] & 7;
             s.exp.ht_reason[i] = (p[0] >> 3) & 7;
             s.exp.ht_configured[i] = p[0] & 0x40 != 0;
@@ -3272,6 +3231,7 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                     }
                     s.exp.heater[i] = measured as i32;
                 }
+                s.exp.ir_status_seen = [true; 2];
                 s.exp.ir = [t[4].0, t[5].0];
                 s.exp.ir_actual_duty = [
                     if t[4].0 { t[4].1 as i32 } else { 0 },
@@ -3289,6 +3249,7 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
         },
         (1, 0x18) => match proto::dec_fld_stat(p) {
             Some(f) => {
+                for i in 0..2 { s.exp.flows.summary(i,p[13+i]); }
                 s.exp.pc_manual_actual = f.valves & 0x0f;
                 s.exp.pc_manual_valid = f.valves_valid & 0x0f;
                 let staged = s
@@ -3350,8 +3311,22 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
         },
         (1, 0x1B) => match proto::dec_rba_stat(p) {
             Some(m) => {
+                if p[3] & 0x80 != 0 {
+                    let phase = (p[3] >> 4) & 3;
+                    let wire = ((p[3] >> 6) & 1) as usize;
+                    let outcomes = ["UNKNOWN","COMPLETED","CONFIRMED","OPEN_AT_START","OVERCURRENT","TIMEOUT","SENSOR_FAULT","ABORTED"];
+                    for i in 0..2 {
+                        s.exp.burn_last[i] = outcomes.get((p[1+i] >> 4) as usize).unwrap_or(&"UNKNOWN").to_string();
+                    }
+                    s.exp.burn_state = ["IDLE","ARMED","FIRING","POST_MONITOR"][phase as usize].into();
+                    s.exp.burn_active_wire = (phase != 0).then_some(wire);
+                    if phase != 1 { s.exp.burn_armed_until = None; }
+                    if phase == 0 && s.live.burn_verify_until.is_some() {
+                        s.live.burn_verify_until = None;
+                        s.live.send(proto::rba_cfg_get(), Why::Refresh);
+                    }
+                }
                 s.exp.drv.inited = m.drv_init;
-                s.exp.drv.detected |= m.drv_init;
                 s.exp.drv.fault = m.drv_fault;
                 for i in 0..2 {
                     let mo = &mut s.exp.motors[i];
@@ -3377,6 +3352,18 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             }
             None => bad("rba_stat"),
         },
+        (2, 1) if cmd.text=="exp_cfg pc status" => {
+            if p.len()!=32 || p[..3]!=[2,1,12] {return bad("PC status");}
+            let bits=p[3];
+            (Level::Info,format!("PC state {} activated {} fault {} case {} circulation pump {} settling {}",
+                bits&7,(bits>>3)&1,(bits>>4)&1,if (1..=3).contains(&(bits&7)) {
+                    if bits&32!=0 {"B"} else {"A"}
+                } else {"-"},(bits>>6)&1,bits>>7))
+        }
+        (2, 1) if cmd.payload.first()==Some(&1) => {
+            if s.exp.dose.receive_record(cmd.payload[2],p,s.t) {(Level::Ok,"Dosing record received".into())}
+            else {bad("Dosing record")}
+        }
         (2, 0) => match proto::dec_pc_stat(p) {
             Some((st, act, err)) => {
                 s.exp.pc_running = (1..=4).contains(&st);
@@ -3387,71 +3374,63 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                     "CIRCULATION",
                     "STOPPING",
                     "ERROR",
-                    "ONGROUND",
-                ][(st as usize).min(6)]
+                    "ONGROUND", "UNKNOWN",
+                ][st as usize]
                 .into();
                 s.exp.pc_activated = act;
                 s.exp.pc_error = if err { "flagged" } else { "NONE" }.into();
                 (
                     Level::Info,
-                    format!("state {st} activated {} error {}", act as u8, err as u8),
+                    format!("PC state {st} activated {} error {}; Dosing {}", act as u8, err as u8, ["idle","B1","B2","B3","done","fault","busy","unknown"][(p[0]>>5) as usize]),
                 )
             }
-            None => bad("pc_stat"),
+            None => bad("exp_stat"),
         },
-        (1, 0x35) | (1, 0x31) => match proto::dec_uvc(p) {
-            Some((cam, st, err, id)) => {
-                let c = (cam as usize).saturating_sub(1).min(3);
-                let sh = &mut s.obc.usb_shot[c];
-                match st {
-                    1 | 2 => {
-                        sh.state = ShotState::Capturing;
-                        (
-                            Level::Info,
-                            format!(
-                                "camera {cam} request {id}: {}",
-                                ["", "queued", "capturing"][st as usize]
-                            ),
-                        )
-                    }
+        (1, 0x11) => {
+            if p.len() == 4 { (Level::Ok, "capture accepted".into()) } else { bad("uvc_ctl") }
+        }
+        (1, 0x12) => {
+            if p.len() != 6 { return bad("uvc_stat"); }
+            let states = u16::from_le_bytes([p[0], p[1]]);
+            let mipi = u16::from_le_bytes([p[2], p[3]]);
+            for cam in 0..4 {
+                if s.live.uvc[cam].is_none() { continue; }
+                let shot = &mut s.obc.usb_shot[cam];
+                match (states >> (4 * cam)) & 15 {
+                    1 | 2 => shot.state = ShotState::Capturing,
                     3 => {
-                        sh.state = ShotState::Saved;
-                        // Console text carries the real path; RS-422 only the request id.
-                        let path = r
-                            .text
-                            .split("path=")
-                            .nth(1)
-                            .map(|x| x.trim().to_string())
-                            .unwrap_or_else(|| {
-                                format!("/home/bee/data/images/usb/USB{}_{id:08}.jpg", cam - 1)
-                            });
-                        sh.path = path.clone();
-                        sh.note = if r.text.contains("path=") {
-                            "saved path reported by FSW"
-                        } else {
-                            "default path assumed (RS-422 does not send path)"
-                        }
-                        .into();
-                        s.live.uvc[c] = None;
-                        (Level::Ok, format!("camera {cam} saved {path}"))
+                        shot.state = ShotState::Saved;
+                        shot.path.clear();
+                        shot.note = "Latest camera capture saved".into();
+                        s.live.uvc[cam] = None;
                     }
-                    4 => {
-                        sh.state = ShotState::Failed;
-                        sh.note = format!("error {err}");
-                        s.live.uvc[c] = None;
-                        (
-                            Level::Err,
-                            format!("camera {cam} capture failed (error {err})"),
-                        )
+                    4 | 5 => {
+                        shot.state = ShotState::Failed;
+                        shot.note = format!("Latest camera error {}", ((states >> (4 * cam)) & 15)-3);
+                        s.live.uvc[cam] = None;
                     }
-                    _ => (
-                        Level::Info,
-                        format!("camera {cam} request {id}: state {st}"),
-                    ),
+                    _ => {}
                 }
             }
-            None => bad("uvc"),
-        },
+            for (i,&status) in p[4..].iter().enumerate() {
+                let c=&mut s.exp.camera[i];
+                c.buffer_enabled = (status & 0x80 != 0).then_some(status & 0x40 != 0);
+                let phase=status & 7;
+                if phase==0 { continue; }
+                let label=["idle","capturing","captured on EXP","saved on OBC","failed","initializing","initialized","unconfirmed"][phase as usize];
+                c.result=label.into();
+                if matches!(phase,1..=4) { c.image_result=Some(label.into()); }
+                if matches!(phase,2|3|6) { c.initialized=true; }
+                if matches!(phase,2|3) { c.data_exist=true; }
+                if !matches!(phase,1|5) { s.live.cam_wait[i]=None; }
+                if matches!(phase,3|4|7) { s.live.cam_download_wait[i]=None; }
+            }
+            update_mipi_summary(s, mipi)
+        }
+        (1, 0x16) if cmd.payload.first()==Some(&4) && matches!(cmd.payload.get(2),Some(3..=6)) => {
+            if s.exp.flows.read_record(cmd,p,s.t) {(Level::Ok,"Flow sensor readback".into())}
+            else {bad("flow sensor record")}
+        }
         (1, 0x16) => match proto::dec_pump_req(p) {
             Some((target, state, id)) => {
                 let name = proto::PUMP_STATES[(state as usize).min(11)];
@@ -3482,21 +3461,77 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             }
             None => (Level::Ok, "configuration accepted".into()),
         },
-        (1, 0x34) => match proto::dec_req_id(p) {
-            Some(id) => {
-                if let Some(&unit) = cmd.payload.first() {
-                    if unit == 1 || unit == 2 {
-                        s.live.pump_req = Some((id, unit - 1, s.t));
-                    }
-                }
-                (Level::Ok, format!("queued, request id {id}"))
+        (1, 0x17 | 0x1a) => {
+            if p.len() == 4 {
+                (Level::Ok, "request accepted".into())
+            } else {
+                bad("actuator ACK")
             }
-            None => (Level::Ok, "accepted".into()),
-        },
-        (1, 0x33) => match proto::dec_req_id(p) {
-            Some(id) => (Level::Ok, format!("motor request id {id}")),
-            None => (Level::Ok, format!("motor reply ({} bytes)", p.len())),
-        },
+        }
+        (1, 0x19) => {
+            if p.len() != 32 {
+                return bad("rba_cfg");
+            }
+            for motor in 0..2 {
+                let d = &p[12 + 4*motor..16 + 4*motor];
+                if d == [0; 4] { continue; }
+                if !(1..=2).contains(&d[0]) || d[1..].iter().any(|&input|
+                    input != 0 && !(1..=4).contains(&(input & 0x7f))) {
+                    s.exp.motor_mode_verified = [false; 2];
+                    s.exp.motor_limits_verified = [false; 2];
+                    return bad("rba_cfg mode/limits");
+                }
+            }
+            for (motor, record) in p[..12].chunks_exact(6).enumerate() {
+                let d = &p[12 + 4*motor..16 + 4*motor];
+                if d[0] == 0 {
+                    s.exp.motor_mode_verified[motor] = false;
+                    s.exp.motor_limits_verified[motor] = false;
+                    continue;
+                }
+                let mode = (d[0]-1) as usize;
+                if !s.exp.motor_mode_verified[motor] || s.exp.motor_mode_draft[motor] == s.exp.motor_mode[motor] {
+                    s.exp.motor_mode_draft[motor] = mode;
+                }
+                s.exp.motor_mode[motor] = mode;
+                s.exp.motor_mode_verified[motor] = true;
+                let (home, min, max) = (d[1], d[2] & 0x7f, d[3] & 0x7f);
+                let valid = min != 0 && max != 0 && min != max && (min-1)/2 == (max-1)/2
+                    && (home == d[2] || home == d[3]);
+                s.exp.motor_limits_verified[motor] = valid;
+                if valid {
+                    s.exp.motor_bank[motor] = ((min-1)/2) as usize;
+                    s.exp.motor_min[motor] = ((min-1)%2) as usize;
+                    s.exp.motor_max[motor] = ((max-1)%2) as usize;
+                    s.exp.motor_min_level[motor] = (d[2] >> 7) as usize;
+                    s.exp.motor_max_level[motor] = (d[3] >> 7) as usize;
+                    s.exp.motor_home_end[motor] = usize::from(home == d[3]);
+                }
+                s.exp.motor_max_sps[motor] = u16::from_le_bytes([record[0], record[1]]) as i32;
+                let duty = u16::from_le_bytes([record[2], record[3]]) as i32;
+                s.exp.motor_drive_applied_pct[motor] = duty;
+                if !s.exp.motor_drive_dirty[motor] || s.exp.motor_drive_pct[motor] == duty {
+                    s.exp.motor_drive_pct[motor] = duty;
+                    s.exp.motor_drive_dirty[motor] = false;
+                }
+                let hz = u16::from_le_bytes([record[4], record[5]]);
+                if let Some(index) = [80, 100, 200, 2000].iter().position(|v| *v == hz) {
+                    s.exp.motor_pwm[motor] = index;
+                }
+            }
+            for (i, bytes) in p[20..].chunks_exact(6).enumerate() {
+                let ms = u16::from_le_bytes([bytes[0],bytes[1]]) as i32;
+                if !(50..=30000).contains(&ms) { s.exp.burn_status_seen[i] = false; continue; }
+                let draft = &mut s.exp.burn_setup[i].burn_time_ms;
+                if *draft == s.exp.burn_applied_ms[i] { *draft = ms; }
+                s.exp.burn_applied_ms[i] = ms;
+                s.exp.burn_configured[i] = *draft == ms;
+                s.exp.burn_status_seen[i] = true;
+                s.exp.burn_attempt[i] = u16::from_le_bytes([bytes[2],bytes[3]]) as u32;
+                s.exp.burn_peak_ma[i] = u16::from_le_bytes([bytes[4],bytes[5]]) as u32;
+            }
+            (Level::Ok, "RBA configuration read back".into())
+        }
         (2, 0x0A..=0x0C) => match proto::dec_exp_text(p) {
             Some((st, text)) => {
                 let echoed = cmd.text.strip_prefix("exp_run ").unwrap_or("");
@@ -3528,14 +3563,27 @@ mod power_reply_tests {
     use super::*;
 
     #[test]
+    fn exp_all_rails_on_targets_exp_on_both_transports() {
+        for mode in [Mode::Console, Mode::Rs422] {
+            let mut sim = Sim::new();
+            sim.live.mode = mode;
+            let commands = plan(&mut sim, "exp.power_all_on", &Act::Run).unwrap();
+            assert_eq!(commands.len(), 1);
+            let c = &commands[0];
+            assert_eq!(c.text, "pwr_en on 0x700");
+            assert_eq!((c.ty, c.addr, c.payload.as_slice()), (1, 3, &[0x00, 0x27][..]));
+        }
+    }
+
+    #[test]
     fn exp_power_reply_updates_known_rail_states() {
         let mut sim = Sim::new();
         sim.exp.sln = true;
-        let cmd = proto::pwr_en_mask(Board::Exp, 7, 7, false, None);
+        let cmd = proto::pwr_en_mask(Board::Exp, 7, true, false);
         let reply = Reply {
             ack: 1,
             code: 3,
-            payload: vec![4, 5, 0, 7, 0, 2, 0],
+            payload: vec![0, 0x45],
             text: String::new(),
             ok: true,
             tx: String::new(),
@@ -3543,7 +3591,7 @@ mod power_reply_tests {
             ms: 1,
         };
         let (level, _) = decode(&mut sim, &cmd, &reply);
-        assert_eq!(level, Level::Err);
+        assert_eq!(level, Level::Ok);
         assert!(sim.exp.exp12v);
         assert!(!sim.exp.sln);
         assert!(sim.exp.motor);
@@ -3568,15 +3616,20 @@ mod heater_reply_tests {
         sim.exp.ht_phase[0] = 0;
         assert_eq!(
             plan(&mut sim, "exp.ht_manual_set", &Act::Run).unwrap()[0].text,
-            "thm_ctl heater 0 set 10 1000"
+            "thm_ctl heater 1 set 10 1000"
         );
     }
 
     #[test]
     fn housekeeping_round_includes_all_heater_profiles() {
-        assert!(poll_set()
-            .iter()
-            .any(|cmd| cmd.text == "exp_csp_snapshot 3"));
+        let commands = poll_set();
+        assert!(commands.iter().all(Cmd::implemented_in_v12));
+        for i in 0..4 {
+            assert!(commands.iter().any(|cmd| cmd.text == format!("thp_en heater {i} status")));
+        }
+        for i in 0..2 {
+            assert!(commands.iter().any(|cmd| cmd.text == format!("thp_en ir {i} status")));
+        }
     }
 
     #[test]
@@ -3591,15 +3644,27 @@ mod heater_reply_tests {
         sim.exp.ht_configured[3] = true;
         assert_eq!(
             plan(&mut sim, "exp.ht_toggle3", &Act::Run).unwrap()[0].text,
-            "thp_ctl heater 3 start"
+            "thp_en heater 3 start"
         );
         sim.exp.ht_running[3] = true;
         assert_eq!(
             plan(&mut sim, "exp.ht_toggle3", &Act::Run).unwrap()[0].text,
-            "thp_ctl heater 3 stop"
+            "thp_en heater 3 stop"
         );
         sim.exp.ht_status_seen[3] = false;
         assert!(plan(&mut sim, "exp.ht_toggle3", &Act::Run).is_err());
+    }
+
+    #[test]
+    fn mipi_power_uses_native_mask_on_both_transports() {
+        for mode in [Mode::Console, Mode::Rs422] {
+            let mut s = Sim::new();
+            s.live.mode = mode;
+            s.obc.mipi_sel = 1;
+            let cmd = plan(&mut s, "obc.mipi_power", &Act::Bool(true)).unwrap().remove(0);
+            assert_eq!((cmd.ty, cmd.addr), (1, 3));
+            assert_eq!(cmd.payload, 0x2080u16.to_le_bytes());
+        }
     }
 
     #[test]
@@ -3630,15 +3695,8 @@ mod heater_reply_tests {
         sim.exp.exp12v = true;
         assert!(sim.live_action("exp.ht_toggle0", Act::Run));
         assert_eq!(sim.live.heater_preflight.as_deref(), Some("exp.ht_toggle0"));
-        apply(
-            &mut sim,
-            Done {
-                cmd: Some(cmd.clone()),
-                why: Why::Refresh,
-                result: Ok(reply.clone()),
-                state: None,
-            },
-        );
+        let status=proto::thp_en(0,0);
+        apply(&mut sim, Done {deferred:false, cmd:Some(status), why:Why::Action("heater.preflight.0".into()), result:Ok(Reply {ack:2,code:4,payload:vec![0xc1],..reply.clone()}), state:None});
         assert!(sim.live.heater_preflight.is_none());
         assert!(sim.live.thermal_verify_at.is_some());
         let stale = Reply {
@@ -3652,7 +3710,7 @@ mod heater_reply_tests {
         assert!(sim.exp.ht_status_at.is_some());
         assert_eq!(
             plan(&mut sim, "exp.ht_status", &Act::Run).unwrap()[0].text,
-            "exp_csp_snapshot 3"
+            "thp_en heater 0 status"
         );
     }
 
@@ -3691,102 +3749,101 @@ mod exp_config_command_tests {
 
     #[test]
     fn ir_field_set_targets_one_channel_and_one_field() {
-        let mut sim = Sim::new();
-        sim.exp.ir_setup[1].duty = 37;
-        sim.exp.ir_setup[1].pwm_hz = 12000;
-        assert!(is_local("exp.ir1.duty"));
-        assert_eq!(
-            plan(&mut sim, "exp.ir1.set_duty", &Act::Run).unwrap()[0].text,
-            "exp_run ir_cfg_set 1 duty_pct 37"
-        );
-        assert_eq!(
-            plan(&mut sim, "exp.ir1.set_pwm", &Act::Run).unwrap()[0].text,
-            "exp_run ir_cfg_set 1 pwm_hz 12000"
-        );
-        sim.exp.ir_applied[1] = Some(crate::sim::IrSetup {
-            duty: 20,
-            max_duty: 100,
-            pwm_hz: 100000,
-            on_ms: 0,
-        });
-        assert_eq!(
-            plan(&mut sim, "exp.ir1.on", &Act::Run).unwrap()[0].text,
-            "exp_run ir_set 1 20"
-        );
+        let mut s = Sim::new();
+        s.live.mode = Mode::Rs422;
+        s.exp.ir_setup[1].pwm_hz = 12000;
+        for (field, selector, value) in [("set_pwm",5,12000i32), ("set_duty",4,87), ("set_time",6,5000), ("set_max",1,100)] {
+            s.exp.ir_setup[1].duty=87;
+            s.exp.ir_setup[1].on_ms=5000;
+            let cmds=plan(&mut s,&format!("exp.ir1.{field}"),&Act::Run).unwrap();
+            let cmd=&cmds[0];
+            assert_eq!((cmd.ty,cmd.addr,cmd.payload.len()),(1,0x13,32));
+            assert_eq!(&cmd.payload[..3], &[2,2,selector]);
+            assert_eq!(&cmd.payload[3..7],&value.to_le_bytes());
+            assert_eq!(cmds[1].addr,0x15);
+        }
+        let all=plan(&mut s,"exp.ir1.set_all",&Act::Run).unwrap();
+        assert_eq!(&all[0].payload[..10], &[0xa2,2,100,87,0xe0,0x2e,0,0,0x88,0x13]);
+        assert_eq!(all[0].text,"thm_cfg ir 2 set max_duty 100 duty 87 pwm_hz 12000 on_ms 5000");
+        let cmds=plan(&mut s,"exp.ir1.on",&Act::Run).unwrap();
+        assert_eq!(cmds[0].text,"thm_ctl ir 2 on");
+        assert_eq!(cmds[0].payload,[2,2,3,0,0,0,0,0]);
     }
 
     #[test]
-    fn ir_and_burn_controls_send_current_firmware_commands() {
-        let mut sim = Sim::new();
-        sim.exp.ir_setup[0].max_duty = 20;
-        sim.exp.ir_setup[0].on_ms = 50;
-        let ir = plan(&mut sim, "exp.ir_apply", &Act::Run).unwrap();
-        assert_eq!(ir.len(), 1);
-        assert_eq!(ir[0].text, "exp_run ir_config 0 20 50 100000 10");
-        sim.exp.ir_setup[0].max_duty = 5;
-        assert!(plan(&mut sim, "exp.ir_apply", &Act::Run).is_err());
-        sim.exp.ir_setup[0].max_duty = 100;
-        assert_eq!(
-            plan(&mut sim, "exp.ir0", &Act::Bool(true)).unwrap()[0].text,
-            "exp_run ir_set 0 10"
-        );
-        sim.exp.burn_setup[0] = crate::sim::BurnSetup {
-            duty: 25,
-            burn_time_ms: 100,
-            max_total_current_ma: 1000,
-        };
-        let burn = plan(&mut sim, "exp.burn_apply", &Act::Run).unwrap();
-        assert_eq!(burn.len(), 3);
-        assert_eq!(burn[0].text, "burn_cfg_set 0 duty_pct 25");
-        assert_eq!(burn[0].payload, b"burn_cfg_set 0 duty_pct 25");
-        assert_eq!(burn[2].text, "burn_cfg_set 0 max_total_current_ma 1000");
-        assert_eq!(
-            plan(&mut sim, "exp.burn_arm", &Act::Run).unwrap()[0].text,
-            "exp_run burn_arm 0"
-        );
-        assert!(plan(&mut sim, "exp.burn", &Act::Run).is_err());
-        sim.exp.burn_armed_until = Some((0, sim.t + 5.0));
-        assert_eq!(
-            plan(&mut sim, "exp.burn", &Act::Run).unwrap()[0].text,
-            "exp_run burn_fire"
-        );
-        sim.t += 5.0;
-        assert!(plan(&mut sim, "exp.burn", &Act::Run).is_err());
+    fn ir_status_separates_applied_settings_live_output_and_draft() {
+        let mut s=Sim::new();
+        let mut reply=Reply { ack:1, code:0x13, payload:vec![0;32],
+            text:String::new(), ok:true, tx:String::new(), rx:String::new(), ms:1 };
+        reply.payload[..2].copy_from_slice(&[2,0x3f]);
+        reply.payload[25..].copy_from_slice(&[100,80,0xa0,0x86,1,0x88,0x13]);
+        s.exp.ir_setup[1].duty=9;
+        decode(&mut s,&proto::thm_cfg_get(),&reply);
+        let config=s.exp.ir_applied[1].unwrap();
+        assert_eq!((config.max_duty,config.duty,config.pwm_hz,config.on_ms),(100,80,100000,5000));
+        assert_eq!(s.exp.ir_setup[1].duty,9);
+        reply.code=0x15;
+        reply.payload=vec![0,0,0,0,0x80,0,0,0];
+        decode(&mut s,&proto::thm_stat(),&reply);
+        assert_eq!(s.exp.ir,[true,false]);
+        assert_eq!(s.exp.ir_actual_duty,[0,0]);
     }
 
     #[test]
-    fn burn_status_reads_limits_split_across_firmware_lines() {
-        let mut sim = Sim::new();
-        let text = "burn state=ARMED active_wire=0\r\nwire0 configured=1 duty_pct=25 burn_time_ms=100 max_total_current_ma=1000\r\nwire0 last=COMPLETED attempt=2 peak_delta_ma=500\r\n";
-        let mut payload = vec![0];
-        payload.extend_from_slice(&(text.len() as u16).to_le_bytes());
-        payload.extend_from_slice(text.as_bytes());
-        apply_exp_config_status(&mut sim, "exp_run burn_status", &payload);
-        assert!(sim.exp.burn_configured[0]);
-        assert!(sim.exp.burn_setup[0].valid());
-        assert_eq!(sim.exp.burn_setup[0].burn_time_ms, 100);
-        assert_eq!(sim.exp.burn_setup[0].max_total_current_ma, 1000);
-        assert_eq!(sim.exp.burn_state, "ARMED");
-        assert_eq!(sim.exp.burn_active_wire, Some(0));
-        assert_eq!(sim.exp.burn_last[0], "COMPLETED");
-        assert_eq!(sim.exp.burn_attempt[0], 2);
-        assert_eq!(sim.exp.burn_peak_ma[0], 500);
+    fn v12_rejects_ir_apply() {
+        for mode in [Mode::Rs422, Mode::Console] {
+            let mut s = Sim::new();
+            s.live.mode = mode;
+            for id in ["exp.ir_apply"] {
+                assert!(unwired_in(mode, id).is_some(), "{id}");
+                assert!(plan(&mut s, id, &Act::Run).is_err());
+                assert_eq!(s.live.pending, 0);
+            }
+        }
     }
 
     #[test]
-    fn burn_status_stops_follow_up_when_idle() {
+    fn burn_wire_buttons_use_native_commands_on_both_links() {
+        for mode in [Mode::Rs422, Mode::Console] {
+            let mut sim = Sim::new();
+            sim.live.mode = mode;
+            sim.exp.burn_sel = 1;
+            for (button, bytes) in [
+                ("exp.burn_arm", [2,2,1,0,0,0,0,0]), ("exp.burn",[2,2,2,0,0,0,0,0]),
+                ("exp.burn_abort",[0xa2,1,6,0,0,0,0,0]),
+            ] {
+                let request = plan(&mut sim, button, &Act::Run).unwrap();
+                assert_eq!(request[0].payload, bytes);
+                assert_eq!((request[0].ty, request[0].addr), (1, 0x1a));
+            }
+            let request = plan(&mut sim, "exp.burn_apply", &Act::Run).unwrap();
+            assert_eq!(&request[0].payload[..5], &[2,2,1,0x88,0x13]);
+            assert!(proto::burn_time(1, 30001).is_err());
+        }
+    }
+
+    #[test]
+    fn rba_cfg_decodes_both_records_and_preserves_unsent_duty() {
         let mut sim = Sim::new();
-        sim.exp.burn_state = "FIRING".into();
-        sim.live.burn_verify_until = Some(sim.t + 5.0);
-        let text =
-            "burn state=IDLE active_wire=-1\r\nwire0 last=COMPLETED attempt=3 peak_delta_ma=0\r\n";
-        let mut payload = vec![0];
-        payload.extend_from_slice(&(text.len() as u16).to_le_bytes());
-        payload.extend_from_slice(text.as_bytes());
-        apply_exp_config_status(&mut sim, "exp_run burn_status", &payload);
-        assert_eq!(sim.exp.burn_state, "IDLE");
-        assert_eq!(sim.exp.burn_last[0], "COMPLETED");
-        assert!(sim.live.burn_verify_until.is_none());
+        sim.exp.motor_drive_dirty[1] = true;
+        sim.exp.motor_drive_pct[1] = 38;
+        let cmd = proto::rba_cfg_set(0, 3, 2000);
+        assert_eq!(&cmd.payload[..5], &[1, 1, 3, 0xd0, 7]);
+        assert_eq!(&cmd.payload[5..], &[0; 27]);
+        let mut payload = vec![0; 32];
+        for (pair, value) in payload.chunks_exact_mut(2).zip([450u16, 15, 2000, 320, 20, 80]) {
+            pair.copy_from_slice(&value.to_le_bytes());
+        }
+        payload[12..20].copy_from_slice(&[1, 1, 1, 2, 2, 0x84, 3, 0x84]);
+        let reply = Reply { ack: 1, code: 0x19, payload, text: String::new(),
+            ok: true, tx: String::new(), rx: String::new(), ms: 0 };
+        decode(&mut sim, &cmd, &reply);
+        assert_eq!(sim.exp.motor_mode, [0, 1]);
+        assert_eq!(sim.exp.motor_limits_verified, [true, true]);
+        assert_eq!(sim.exp.motor_max_sps, [450, 320]);
+        assert_eq!(sim.exp.motor_drive_applied_pct, [15, 20]);
+        assert_eq!(sim.exp.motor_drive_pct, [15, 38]);
+        assert_eq!(sim.exp.motor_pwm, [3, 0]);
     }
 
     #[test]
@@ -3802,67 +3859,61 @@ mod exp_config_command_tests {
         assert!(!sim.live_action("exp.mdrive_pct", Act::Run));
         assert_eq!(
             plan(&mut sim, "exp.mmax_apply", &Act::Run).unwrap()[0].text,
-            "exp_run motor5_cfg_set 1 max_speed_sps 500"
+            "rba_cfg set 1 max_speed_sps 500"
         );
         assert_eq!(
             plan(&mut sim, "exp.mdrive_apply", &Act::Run).unwrap()[0].text,
-            "exp_run motor5_cfg_set 1 drive_pct 35"
+            "rba_cfg set 1 drive_pct 35"
         );
         assert_eq!(
             plan(&mut sim, "exp.mpwm_apply", &Act::Run).unwrap()[0].text,
-            "exp_run motor5_pwm_freq_set 1 200"
+            "rba_cfg set 1 pwm_freq_hz 200"
         );
         assert_eq!(
             plan(&mut sim, "exp.mstop", &Act::Run).unwrap()[0].text,
-            "rba_job stop_hold 1"
+            "rba_ctl stop_hold 1"
         );
+        for mode in [Mode::Console, Mode::Rs422] {
+            assert!(unwired_in(mode, "exp.drv_fault_clear").is_none());
+        }
+        let clear = plan(&mut sim, "exp.drv_fault_clear", &Act::Run).unwrap();
+        assert_eq!(clear[0].text, "rba_ctl clear_faults");
+        assert_eq!(clear[0].payload, [0xA1, 1, 8, 0, 0, 0, 0, 0]);
         sim.exp.motors[1].holding = true;
         assert_eq!(
             plan(&mut sim, "exp.mstop", &Act::Run).unwrap()[0].text,
-            "rba_job stop 1"
+            "rba_ctl stop 1"
         );
         sim.exp.motors[1].holding = false;
         sim.exp.msps = 500;
+        assert!(plan(&mut sim, "exp.mjog", &Act::Run).is_err());
+        sim.exp.msps = 180;
         assert_eq!(
             plan(&mut sim, "exp.mjog", &Act::Run).unwrap()[0].text,
-            "exp_run motor5_run 1 cw 500"
+            "rba_ctl jog 1 cw 180"
         );
         sim.exp.move_steps[1] = 250;
         assert_eq!(
             plan(&mut sim, "exp.mmove", &Act::Run).unwrap()[0].text,
-            "exp_run motor5_move 1 250 500"
+            "rba_ctl move 1 250 180"
         );
         sim.exp.mdir = 1;
         assert_eq!(
             plan(&mut sim, "exp.mmove", &Act::Run).unwrap()[0].text,
-            "exp_run motor5_move 1 -250 500"
+            "rba_ctl move 1 -250 180"
         );
         sim.exp.motor_mode_draft[1] = 1;
-        assert_eq!(
-            plan(&mut sim, "exp.mmode_apply", &Act::Run).unwrap()[0].text,
-            "exp_run motor5_mode_set 1 operation"
-        );
+        assert_eq!(plan(&mut sim, "exp.mmode_apply", &Act::Run).unwrap()[0].payload[..5], [1,2,4,1,0]);
         sim.exp.motor_mode[1] = 1;
         assert!(plan(&mut sim, "exp.mmove", &Act::Run).is_err());
         assert!(plan(&mut sim, "exp.mmove_op", &Act::Run).is_err());
         sim.exp.motor_limits_verified[1] = true;
         assert_eq!(
             plan(&mut sim, "exp.mmove_op", &Act::Run).unwrap()[0].text,
-            "exp_run motor5_move 1 -250 500"
+            "rba_ctl move_limits 1 -250 180"
         );
-        assert_eq!(
-            plan(&mut sim, "exp.mlimits_apply", &Act::Run).unwrap()[0].text,
-            "exp_run motor5_limits_set 1 pml 0 1 min"
-        );
-        let levels = plan(&mut sim, "exp.mlevels_apply", &Act::Run).unwrap();
-        assert_eq!(
-            levels[0].text,
-            "exp_run limit_cfg_set 1 min active_level low"
-        );
-        assert_eq!(
-            levels[1].text,
-            "exp_run limit_cfg_set 1 max active_level low"
-        );
+        assert!(plan(&mut sim, "exp.mlimits_apply", &Act::Run).is_err());
+        assert!(plan(&mut sim, "exp.mlevels_apply", &Act::Run).is_err());
         sim.exp.motor_max[1] = 0;
         assert!(plan(&mut sim, "exp.mlimits_apply", &Act::Run).is_err());
     }
@@ -3933,22 +3984,16 @@ mod exp_config_command_tests {
     }
 
     #[test]
-    fn mapping_selector_is_independent_of_motion_motor() {
-        let mut sim = Sim::new();
-        sim.exp.mc = 0;
-        sim.exp.map_motor = 1;
-        assert_eq!(
-            plan(&mut sim, "exp.mlimits_apply", &Act::Run).unwrap()[0].text,
-            "exp_run motor5_limits_set 1 pml 0 1 min"
-        );
-        assert_eq!(
-            plan(&mut sim, "exp.mmap_read", &Act::Run).unwrap()[0].text,
-            "exp_run motor5_limit_get 1"
-        );
-        assert_eq!(
-            plan(&mut sim, "exp.mmode_read", &Act::Run).unwrap()[0].text,
-            "exp_run motor5_cfg_get 0"
-        );
+    fn v12_rejects_mlimits_apply() {
+        for mode in [Mode::Rs422, Mode::Console] {
+            let mut s = Sim::new();
+            s.live.mode = mode;
+            for id in ["exp.mlimits_apply", "exp.mlevels_apply"] {
+                assert!(unwired_in(mode, id).is_some(), "{id}");
+                assert!(plan(&mut s, id, &Act::Run).is_err());
+                assert_eq!(s.live.pending, 0);
+            }
+        }
     }
 
     #[test]
@@ -4037,6 +4082,14 @@ mod exp_snapshot_tests {
     }
 }
 
+/// Clear only the EXP measurements supplied by native ICD 04/00.
+fn clear_exp_payload(s: &mut Sim) {
+    s.exp.ntc = [f32::NAN; 4];
+    s.exp.board_t = f32::NAN;
+    s.exp.bme_t = f32::NAN;
+    s.exp.flow = [f32::NAN; 2];
+}
+
 fn exp_group_valid(exp: &Json, group: usize) -> bool {
     let valid = exp.get("sensor_valid_mask").i64().unwrap_or(0);
     valid & (1 << group) != 0
@@ -4084,6 +4137,16 @@ fn apply_state(s: &mut Sim, j: &Json) {
             f32::NAN
         };
     }
+    let source_age = exp
+        .get("obc_timestamp")
+        .i64()
+        .and_then(|epoch| unix_now().checked_sub(epoch))
+        .filter(|age| *age >= 0)
+        .map(|age| (age as u64).saturating_mul(1000).min(u32::MAX as u64) as u32)
+        .unwrap_or(u32::MAX);
+    s.exp
+        .flows
+        .snapshot(exp, available && source_age <= 3000, source_age, s.t);
     let pdu = j.get("pdu");
     if !pdu.is_null() && s.pdu.status.is_none() {
         if let Some(t) = pdu.get("board_temp_c").f64() {
@@ -4145,25 +4208,46 @@ pub fn apply(s: &mut Sim, d: Done) {
         Why::Refresh => "refresh".to_string(),
         Why::Action(id) => id.clone(),
     };
+    if (cmd.ty, cmd.addr) == (1, 0x11) && cmd.payload.first() == Some(&1) {
+        let failed = match &d.result {
+            Ok(reply) => reply.is_err() || !reply.ok || reply.payload.len() != 4,
+            Err(_) => true,
+        };
+        if failed {
+            if let Some(cam @ 1..=4) = cmd.payload.get(1).copied() {
+                let i = usize::from(cam - 1);
+                s.live.uvc[i] = None;
+                s.obc.usb_shot[i].state = ShotState::Failed;
+                s.obc.usb_shot[i].note = "Capture acceptance unconfirmed".into();
+            }
+        }
+    }
     match d.result {
         Err(e) => {
+            if why == "obc.mipi_result" {
+                s.live.mipi_request_pending = false; // retry the status read on the next tick
+            } else if why == "obc.mipi_capture" {
+                s.live.finish_mipi();
+            }
+            s.exp.flows.failed(&cmd, &e);
+            if cmd.ty == 2 && cmd.addr == 0x0f && cmd.payload == [2] {
+                s.exp.flows.snapshot(&Json::Null, false, 0, s.t);
+            }
+            if (cmd.ty, cmd.addr) == (4, 0) {
+                clear_exp_payload(s);
+            }
             if cmd.ty == 3 {
                 s.transfer.fail(&e);
             }
             if matches!(&d.why, Why::Action(id) if matches!(id.as_str(), "exp.cam_capture" | "exp.cam_init" | "exp.cam_detect" | "exp.cam_address_set"))
             {
-                let camera = cmd
-                    .text
-                    .split_whitespace()
-                    .nth(2)
-                    .and_then(|v| v.parse::<usize>().ok())
-                    .unwrap_or(0)
-                    .min(1);
+                let camera = cmd.payload.get(1).copied().unwrap_or(0).min(1) as usize;
                 s.live.cam_wait[camera] = None;
                 s.live.cam_download_wait[camera] = None;
                 s.exp.camera[camera].result = e.clone();
+                if why=="exp.cam_capture" { s.exp.camera[camera].image_result=Some("failed".into()); }
             }
-            if cmd.text == "exp_csp_snapshot 3" {
+            if matches!(&d.why, Why::Action(id) if id.starts_with("heater.preflight.")) {
                 s.exp.ht_status_seen = [false; 4];
                 if let Some(id) = s.live.heater_preflight.take() {
                     s.log(
@@ -4195,41 +4279,23 @@ pub fn apply(s: &mut Sim, d: Done) {
             note_link_error(s, &cmd.text, &e);
         }
         Ok(r) => {
+            if r.is_err() {
+                s.exp.flows.failed(&cmd, "Flight command error");
+            }
+            inspect_exp_power_off(s, &cmd, &d.why, &r);
             if r.is_err()
                 && matches!(&d.why, Why::Action(id) if matches!(id.as_str(), "exp.cam_capture" | "exp.cam_init" | "exp.cam_detect" | "exp.cam_address_set"))
             {
-                let camera = cmd
-                    .text
-                    .split_whitespace()
-                    .nth(2)
-                    .and_then(|v| v.parse::<usize>().ok())
-                    .unwrap_or(0)
-                    .min(1);
+                let camera = cmd.payload.get(1).copied().unwrap_or(0).min(1) as usize;
                 s.live.cam_wait[camera] = None;
                 s.live.cam_download_wait[camera] = None;
                 s.exp.camera[camera].result = format!("flight error 0x{:02X}", r.code);
+                if why=="exp.cam_capture" { s.exp.camera[camera].image_result=Some("failed".into()); }
             }
             s.live.connected = true;
             s.live.last_err.clear();
-            if cmd.text == "exp_csp_snapshot 3" && r.is_err() {
+            if matches!(&d.why, Why::Action(id) if id.starts_with("heater.preflight.")) && r.is_err() {
                 s.exp.ht_status_seen = [false; 4];
-            }
-            if cmd.text == "port_cfg get" {
-                let mut seen = 0usize;
-                for line in r.text.lines() {
-                    if let Some((key, value)) = line.split_once('=') {
-                        if let Some(i) = crate::ui::cfg::PORT_KEYS.iter().position(|k| *k == key) {
-                            s.live.port_values[i] = value.to_string();
-                            seen += 1;
-                        }
-                    }
-                }
-                s.live.port_loaded = seen == crate::ui::cfg::PORT_KEYS.len();
-            } else if cmd.text.starts_with("port_cfg set ") && r.ok {
-                s.live.port_restart_pending = true;
-                s.live.send(proto::port_cfg("get"), Why::Refresh);
-            } else if cmd.text == "port_cfg restart" && r.ok {
-                s.live.port_restart_pending = false;
             }
             if cmd.ty == 3 {
                 let outcome = if r.is_err() || !r.ok {
@@ -4240,13 +4306,18 @@ pub fn apply(s: &mut Sim, d: Done) {
                     s.transfer.reply(&cmd, &r.payload)
                 };
                 match outcome {
-                    Ok(Some(next)) => s.live.send(next, Why::Action("obc.dat_download".into())),
+                    Ok(Some(next)) => {
+                        s.live.send(next, Why::Action("obc.dat_download".into()));
+                    }
                     Ok(None) => {}
                     Err(e) => s.transfer.fail(&e),
                 }
             }
+            if why == "obc.mipi_result" { s.live.mipi_request_pending = false; }
             let mut mcu_error = false;
-            let (mut lvl, mut summary) = if r.is_err() {
+            let (mut lvl, mut summary) = if why == "obc.mipi_capture" {
+                apply_mipi_ack(s, &cmd, &r)
+            } else if r.is_err() {
                 (Level::Err, format!("flight error 0x{:02X}", r.code))
             } else if cmd.ty == 0xFE {
                 apply_gui_hw(s, &d.why, &cmd, &r)
@@ -4261,13 +4332,13 @@ pub fn apply(s: &mut Sim, d: Done) {
                     "; MCU refused thermal profile control: check EXP 12 V, NTC limits, profile configuration and MCU log",
                 );
             }
-            if r.is_err() && r.code == 1 && cmd.ty == 1 && cmd.addr == 0x14 {
+            if r.is_err() && r.code == 1 && cmd.ty == 1 && cmd.addr == 0x14 && cmd.payload.first() == Some(&1) {
                 summary.push_str(
                     "; MCU refused manual heater control: check profile ownership and heater limits",
                 );
             }
-            if !r.is_err() && cmd.text == "exp_run reset" {
-                if let Some((0, _)) = proto::dec_exp_text(&r.payload) {
+            if !r.is_err() && cmd.text == "sys_rtc_cfg exp reset" {
+                if r.payload.len() == 4 {
                     lvl = Level::Info;
                     summary =
                         "EXP reset command sent; reboot not confirmed. Read status after startup."
@@ -4498,7 +4569,9 @@ pub fn apply(s: &mut Sim, d: Done) {
                     s.exp.pc_config_seen = true;
                 }
             }
-            if !r.is_err() && (cmd.text == "exp_run ir_status" || cmd.text == "exp_run burn_status")
+            if !r.is_err()
+                && (cmd.text == "exp_run ir_status"
+                    || cmd.text.starts_with("exp_run dose_"))
             {
                 apply_exp_config_status(s, &cmd.text, &r.payload);
             }
@@ -4521,29 +4594,6 @@ pub fn apply(s: &mut Sim, d: Done) {
                     }
                     if !text.contains("ERROR") || cmd.text.starts_with("exp_run camera_status ") {
                         apply_camera_reply(s, &cmd.text, &text);
-                    }
-                    if cmd.text.starts_with("exp_run burn_arm ") && text.contains("OK armed") {
-                        let wire = cmd
-                            .text
-                            .split_whitespace()
-                            .last()
-                            .and_then(|value| value.parse::<usize>().ok())
-                            .unwrap_or(s.exp.burn_sel);
-                        s.exp.burn_state = "ARMED".into();
-                        s.exp.burn_active_wire = Some(wire);
-                        s.exp.burn_armed_until = Some((wire, s.t + 5.0));
-                    } else if cmd.text == "exp_run burn_fire" && text.contains("OK firing") {
-                        s.exp.burn_state = "FIRING".into();
-                        s.exp.burn_armed_until = None;
-                        s.live.burn_verify_until = Some(s.t + 5.0);
-                        s.live.burn_verify_at = s.t + 0.5;
-                    } else if cmd.text == "exp_run burn_abort"
-                        && text.contains("OK both outputs off")
-                    {
-                        s.exp.burn_state = "IDLE".into();
-                        s.exp.burn_active_wire = None;
-                        s.exp.burn_armed_until = None;
-                        s.live.burn_verify_until = None;
                     }
                     if matches!(d.why, Why::Action(_)) {
                         if let Some(error) = text
@@ -4568,9 +4618,6 @@ pub fn apply(s: &mut Sim, d: Done) {
                                     .min(1);
                                 s.live.cam_wait[camera] = None;
                                 s.exp.camera[camera].result = error.to_string();
-                            }
-                            if cmd.text.starts_with("exp_run burn_arm ") {
-                                s.exp.burn_armed_until = None;
                             }
                         }
                         if [
@@ -4619,6 +4666,22 @@ pub fn apply(s: &mut Sim, d: Done) {
                     }
                 }
             }
+            if r.is_err() && cmd.ty==2 && cmd.addr==1 && cmd.payload.first()==Some(&1) {
+                if cmd.payload[2]==2 {s.exp.dose.actual=None;}
+                if cmd.payload[2]==3 {s.exp.dose.seen=None; s.exp.dose.status=None;}
+                s.exp.dose.message="EXP rejected the Dosing request or its reply was unavailable".into();
+            }
+            if r.is_err() && cmd.text.starts_with("rba_ctl burn_") {
+                s.exp.burn_armed_until = None;
+                s.live.send(proto::rba_stat(), Why::Refresh);
+            }
+            if r.is_err() && (cmd.ty, cmd.addr) == (1, 0x19) {
+                s.exp.motor_mode_verified = [false; 2];
+                s.exp.motor_limits_verified = [false; 2];
+            }
+            if r.is_err() && (cmd.ty, cmd.addr) == (4, 0) {
+                clear_exp_payload(s);
+            }
             if r.is_err() && (cmd.ty, cmd.addr) == (4, 2) {
                 // Stale or missing housekeeping snapshot: show n/a rather than the last value.
                 let o = &mut s.obc;
@@ -4651,64 +4714,83 @@ pub fn apply(s: &mut Sim, d: Done) {
             if !r.is_err() && !mcu_error {
                 if let Why::Action(id) = &d.why {
                     match id.as_str() {
-                        "exp.pc_datalog" => s.exp.pc_datalog = cmd.payload.get(4) == Some(&1),
-                        "exp.pc_resume" => s.exp.pc_resume = cmd.payload.get(4) == Some(&1),
-                        "exp.mstop" | "exp.mstop_op" if (cmd.ty, cmd.addr) == (1, 0x33) => {
-                            if let (Some(&op), Some(&motor)) =
-                                (cmd.payload.first(), cmd.payload.get(1))
-                            {
-                                if let Some(mo) = s.exp.motors.get_mut(motor as usize) {
-                                    mo.holding = op == 9 && (mo.running || mo.homing);
-                                    mo.running = false;
-                                    mo.homing = false;
-                                    mo.sps = 0;
-                                }
-                            }
-                        }
+                        "exp.pc_datalog" => s.exp.pc_datalog = cmd.payload.get(5) == Some(&1),
+                        "exp.pc_resume" => s.exp.pc_resume = cmd.payload.get(5) == Some(&1),
                         _ => {}
                     }
-                    if matches!(
-                        id.as_str(),
-                        "exp.mjog" | "exp.mmove" | "exp.mmove_op" | "exp.mhome" | "exp.mhome_op"
-                    ) {
-                        let mo = &mut s.exp.motors[s.exp.mc];
-                        mo.holding = false;
-                        mo.running = true;
-                        mo.homing = matches!(id.as_str(), "exp.mhome" | "exp.mhome_op");
+                    if cmd.ty == 1 && cmd.addr == 0x1a && r.payload.len() == 4 {
+                        match cmd.payload.as_slice() {
+                            [2, ch @ 1..=2, 1, ..] => {
+                                let wire = (*ch - 1) as usize;
+                                s.exp.burn_armed_until = Some((wire, s.t + 5.0));
+                                s.exp.burn_state = "ARMED".into();
+                                s.exp.burn_active_wire = Some(wire);
+                            }
+                            [2, ch @ 1..=2, 2, ..] => {
+                                s.exp.burn_armed_until = None;
+                                s.exp.burn_state = "FIRING".into();
+                                s.exp.burn_active_wire = Some((*ch-1) as usize);
+                                s.live.burn_verify_until = Some(s.t + 35.0);
+                                s.live.burn_verify_at = s.t + 0.5;
+                            }
+                            [0xA2, 1, 6, ..] => {
+                                s.exp.burn_armed_until = None;
+                                s.exp.burn_state = "IDLE".into();
+                                s.exp.burn_active_wire = None;
+                            }
+                            _ => {}
+                        }
+                        if id != "exp.burn_arm" {
+                            s.live.send(proto::rba_stat(), Why::Refresh);
+                        }
                     }
-                    if cmd.ty == 2 && cmd.addr == 2 {
-                        s.live.send(proto::exp_run("pc_status"), Why::Refresh);
+                    if cmd.ty == 1 && cmd.addr == 0x17 && r.payload.len() == 4 {
+                        if cmd.payload[0]==4 {
+                            let i=(cmd.payload[1]-1) as usize;
+                            s.live.send(proto::fld_flow(i,0x16,4,0), Why::Refresh);
+                            if cmd.payload[2]==3 { s.live.send(proto::fld_flow(i,0x16,5,0), Why::Refresh); }
+                        } else {
+                            s.live.send(proto::fld_stat(), Why::Action("exp.fluidic_readback".into()));
+                        }
+                    }
+                    if cmd.ty==2 && cmd.payload.first()==Some(&1) && (cmd.addr==2 || (cmd.addr==1 && cmd.payload[2]==1)) {
+                        if cmd.addr==1 {s.live.send(proto::dosing_cfg(2,&s.exp.dose).unwrap(),Why::Refresh);}
+                        s.exp.dose.watch=true;
+                        s.exp.dose.queried=s.t;
+                        s.live.send(proto::dosing_cfg(3,&s.exp.dose).unwrap(),Why::Refresh);
+                    } else if cmd.ty == 2 && cmd.addr == 2 {
+                        s.live.send(proto::exp_stat(), Why::Refresh);
                     } else if cmd.ty == 2
-                        && cmd.addr == 1
+                        && cmd.addr == 1 && cmd.payload.first()==Some(&2) && cmd.payload.get(2)!=Some(&12)
                         && !matches!(
                             id.as_str(),
                             "exp.pc_flow_policy_apply" | "exp.pc_profile_apply"
                         )
                     {
-                        s.live.send(proto::exp_run("pc_profile_show"), Why::Refresh);
+                        s.live.send(proto::exp_stat(), Why::Refresh);
                     }
                 }
             }
             if let Why::Action(id) = &d.why {
                 if id == "exp.pc_profile_apply" {
-                    if !r.is_err() && !mcu_error && cmd.payload.len() >= 8 && cmd.payload[1] == 6 {
-                        let target = cmd.payload[2] as usize;
-                        let index = cmd.payload[3].saturating_sub(1) as usize;
+                    if !r.is_err() && !mcu_error && cmd.payload.len() == 32 && cmd.payload[2] == 6 {
+                        let target = cmd.payload[3] as usize;
+                        let index = cmd.payload[4].saturating_sub(1) as usize;
                         if target == 0 && index == 16 {
-                            let bytes = &cmd.payload[4..27];
+                            let bytes = &cmd.payload[5..28];
                             let len = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
                             if let Ok(name) = std::str::from_utf8(&bytes[..len]) {
                                 s.exp.pc_name_applied = Some(name.into());
                                 s.exp.pc_name_dirty = s.exp.pc_name_draft != name;
                             }
                         } else if target < 4 && index < 16 {
-                            let value = i32::from_le_bytes(cmd.payload[4..8].try_into().unwrap());
+                            let value = i32::from_le_bytes(cmd.payload[5..9].try_into().unwrap());
                             sync_pc_field(&mut s.exp, target, index, value);
                         }
                     }
                     s.exp.pc_apply_pending = s.exp.pc_apply_pending.saturating_sub(1);
                     if s.exp.pc_apply_pending == 0 {
-                        s.live.send(proto::exp_run("pc_profile_show"), Why::Refresh);
+                        s.live.send(proto::exp_stat(), Why::Refresh);
                     }
                 }
             }
@@ -4719,10 +4801,10 @@ pub fn apply(s: &mut Sim, d: Done) {
                     format!("{} -> {summary} ({} ms)", cmd.text, r.ms),
                 );
             }
-            if cmd.text == "exp_csp_snapshot 3" {
+            if matches!(&d.why, Why::Action(id) if id.starts_with("heater.preflight.")) {
                 if let Some(id) = s.live.heater_preflight.take() {
-                    let i = (id.as_bytes()[id.len() - 1] - b'0') as usize;
-                    if s.exp.ht_status_seen[i] {
+                    let i = (cmd.payload[0] & 3) as usize;
+                    if !r.is_err() && r.payload.len() == 1 && s.exp.ht_status_seen[i] {
                         s.live_action(&id, Act::Run);
                     } else {
                         s.log(
@@ -4737,6 +4819,71 @@ pub fn apply(s: &mut Sim, d: Done) {
     }
 }
 
+fn apply_mipi_ack(s: &mut Sim, cmd: &Cmd, reply: &Reply) -> (Level, String) {
+    s.live.mipi_request_pending = false;
+    let capture = cmd.addr == 0x11;
+    if !reply.ok || reply.ack != 1 || reply.code != cmd.addr || (capture && reply.payload.len()!=4) || (!capture && reply.payload!=cmd.payload) {
+        s.live.finish_mipi();
+        let note = format!("MIPI request refused or unconfirmed (code 0x{:02X})", reply.code);
+        if capture {
+            s.obc.mipi_shot.state = ShotState::Failed;
+            s.obc.mipi_shot.note = note.clone();
+        }
+        return (Level::Err, note);
+    }
+    let target = u32::from(capture) | (u32::from(cmd.payload[1]-1) << 1)
+        | (u32::from(cmd.payload[2]) << 2) | (u32::from(cmd.payload[4] & 63) << 4);
+    s.live.mipi_job = Some((target, s.t, s.t, capture));
+    if capture {
+        s.obc.mipi_shot.state = ShotState::Capturing;
+        s.obc.mipi_shot.path.clear();
+        s.obc.mipi_shot.bytes = 0;
+        s.obc.mipi_shot.note = "MIPI capture accepted".into();
+    }
+    (Level::Info, "MIPI request accepted".into())
+}
+
+fn update_mipi_summary(s: &mut Sim, word: u16) -> (Level, String) {
+    let state = (word >> 4) & 3;
+    let target = u32::from(word >> 6);
+    if let Some((expected, _, _, capture)) = s.live.mipi_job {
+        if state == 0 || target != expected {
+            s.live.finish_mipi();
+            let note = "MIPI request no longer present in OBC status";
+            if capture {
+                s.obc.mipi_shot.state = ShotState::Failed;
+                s.obc.mipi_shot.note = note.into();
+            }
+            return (Level::Warn, note.into());
+        }
+        if state != 1 { s.live.finish_mipi(); }
+    } else if s.live.mipi_request_pending || s.live.last_mipi_summary == Some(word >> 4) {
+        return (Level::Info, "Camera status updated".into());
+    }
+    s.live.last_mipi_summary = Some(word >> 4);
+    if state == 0 {
+        return (Level::Info, "Camera status updated".into());
+    }
+    let board = ((word >> 7) & 1) as usize;
+    let sensor = ((word >> 8) & 3) as usize;
+    let capture = word & 64 != 0;
+    let operation = if capture { "capture" } else { "route" };
+    let phase = ["idle","running","done","failed"][state as usize];
+    let note = format!("MIPI {} sensor {sensor}: {operation} {phase}", board + 1);
+    if state == 2 { s.obc.mipi_route = Some((board, sensor)); }
+    if capture {
+        s.obc.mipi_shot.state = match state {
+            1 => ShotState::Capturing,
+            2 => ShotState::Saved,
+            _ => ShotState::Failed,
+        };
+        s.obc.mipi_shot.path.clear();
+        s.obc.mipi_shot.bytes = 0;
+        s.obc.mipi_shot.note = note.clone();
+    }
+    (if state == 3 { Level::Err } else { Level::Info }, note)
+}
+
 fn apply_gui_hw(s: &mut Sim, why: &Why, cmd: &Cmd, r: &Reply) -> (Level, String) {
     let id = match why {
         Why::Action(id) => id.as_str(),
@@ -4748,23 +4895,7 @@ fn apply_gui_hw(s: &mut Sim, why: &Why, cmd: &Cmd, r: &Reply) -> (Level, String)
         return (Level::Err, "MIPI capture or PNG conversion failed".into());
     }
     match id {
-        "obc.mipi_power" => {
-            let c = cmd
-                .text
-                .split_whitespace()
-                .rev()
-                .nth(1)
-                .and_then(|v| v.parse::<usize>().ok())
-                .and_then(|v| v.checked_sub(1))
-                .filter(|&v| v < 2)
-                .unwrap_or(s.obc.mipi_sel);
-            let on = cmd.text.ends_with(" on");
-            s.obc.mipi[c] = on;
-            if !on && s.obc.mipi_route.is_some_and(|(board, _)| board == c) {
-                s.obc.mipi_route = None;
-            }
-        }
-        "obc.mipi_route" | "obc.mipi_capture" => {
+        "obc.mipi_capture" => {
             let mut args = cmd.text.split_whitespace().rev();
             let sn = args
                 .next()
@@ -4804,6 +4935,12 @@ fn apply_gui_hw(s: &mut Sim, why: &Why, cmd: &Cmd, r: &Reply) -> (Level, String)
 }
 
 fn note_link_error(s: &mut Sim, what: &str, e: &str) {
+    s.exp.motor_mode_verified = [false; 2];
+    s.exp.motor_limits_verified = [false; 2];
+    s.exp.power_off_request = None;
+    s.live.power_owner_check = None;
+    s.live.power_intent = None;
+    s.live.power_generation = s.live.power_generation.wrapping_add(1);
     let first = s.live.connected || s.live.last_err.is_empty();
     s.live.connected = false;
     if s.live.last_err != e {
@@ -4813,6 +4950,7 @@ fn note_link_error(s: &mut Sim, what: &str, e: &str) {
         }
     }
     s.obc.fsw_up = false;
+    s.obc.bme_gas = None;
     s.exp.link = false;
     s.pdu.online = false;
     s.pdu.status = None;
@@ -4841,14 +4979,14 @@ mod pc_panel_tests {
             .unwrap()
             .remove(0);
         assert_eq!((map.ty, map.addr, map.payload.len()), (2, 1, 32));
-        assert_eq!(&map.payload[..6], &[1, 1, 0, 1, 2, 3]);
+        assert_eq!(&map.payload[..7], &[2, 1, 1, 0, 1, 2, 3]);
         s.exp.pc_case = 2;
         let run = plan(&mut s, "exp.pc_test", &Act::Run).unwrap().remove(0);
         assert_eq!((run.ty, run.addr), (2, 2));
-        assert_eq!(&run.payload[..2], &[3, 2]);
+        assert_eq!(&run.payload[..4], &[2, 1, 3, 2]);
     }
     #[test]
-    fn flow_policy_encodes_threshold_action_and_grace_in_pc_cfg() {
+    fn flow_policy_encodes_threshold_action_and_grace_in_exp_cfg() {
         let mut s = Sim::new();
         s.exp.pc_target = 1;
         s.exp.pc_minflow_milli[0] = 12_500;
@@ -4858,15 +4996,15 @@ mod pc_panel_tests {
         let cmds = plan(&mut s, "exp.pc_flow_policy_apply", &Act::Run).unwrap();
         assert_eq!(cmds.len(), 5);
         assert_eq!(
-            cmds.iter().map(|c| c.payload[3]).collect::<Vec<_>>(),
+            cmds.iter().map(|c| c.payload[4]).collect::<Vec<_>>(),
             [2, 14, 15, 3, 13]
         );
         assert!(cmds
             .iter()
-            .all(|c| (c.ty, c.addr, c.payload[2]) == (2, 1, 1)));
-        assert_eq!(&cmds[0].payload[4..8], &12500u32.to_le_bytes());
-        assert_eq!(cmds[0].text, "pc_cfg profile test minflow 12.500");
-        assert_eq!(cmds[3].text, "pc_cfg profile test flow_action warn");
+            .all(|c| (c.ty, c.addr, c.payload[3]) == (2, 1, 1)));
+        assert_eq!(&cmds[0].payload[5..9], &12500u32.to_le_bytes());
+        assert_eq!(cmds[0].text, "exp_cfg profile test minflow 12.500");
+        assert_eq!(cmds[3].text, "exp_cfg profile test flow_action warn");
         s.exp.pc_target = 3;
         assert_eq!(
             plan(&mut s, "exp.pc_flow_policy_apply", &Act::Run)
@@ -4897,15 +5035,15 @@ mod pc_panel_tests {
         s.set_idx("exp.pc_flow_action", 1);
         let cmds = plan(&mut s, "exp.pc_profile_apply", &Act::Run).unwrap();
         assert_eq!(
-            cmds.iter().map(|c| c.payload[3]).collect::<Vec<_>>(),
+            cmds.iter().map(|c| c.payload[4]).collect::<Vec<_>>(),
             [1, 2, 3]
         );
-        assert_eq!(cmds[1].text, "pc_cfg profile test minflow 12.500");
+        assert_eq!(cmds[1].text, "exp_cfg profile test minflow 12.500");
         sync_pc_field(&mut s.exp, 1, 0, 12_000);
         sync_pc_field(&mut s.exp, 1, 1, 12_500);
         let cmds = plan(&mut s, "exp.pc_profile_apply", &Act::Run).unwrap();
         assert_eq!(cmds.len(), 1);
-        assert_eq!(cmds[0].text, "pc_cfg profile test flow_action warn");
+        assert_eq!(cmds[0].text, "exp_cfg profile test flow_action warn");
         s.exp.pc_target = 2;
         assert!(plan(&mut s, "exp.pc_profile_apply", &Act::Run).is_err());
     }
@@ -4931,11 +5069,11 @@ mod pc_panel_tests {
         s.stage_pc_name("MISSION_A".into());
         let cmds = plan(&mut s, "exp.pc_profile_apply", &Act::Run).unwrap();
         assert_eq!(
-            cmds.iter().map(|c| c.payload[3]).collect::<Vec<_>>(),
+            cmds.iter().map(|c| c.payload[4]).collect::<Vec<_>>(),
             [10, 17]
         );
-        assert_eq!(cmds[1].text, "pc_cfg profile global name MISSION_A");
-        assert_eq!(&cmds[1].payload[4..14], b"MISSION_A\0");
+        assert_eq!(cmds[1].text, "exp_cfg profile global name MISSION_A");
+        assert_eq!(&cmds[1].payload[5..15], b"MISSION_A\0");
         s.stage_pc_name("bad name".into());
         assert!(plan(&mut s, "exp.pc_profile_apply", &Act::Run).is_err());
     }
@@ -4950,19 +5088,19 @@ mod pc_panel_tests {
             s.set_num("exp.pc_volume", 1_500_250);
             let cmds = plan(&mut s, "exp.pc_profile_apply", &Act::Run).unwrap();
             assert_eq!(
-                cmds.iter().map(|c| c.payload[3]).collect::<Vec<_>>(),
+                cmds.iter().map(|c| c.payload[4]).collect::<Vec<_>>(),
                 [4, 5, 6]
             );
             assert!(cmds
                 .iter()
-                .all(|c| (c.ty, c.addr, c.payload[2]) == (2, 1, target as u8)));
-            assert_eq!(cmds[0].text, format!("pc_cfg profile {name} pump_freq 240"));
-            assert_eq!(cmds[1].text, format!("pc_cfg profile {name} pump_volt 110"));
+                .all(|c| (c.ty, c.addr, c.payload[3]) == (2, 1, target as u8)));
+            assert_eq!(cmds[0].text, format!("exp_cfg profile {name} pump_freq 240"));
+            assert_eq!(cmds[1].text, format!("exp_cfg profile {name} pump_volt 110"));
             assert_eq!(
                 cmds[2].text,
-                format!("pc_cfg profile {name} volume 1500.250")
+                format!("exp_cfg profile {name} volume 1500.250")
             );
-            assert_eq!(&cmds[2].payload[4..8], &1_500_250u32.to_le_bytes());
+            assert_eq!(&cmds[2].payload[5..9], &1_500_250u32.to_le_bytes());
         }
         s.exp.pc_target = 1;
         s.set_num("exp.pc_pump_freq", 2_000);
@@ -4974,16 +5112,16 @@ mod pc_panel_tests {
 mod exp_reset_tests {
     use super::*;
     #[test]
-    fn reset_is_wired_to_exp_gateway_for_both_live_transports() {
-        for mode in [Mode::Console, Mode::Rs422] {
+    fn reset_uses_system_command() {
+        for mode in [Mode::Rs422, Mode::Console] {
             let mut s = Sim::new();
             s.live.mode = mode;
-            assert!(unwired_in(mode, "exp.reset").is_none());
-            let commands = plan(&mut s, "exp.reset", &Act::Run).unwrap();
-            assert_eq!(commands.len(), 1);
-            assert_eq!(commands[0].text, "exp_run reset");
-            assert_eq!((commands[0].ty, commands[0].addr), (2, 0x0c));
-            assert_eq!(commands[0].payload, b"reset");
+            for (id, object, action) in [("exp.reset",3,1)] {
+                assert!(unwired_in(mode, id).is_none(), "{id}");
+                let c = plan(&mut s, id, &Act::Run).unwrap().remove(0);
+                assert_eq!((c.ty, c.addr, c.payload), (1, 1, vec![object,action,0,0,0,0,0,0]));
+                assert_eq!(s.live.pending, 0);
+            }
         }
     }
 }
@@ -5086,85 +5224,410 @@ mod pdu_status_tests {
 #[cfg(test)]
 mod heating_pi_tests {
     use super::*;
-    fn receive(s: &mut Sim, channel: usize, phase: u8, reason: &str) {
-        let text=format!("IR_PI_CONFIG channel={channel} configured=1 feedback=MONITOR_POINT x=10 y=12 target_cC=4000 cutoff_cC=6000 max_pct=25 kp_milli=1000 ki_milli=10 timeout_ms=30000 slew_pct_s=5\nIR_PI_SAMPLE channel={channel} phase={phase} reason={reason} valid=1 point_cC=2700 point_x=10 point_y=12 min_cC=2500 max_cC=3500 min_x=31 min_y=23 monitor_seq=7 sample_ms=1000 requested_pct=15 applied_pct=14");
-        let mut payload = vec![0];
-        payload.extend_from_slice(&(text.len() as u16).to_le_bytes());
-        payload.extend_from_slice(text.as_bytes());
+    #[test]
+    fn heating_settings_and_commands_are_independent_per_camera_in_live_mode() {
+        for mode in [Mode::Console, Mode::Rs422] {
+            let mut s=Sim::new(); s.live.mode=mode; s.enter_live();
+            for i in 0..2 {
+                s.exp.cam_sel=i; s.exp.camera[i].pi_draft.x=10+i as i32;
+                let config=plan(&mut s,"exp.cam_pi_set",&Act::Run).unwrap().remove(0);
+                assert_eq!((config.ty,config.addr,config.payload.len()),(2,3,32));
+                assert_eq!(&config.payload[2..8], &[i as u8,i as u8,10+i as u8,0,1,1]);
+                assert!(plan(&mut s,"exp.cam_pi_start",&Act::Run).is_err());
+                let reply=Reply { ack:2,code:3,payload:config.payload.clone(),text:String::new(),ok:true,tx:String::new(),rx:String::new(),ms:1 };
+                decode(&mut s,&config,&reply);
+                for (id, action) in [("exp.cam_pi_start",1),("exp.cam_pi_stop",2),("exp.cam_pi_status",0)] {
+                    let c=plan(&mut s,id,&Act::Run).unwrap().remove(0);
+                    assert_eq!((c.ty,c.addr,c.payload),(2,4,vec![4+i as u8+(action<<3)]));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod exp_native_telemetry_tests {
+    use super::*;
+    fn reply() -> Reply {
+        let mut payload = vec![0; 57];
+        payload[4] = 1; // Other groups can be missing without hiding valid NTCs.
+        for at in (9..57).step_by(2) {
+            payload[at..at + 2].copy_from_slice(&i16::MIN.to_le_bytes());
+        }
+        for at in [27, 29, 53, 55] {
+            payload[at..at + 2].copy_from_slice(&u16::MAX.to_le_bytes());
+        }
+        for (at, n) in [
+            (9, 1200i16),
+            (11, -1234),
+            (13, 5000),
+            (15, -6038),
+            (17, -5982),
+            (19, 0),
+            (21, 2510),
+            (25, 2222),
+            (27, 10132),
+            (29, 4850),
+            (45, 1925),
+            (47, -123),
+            (49, 2150),
+            (51, 234),
+        ] {
+            payload[at..at + 2].copy_from_slice(&n.to_le_bytes());
+        }
+        Reply {
+            ack: 4,
+            code: 0,
+            payload,
+            text: String::new(),
+            ok: true,
+            tx: String::new(),
+            rx: String::new(),
+            ms: 1,
+        }
+    }
+    fn receive(s: &mut Sim, result: Result<Reply, String>) {
         apply(
             s,
             Done {
-                cmd: Some(proto::exp_run(&format!("ir_temp_status {channel}"))),
-                why: Why::Action("exp.cam_pi_status".into()),
+                deferred: false,
+                cmd: Some(proto::tm_get()),
+                why: Why::Poll,
                 state: None,
-                result: Ok(Reply {
-                    ack: 2,
-                    code: 12,
-                    payload,
-                    text: String::new(),
-                    ok: true,
-                    tx: String::new(),
-                    rx: String::new(),
-                    ms: 0,
-                }),
+                result,
             },
         );
     }
     #[test]
-    fn heating_settings_and_commands_are_independent_per_camera_in_live_mode() {
-        for mode in [Mode::Console, Mode::Rs422] {
+    fn native_ntcs_arrive_in_both_modes_and_do_not_use_obc_temperatures() {
+        let commands = poll_set();
+        let cmd = commands.iter().find(|c| c.text == "tm_get").unwrap();
+        assert_eq!((cmd.ty, cmd.addr, cmd.payload.len()), (4, 0, 0));
+        for mode in [Mode::Rs422, Mode::Console] {
             let mut s = Sim::new();
             s.live.mode = mode;
             s.enter_live();
-            for (channel, target) in [(0, 40), (1, 50)] {
-                s.exp.cam_sel = channel;
-                s.set_num("exp.cam_pi_target", target);
-                s.set_num("exp.cam_pi_kp", 1250);
-                assert_eq!(s.exp.camera[channel].pi_draft.target, target);
-                assert!(s.exp.camera[channel].pi_status.is_none());
-                assert_eq!(s.live.pending, 0);
-                let mut config_commands = plan(&mut s, "exp.cam_pi_set", &Act::Run).unwrap();
-                assert_eq!(config_commands.len(), 1); // Set never starts heating.
-                let command = config_commands.remove(0);
-                assert_eq!((command.ty, command.addr), (2, 12));
-                assert_eq!(
-                    command.text,
-                    format!(
-                        "exp_run ir_pi_cfg {channel} 0 0 {} 6000 25 1.250 0.010 30 5",
-                        target * 100
-                    )
-                );
-                assert!(plan(&mut s, "exp.cam_pi_start", &Act::Run).is_err());
-                receive(&mut s, channel, 0, "NONE");
-                s.exp.camera[channel].pi_draft.x = 20;
-                s.exp.camera[channel].pi_draft.y = 21;
-                s.set_num("exp.cam_pi_target", target + 1);
-                let start_commands = plan(&mut s, "exp.cam_pi_start", &Act::Run).unwrap();
-                assert_eq!(start_commands.len(), 1); // Start never sends edited drafts.
-                assert_eq!(
-                    start_commands[0].text,
-                    format!("exp_run ir_temp_start {channel}")
-                );
-                assert_eq!(s.exp.camera[channel].pi_status.as_ref().unwrap().x, 10);
-                s.set_num("exp.cam_pi_target", target);
-                assert_eq!(
-                    plan(&mut s, "exp.cam_pi_stop", &Act::Run).unwrap()[0].text,
-                    format!("exp_run ir_temp_stop {channel}")
-                );
-                receive(&mut s, channel, 3, "NONE");
-                let a = s.exp.camera[channel].pi_status.as_ref().unwrap();
-                assert_eq!(a.minimum, Some(2500));
-                assert_eq!(a.reference, Some(2700));
-                assert_eq!((a.x, a.y), (10, 12));
-                assert_eq!(a.applied, 14);
-                assert!(s.exp.camera[channel].pi_watch);
-                assert_eq!(s.exp.camera[channel].pi_draft.target, target); // readback never overwrites edits
-            }
-            receive(&mut s, 0, 4, "CAMERA_ERROR");
-            assert_eq!(s.exp.camera[0].pi_status.as_ref().unwrap().phase, 4);
-            assert!(!s.exp.camera[0].pi_watch && s.exp.camera[1].pi_watch);
-            receive(&mut s, 1, 0, "NONE");
-            assert!(!s.exp.camera[1].pi_watch);
+            s.obc.ntc = [10.0, 20.0, 30.0, 40.0];
+            receive(&mut s, Ok(reply()));
+            assert_eq!(s.exp.ntc, [-60.38, -59.82, 0.0, 25.1]);
+            assert_eq!(s.exp.board_t, -12.34);
+            assert_eq!(s.obc.ntc, [10.0, 20.0, 30.0, 40.0]);
+            assert_eq!(
+                (s.exp.bme_t, s.exp.bme_p_pa, s.exp.bme_rh),
+                (22.22, 101320, 48.5)
+            );
+            assert_eq!(s.exp.flow, [-0.123, 0.234]);
+            let mut missing = reply();
+            missing.payload[17..19].copy_from_slice(&i16::MIN.to_le_bytes());
+            receive(&mut s, Ok(missing));
+            assert_eq!(s.exp.ntc[0], -60.38);
+            assert!(s.exp.ntc[1].is_nan());
+            assert_eq!(s.exp.ntc[2], 0.0);
         }
+    }
+    #[test]
+    fn malformed_or_failed_tm_get_clears_old_exp_measurements() {
+        let mut s = Sim::new();
+        s.live.mode = Mode::Rs422;
+        s.enter_live();
+        let mut short = reply();
+        short.payload.pop();
+        let mut err = reply();
+        err.ack = 0xff;
+        err.code = 1;
+        err.payload.clear();
+        err.ok = false;
+        for failure in [Ok(short), Ok(err), Err("UART timeout".into())] {
+            receive(&mut s, Ok(reply()));
+            assert!(s.exp.ntc[0].is_finite());
+            receive(&mut s, failure);
+            assert!(s.exp.ntc.iter().all(|v| v.is_nan()));
+            assert!(s.exp.board_t.is_nan() && s.exp.bme_t.is_nan());
+            assert!(s.exp.flow.iter().all(|v| v.is_nan()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod power_off_confirmation_tests {
+    use super::*;
+    fn native(on: u16, known: u16, failed: u16) -> Reply {
+        let mut payload = vec![4];
+        for n in [on, known, failed] {
+            payload.extend_from_slice(&n.to_le_bytes());
+        }
+        Reply {
+            ack: if failed != 0 && known == 7 { 0xff } else { 1 },
+            code: if failed != 0 && known == 7 { 1 } else { 3 },
+            payload,
+            text: String::new(),
+            ok: true,
+            tx: String::new(),
+            rx: String::new(),
+            ms: 1,
+        }
+    }
+    fn text_reply(text: &str) -> Reply {
+        let mut r = native(0, 0, 0);
+        r.ack = 2;
+        r.code = 0x0c;
+        r.payload = vec![0];
+        r.payload
+            .extend_from_slice(&(text.len() as u16).to_le_bytes());
+        r.payload.extend_from_slice(text.as_bytes());
+        r
+    }
+    fn owner_reply(s: &mut Sim, text: &str) {
+        let (generation, mask) = s.live.power_owner_check.unwrap();
+        inspect_exp_power_off(
+            s,
+            &proto::exp_run("power_all_get"),
+            &Why::Action(format!("exp.power_owner_check:{generation}:{mask}")),
+            &text_reply(text),
+        );
+    }
+    const OWNED:&str="Power 12V_EXP requested=ON observed=UNKNOWN phase=ON_REQUESTED last=OK seq=1\n  owners=1 epoch=0 forced_off=0\nPower SLN HD requested=ON observed=UNKNOWN phase=ON_REQUESTED last=OK seq=1\n  owners=1 epoch=0 forced_off=0\nPower MOTOR requested=ON observed=UNKNOWN phase=ON_REQUESTED last=REFUSED seq=1\n  owners=2 epoch=0 forced_off=0\n";
+    #[test]
+    fn both_modes_verify_ownership_before_offering_force_and_confirm_only_failed_rails() {
+        for mode in [Mode::Console, Mode::Rs422] {
+            let mut s = Sim::new();
+            s.live.mode = mode;
+            s.live.connected = true;
+            let cmd = proto::pwr_en_mask(Board::Exp, 7, false, false);
+            note_exp_power_intent(&mut s, &cmd);
+            let mut reply = native(4, 7, 4);
+            reply.ok = mode != Mode::Console;
+            inspect_exp_power_off(
+                &mut s,
+                &cmd,
+                &Why::Action("exp.power_all_off".into()),
+                &reply,
+            );
+            assert!(s.exp.power_off_request.is_none());
+            assert!(s.live.power_owner_check.is_none());
+            assert!(s.exp.power_off_request.is_none());
+        }
+    }
+    #[test]
+    fn errors_unknown_readback_on_and_forced_requests_never_offer_force() {
+        for (cmd, reply) in [
+            (proto::pwr_en(Board::Exp, 2, false, false), native(0, 7, 0)),
+            (proto::pwr_en(Board::Exp, 2, false, false), native(4, 0, 4)),
+            (proto::pwr_en(Board::Exp, 2, true, false), native(0, 7, 4)),
+            (proto::pwr_en(Board::Exp, 2, false, true), native(4, 7, 4)),
+            (proto::pwr_en(Board::Pdu, 1, false, false), native(4, 7, 4)),
+        ] {
+            let mut s = Sim::new();
+            note_exp_power_intent(&mut s, &cmd);
+            inspect_exp_power_off(&mut s, &cmd, &Why::Action("exp.motor".into()), &reply);
+            assert!(s.live.power_owner_check.is_none() && s.exp.power_off_request.is_none());
+        }
+        let mut s = Sim::new();
+        let cmd = proto::pwr_en(Board::Exp, 2, false, false);
+        note_exp_power_intent(&mut s, &cmd);
+        let mut r = native(4, 7, 4);
+        r.ack = 0xff;
+        r.code = 3;
+        inspect_exp_power_off(&mut s, &cmd, &Why::Action("exp.motor".into()), &r);
+        assert!(s.live.power_owner_check.is_none());
+    }
+    #[test]
+    fn owner_check_is_strict_scoped_and_invalidated_by_new_intent_or_link_failure() {
+        let command = proto::pwr_en(Board::Exp, 0, false, false);
+        for text in [
+            "Power 12V_EXP requested=ON last=OK\n owners=2",
+            "Power 12V_EXP requested=ON last=REFUSED\n owners=0",
+            "Power 12V_EXP requested=OFF last=REFUSED\n owners=2",
+            "Power 12V_EXP requested=ON last=REFUSED\nPower MOTOR requested=ON last=REFUSED\n owners=2",
+        ] {
+            let mut s=Sim::new();note_exp_power_intent(&mut s,&command);
+            inspect_exp_power_off(&mut s,&command,&Why::Action("exp.exp12v".into()),&native(1,7,1));
+            owner_reply(&mut s,text);assert!(s.exp.power_off_request.is_none());
+        }
+        let command = proto::pwr_en(Board::Exp, 2, false, false);
+        let mut s = Sim::new();
+        note_exp_power_intent(&mut s, &command);
+        inspect_exp_power_off(
+            &mut s,
+            &command,
+            &Why::Action("exp.motor".into()),
+            &native(4, 7, 4),
+        );
+        let (generation, mask) = s.live.power_owner_check.unwrap();
+        note_exp_power_intent(&mut s, &proto::pwr_en(Board::Exp, 2, true, false));
+        inspect_exp_power_off(
+            &mut s,
+            &proto::exp_run("power_all_get"),
+            &Why::Action(format!("exp.power_owner_check:{generation}:{mask}")),
+            &text_reply(OWNED),
+        );
+        assert!(s.exp.power_off_request.is_none());
+        s.exp.power_off_request = Some(crate::sim::PowerOffRequest {
+            mask: 4,
+            confirm_selected: true,
+        });
+        note_link_error(&mut s, "UART", "timeout");
+        assert!(s.exp.power_off_request.is_none() && s.live.power_owner_check.is_none());
+    }
+}
+
+#[cfg(test)]
+mod motor_init_tests {
+    use super::*;
+
+    #[test]
+    fn init_requires_only_motor_power_in_both_live_modes() {
+        for mode in [Mode::Rs422, Mode::Console] {
+            let mut sim = Sim::new();
+            sim.live.mode = mode;
+            sim.exp.motor = false;
+            assert!(plan(&mut sim, "exp.drv_init", &Act::Run).is_err());
+            sim.exp.motor = true;
+            let commands = plan(&mut sim, "exp.drv_init", &Act::Run).unwrap();
+            assert_eq!(commands.len(), 1);
+            assert_eq!(commands[0].text, proto::rba_init().text);
+            assert_eq!(commands[0].payload, proto::rba_init().payload);
+        }
+    }
+}
+
+#[cfg(test)]
+mod obc_gas_tests {
+    use super::*;
+    #[test]
+    fn gas_is_unsigned_ohms_and_requires_bme_and_gas_validity() {
+        let mut s = Sim::new();
+        let cmd = proto::tm_obc_get();
+        let mut r = Reply {
+            ack: 4,
+            code: 2,
+            payload: vec![0; 64],
+            text: String::new(),
+            ok: true,
+            tx: String::new(),
+            rx: String::new(),
+            ms: 0,
+        };
+        for (valid, gas, expected) in [
+            (0x60u16, 123456u32, Some(123456)),
+            (0x60, u32::MAX, Some(u32::MAX)),
+            (0x20, 123456, None),
+            (0x40, 123456, None),
+            (0x60, 0, None),
+        ] {
+            r.payload[0..2].copy_from_slice(&valid.to_le_bytes());
+            r.payload[28..32].copy_from_slice(&gas.to_le_bytes());
+            decode(&mut s, &cmd, &r);
+            assert_eq!(s.obc.bme_gas, expected);
+        }
+        s.obc.bme_gas = Some(123456);
+        note_link_error(&mut s, "test", "disconnected");
+        assert_eq!(s.obc.bme_gas, None);
+    }
+}
+
+#[cfg(test)]
+mod obc_reboot_command_tests {
+    use super::*;
+    #[test]
+    fn board_actions_use_system_command() {
+        for mode in [Mode::Rs422, Mode::Console] {
+            let mut s = Sim::new();
+            s.live.mode = mode;
+            for (id, object, action) in [("obc.reboot",2,1), ("pdu.reset",4,1)] {
+                assert!(unwired_in(mode, id).is_none(), "{id}");
+                let c = plan(&mut s, id, &Act::Run).unwrap().remove(0);
+                assert_eq!((c.ty, c.addr, c.payload), (1, 1, vec![object,action,0,0,0,0,0,0]));
+                assert_eq!(s.live.pending, 0);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod dose_control_tests {
+    use super::*;
+    #[test]
+    fn dose_live_actions_use_native_frames() {
+        let mut s=Sim::new();
+        for mode in [Mode::Console,Mode::Rs422] {
+            s.live.mode=mode;
+            for id in ["exp.dose_apply","exp.dose_stop","exp.dose_status"] {
+                assert!(unwired_in(mode,id).is_none());
+                for cmd in plan(&mut s,id,&Act::Run).unwrap() {
+                    assert_eq!((cmd.ty,cmd.payload[0]),(2,1));
+                }
+            }
+        }
+        let set=plan(&mut s,"exp.dose_apply",&Act::Run).unwrap().remove(0);
+        let mut actual=set.payload.clone();
+        actual[2]=2;
+        assert!(s.exp.dose.receive_record(2,&actual,s.t));
+        let mut status=[0;32];
+        status[..6].copy_from_slice(&[1,1,3,0,0,4]);
+        assert!(s.exp.dose.receive_record(3,&status,s.t));
+        for (id,step) in [("exp.dose_all",0),("exp.dose_b1",1),("exp.dose_b2",2),("exp.dose_b3",3)] {
+            let run=plan(&mut s,id,&Act::Run).unwrap().remove(0);
+            assert_eq!(run.payload,[1,1,1,step,0,0,0,0]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod flow_readback_tests {
+    use super::*;
+    #[test]
+    fn old_gui_snapshot_cannot_refresh_flow_validity_indefinitely() {
+        let mut s = Sim::new();
+        let old=Json::parse(r#"{"exp":{"online":true,"data_valid":true,"obc_timestamp":1,"sensor_valid_mask":1023,"sensor_status":[2,2,2,2,2,2,2,2,2,2],"sensor_age_ms":[0,0,0,0,0,0,0,0,0,0],"flow_ul_min":[1,2],"flow_temp_c":[20,21]}}"#).unwrap();
+        apply_state(&mut s, &old);
+        assert!(s.exp.flows.channels[0].current(s.t).is_none());
+        assert_eq!(s.exp.flows.channels[0].health, "EXP link unavailable");
+    }
+
+}
+
+#[cfg(test)]
+mod mipi_rs422_tests {
+    use super::*;
+    #[test]
+    fn capture_tracks_native_summary_without_overwriting_usb_or_accepting_another_target() {
+        let mut s = Sim::new();
+        let command=proto::mipi_capture(2, 3, 71);
+        let ack=Reply { ack:1, code:0x11, ok:true, payload:vec![0;4], text:String::new(),
+                        tx:String::new(), rx:String::new(), ms:1 };
+        apply_mipi_ack(&mut s,&command,&ack);
+        assert!(s.live.mipi_active());
+        let identity=(7 << 10) | (3 << 8) | (1 << 7) | (1 << 6);
+        update_mipi_summary(&mut s,identity | 0x10 | 3);
+        assert_eq!(s.obc.mipi_shot.state,ShotState::Capturing);
+        update_mipi_summary(&mut s,identity | 0x20 | 3);
+        assert_eq!(s.obc.mipi_shot.state,ShotState::Saved);
+        assert_eq!(s.obc.mipi_route,Some((1,3)));
+        assert!(!s.live.mipi_active());
+        s.obc.mipi_route = None; // Rail was switched off after capture.
+        update_mipi_summary(&mut s, identity | 0x20);
+        assert_eq!(s.obc.mipi_route, None);
+        apply_mipi_ack(&mut s,&command,&ack);
+        assert_eq!(update_mipi_summary(&mut s,(identity ^ 1024) | 0x20).0, Level::Warn);
+        assert_eq!(s.obc.mipi_shot.state,ShotState::Failed);
+    }
+
+    #[test]
+    fn deferred_housekeeping_is_excluded_from_round_errors() {
+        let mut s = Sim::new();
+        s.live.round = Some(Round {
+            sent: 2,
+            done: 0,
+            ok: 0,
+            manual: false,
+            t0: Instant::now(),
+        });
+        s.round_progress(false, true);
+        assert_eq!(s.live.round.as_ref().unwrap().sent, 1);
+        s.round_progress(true, false);
+        assert!(s.live.round.is_none());
+        let update = s.live.last_update.as_ref().unwrap();
+        assert_eq!((update.sent, update.ok), (1, 1));
     }
 }

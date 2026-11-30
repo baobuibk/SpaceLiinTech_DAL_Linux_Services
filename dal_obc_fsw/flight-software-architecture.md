@@ -51,7 +51,7 @@ The comparison covers **all 43 command rows** in `docs/icd.md` / the printed PDF
 | `01/22` | `lev_ctl` | **Not routed**. |
 | `01/23` | `lev_stat` | **Not routed**. |
 | `02/00` | `pc_stat` | Routed to EXP UART CLI. |
-| `02/01` | `pc_cfg` | Routed to EXP UART CLI; shares fluidic configuration handler. |
+| `02/01` | `exp_cfg` | Routed to EXP UART CLI; shares fluidic configuration handler. |
 | `02/02` | `pc_ctl` | Routed to EXP UART CLI. |
 | `02/03` | `thp_cfg` | Routed to EXP UART CLI. |
 | `02/04` | `thp_ctl` | Routed to EXP UART CLI. |

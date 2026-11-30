@@ -12,29 +12,6 @@ pub const ROWS: [&str; 6] = [
     "Clear history",
 ];
 
-pub const PORT_KEYS: [&str; 9] = [
-    "DAL_OBC_RS422_PORT",
-    "DAL_EXP_UART_PORT",
-    "DAL_EXP_UART_BAUD",
-    "DAL_GUI_PDU_PORT",
-    "DAL_GUI_PDU_UNIT",
-    "DAL_EXP_CSP_RS485_PORT",
-    "DAL_EXP_CSP_RS485_BAUD",
-    "DAL_EXP_CSP_RS485_ADDRESS",
-    "DAL_EXP_CSP_RS485_ENABLE",
-];
-const PORT_LABELS: [&str; 9] = [
-    "Ground RS-422",
-    "EXP UART CLI",
-    "EXP UART baud",
-    "PDU Modbus",
-    "PDU unit ID",
-    "EXP CSP RS-485",
-    "EXP CSP baud",
-    "EXP CSP address",
-    "CSP RS-485 enabled",
-];
-
 pub fn draw(f: &mut Frame, st: &State, area: Rect) {
     if st.cfg_ports {
         return draw_ports(f, st, area);
@@ -56,88 +33,12 @@ pub fn draw(f: &mut Frame, st: &State, area: Rect) {
     draw_history(f, st, cols[1]);
 }
 
-fn draw_ports(f: &mut Frame, st: &State, area: Rect) {
-    let cols = Layout::horizontal([
-        Constraint::Length(72.min(area.width.saturating_sub(30))),
-        Constraint::Min(30),
-    ])
-    .split(area);
-    let left = Layout::vertical([Constraint::Length(16), Constraint::Min(4)]).split(cols[0]);
-    let mut lines = Vec::new();
-    for i in 0..11 {
-        let selected = st.cfg_port_sel == i;
-        let (label, value) = match i {
-            0..=8 => (
-                PORT_LABELS[i],
-                if selected {
-                    st.cfg_edit
-                        .as_deref()
-                        .unwrap_or(&st.sim.live.port_values[i])
-                } else {
-                    &st.sim.live.port_values[i]
-                },
-            ),
-            9 => ("Read settings", "press Enter"),
-            _ => ("Restart FSW", "press Enter to apply saved settings"),
-        };
-        lines.push(Line::from(vec![
-            txt(if selected { "▶ " } else { "  " }, Color::Green),
-            txt(
-                format!("{label:<20}"),
-                if selected { Color::Green } else { Color::Gray },
-            ),
-            txt(
-                value.to_string(),
-                if selected && st.cfg_edit.is_some() {
-                    Color::Green
-                } else {
-                    Color::Green
-                },
-            ),
-        ]));
-    }
-    lines.push(Line::raw(""));
-    lines.push(Line::from(txt(
-        " Enter: edit/save  Ctrl-U: clear  </>/p/Esc: link settings",
-        Color::DarkGray,
-    )));
-    control_panel(f, left[0], "Flight software serial ports", lines);
-    let live = &st.sim.live;
-    let state = if live.mode != Mode::Console {
-        "Select CONSOLE on link settings"
-    } else if !live.port_loaded {
-        "Read settings to load saved configuration"
-    } else if live.port_restart_pending {
-        "Saved changes pending service restart"
-    } else {
-        "Saved settings loaded"
-    };
-    let info = vec![
-        kv1(
-            "Status",
-            9,
-            state,
-            if live.mode == Mode::Console {
-                Color::Green
-            } else {
-                Color::Red
-            },
-        ),
-        Line::from(txt(
-            " /etc/default/dal-obc-fsw; values apply at FSW startup.",
-            Color::Gray,
-        )),
-        Line::from(txt(
-            " PDU Modbus and EXP CSP RS-485 need separate ports.",
-            Color::Gray,
-        )),
-        Line::from(txt(
-            " Local console only; changing RS-422 may break remote access.",
-            Color::Gray,
-        )),
-    ];
-    panel(f, left[1], "Configuration notes", Color::Blue, info);
-    draw_history(f, st, cols[1]);
+fn draw_ports(f: &mut Frame, _st: &State, area: Rect) {
+    panel(f, area, "Flight software serial ports", Color::Blue, vec![
+        Line::raw("Port administration is unavailable through ICD v1.2."),
+        Line::raw("On the OBC, inspect /etc/default/dal-obc-fsw."),
+        Line::raw("Press Esc or < to return to link settings."),
+    ]);
 }
 
 fn draw_config(f: &mut Frame, st: &State, area: Rect) {
@@ -256,7 +157,11 @@ fn draw_status(f: &mut Frame, st: &State, area: Rect) {
                 "{} ok  {} failed  {} in flight",
                 l.ok_count, l.err_count, l.pending
             ),
-            Color::White,
+            if l.err_count > 0 {
+                Color::Red
+            } else {
+                Color::White
+            },
         ),
         kv1(
             "Last error",
@@ -272,33 +177,22 @@ fn draw_status(f: &mut Frame, st: &State, area: Rect) {
                 Color::Red
             },
         ),
-        kv1(
-            "gui_state",
-            9,
-            if l.mode != Mode::Console {
-                "console only".to_string()
-            } else if l.gui_state_age < 0.0 {
-                "never".to_string()
-            } else {
-                format!("{:.0} s ago", l.gui_state_age)
-            },
-            Color::Gray,
-        ),
     ];
     panel(f, area, "Link status", mode_color(l.mode), lines);
 }
 
 fn draw_sources(f: &mut Frame, st: &State, area: Rect) {
     let _ = st;
-    let rows: [(&str, &str); 9] = [
-        ("OBC temps, BME, PAC", "tm_obc_get 04/02 (64 B)"),
+    let rows = [
+        ("OBC board and NTCs", "sen_stat temperature 01/06"),
+        ("EXP NTC0-3, board, BME, flow", "tm_get 04/00 (57 B)"),
         ("OBC/EXP/PDU switches", "pwr_stat 01/04, pwr_en 01/03"),
-        ("PDU VOUT, TRANS, inputs", "pwr_stat PDU, pdu_vout 01/02"),
+        ("PDU VOUT, TRANS, inputs", "pwr_stat PDU, pwr_adj_cfg 01/02"),
         ("PDU temp, mode, TPS", "pwr_stat 01/04 (binary)"),
         ("Board online, versions", "sys_info 01/00 (96 B)"),
-        ("Heaters, IR", "thm_stat 01/15, exp_run 02/0C"),
-        ("Pumps U11/U15", "fld_stat 01/18, exp_run pump*"),
-        ("DRV8910, motors", "rba_stat 01/1B, exp_run motor5_*"),
+        ("Heaters, IR", "thm_stat 01/15, thp_en 02/04"),
+        ("Pumps U11/U15", "fld_stat 01/18"),
+        ("DRV8910, motors", "rba_stat 01/1B, rba_cfg 01/19"),
         ("USB camera capture", "uvc_ctl 01/11, uvc_stat 01/12"),
     ];
     let lines: Vec<Line> = rows
@@ -328,7 +222,11 @@ fn draw_history(f: &mut Frame, st: &State, area: Rect) {
         .skip(start)
         .take(end - start)
         .map(|t| {
-            let c = if t.ok { Color::Green } else { Color::Red };
+            let c = if t.ok {
+                Color::Indexed(153)
+            } else {
+                Color::Red
+            };
             let fixed = 9 + 3 + 6 + 7;
             let room = w.saturating_sub(fixed + 22);
             let text: String = format!("{} {}", t.cmd, t.summary)
@@ -344,15 +242,22 @@ fn draw_history(f: &mut Frame, st: &State, area: Rect) {
                     format!("{:<8}", t.why.chars().take(8).collect::<String>()),
                     Color::Magenta,
                 ),
-                txt(text, if t.ok { Color::White } else { Color::Red }),
+                txt(
+                    text,
+                    if t.ok {
+                        status_value_color(&t.summary, Some(Color::White))
+                    } else {
+                        Color::Red
+                    },
+                ),
             ])
         })
         .collect();
-    panel(
+    framed_panel(
         f,
         rows[0],
         &format!("Command history ({n})  k/j scroll"),
-        Color::Magenta,
+        STATUS_COLOR,
         lines,
     );
 
@@ -367,13 +272,28 @@ fn draw_history(f: &mut Frame, st: &State, area: Rect) {
                     "Decoded",
                     8,
                     cut(&t.summary),
-                    if t.ok { Color::Green } else { Color::Red },
+                    if t.ok {
+                        status_value_color(&t.summary, Some(Color::Green))
+                    } else {
+                        Color::Red
+                    },
                 ),
             ]
         }
         None => vec![txt(" no traffic yet", Color::DarkGray).into()],
     };
-    panel(f, rows[1], "Selected transaction", Color::Blue, detail);
+    let detail = detail
+        .into_iter()
+        .map(|mut line| {
+            if let Some(label) = line.spans.first_mut() {
+                label.style = label.style.fg(Color::White);
+            }
+            line
+        })
+        .collect();
+    // Command names and raw bytes are not status values. Preserve the colors
+    // derived from transaction success and the decoded response only.
+    framed_panel(f, rows[1], "Selected transaction", STATUS_COLOR, detail);
 }
 
 pub fn mode_color(m: Mode) -> Color {
@@ -381,5 +301,89 @@ pub fn mode_color(m: Mode) -> Color {
         Mode::Sim => Color::Yellow,
         Mode::Console => Color::Green,
         Mode::Rs422 => Color::Cyan,
+    }
+}
+
+#[cfg(test)]
+mod history_color_tests {
+    use super::*;
+    use crate::live::Txn;
+    use ratatui::backend::TestBackend;
+
+    #[test]
+    fn traffic_zero_failures_is_not_red_with_a_request_in_flight() {
+        for failures in [0, 2] {
+            let mut st = State::new();
+            st.sim.live.mode = Mode::Rs422;
+            st.sim.live.connected = true;
+            st.sim.live.ok_count = 547;
+            st.sim.live.err_count = failures;
+            st.sim.live.pending = 1;
+            let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
+            terminal.draw(|f| draw_status(f, &st, f.area())).unwrap();
+            let buffer = terminal.backend().buffer();
+            let row = (0..12)
+                .find(|&y| {
+                    (0..100)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                        .contains("Traffic")
+                })
+                .unwrap();
+            let text: String = (0..100).map(|x| buffer[(x, row)].symbol()).collect();
+            assert!(text.contains(&format!("547 ok  {failures} failed  1 in flight")));
+            let offset = text.find("547 ok").unwrap();
+            let column = text[..offset].chars().count() as u16;
+            assert_eq!(
+                buffer[(column, row)].fg,
+                if failures == 0 {
+                    Color::White
+                } else {
+                    Color::Red
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn history_colors_follow_response_flags_and_transport_result_not_command_names() {
+        let cases = [
+            (
+                "rba_stat",
+                "driver init 0 fault 0 | m0 st0 pos 0 | m1 st0 pos 0",
+                true,
+                Color::White,
+            ),
+            ("exp_stat", "state 0 activated 0 error 0", true, Color::White),
+            ("pc_reset_error", "done", true, Color::Indexed(153)),
+            ("rba_stat", "driver init 1 fault 1", true, Color::Red),
+            ("exp_stat", "state 5 activated 1 error 1", true, Color::Red),
+            ("exp_stat", "state 0 activated 0 error 0", false, Color::Red),
+        ];
+        for (command, summary, ok, expected) in cases {
+            let mut st = State::new();
+            st.sim.live.hist.clear();
+            st.sim.live.hist.push_back(Txn {
+                clock: 0,
+                why: "poll".into(),
+                cmd: command.into(),
+                ty: 1,
+                addr: 0,
+                tx: "00".into(),
+                rx: "00".into(),
+                ms: 15,
+                ok,
+                summary: summary.into(),
+            });
+            let mut terminal = Terminal::new(TestBackend::new(180, 24)).unwrap();
+            terminal.draw(|f| draw_history(f, &st, f.area())).unwrap();
+            let buffer = terminal.backend().buffer();
+            let row: String = (0..180).map(|x| buffer[(x, 1)].symbol()).collect();
+            let start = row.find(command).unwrap();
+            let column = row[..start].chars().count() as u16;
+            assert_eq!(buffer[(column, 1)].fg, expected, "{row}");
+            // Selected transaction's command field must never interpret the name.
+            assert_eq!(buffer[(12, 17)].fg, Color::White);
+        }
     }
 }

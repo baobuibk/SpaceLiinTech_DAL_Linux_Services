@@ -1,0 +1,16 @@
+python3 -W ignore tests/fsw_auto/run_all.py -k icd_v12_audit --report /tmp/icd12-audit-tests.md
+test_all_31_implemented_commands_reject_wrong_lengths (fsw_auto.cases.test_icd_v12_audit.IcdV12Audit.test_all_31_implemented_commands_reject_wrong_lengths) ... ok
+test_characterize_decoder_cap_and_timeout_scope (fsw_auto.cases.test_icd_v12_audit.IcdV12Audit.test_characterize_decoder_cap_and_timeout_scope) ... ok
+test_crc_reference_vectors (fsw_auto.cases.test_icd_v12_audit.IcdV12Audit.test_crc_reference_vectors) ... ok
+test_data_metadata_chunks_mark_and_delete (fsw_auto.cases.test_icd_v12_audit.IcdV12Audit.test_data_metadata_chunks_mark_and_delete) ... ok
+test_generic_ack_is_uptime_not_job_ticket (fsw_auto.cases.test_icd_v12_audit.IcdV12Audit.test_generic_ack_is_uptime_not_job_ticket) ... ok
+test_native_get_response_envelopes (fsw_auto.cases.test_icd_v12_audit.IcdV12Audit.test_native_get_response_envelopes) ... ok
+test_pdf_inventory_and_missing_handlers (fsw_auto.cases.test_icd_v12_audit.IcdV12Audit.test_pdf_inventory_and_missing_handlers) ... ok
+test_power_and_sensor_report_selectors_and_caps (fsw_auto.cases.test_icd_v12_audit.IcdV12Audit.test_power_and_sensor_report_selectors_and_caps) ... ok
+test_serial_configuration_on_pty (fsw_auto.cases.test_icd_v12_audit.IcdV12Audit.test_serial_configuration_on_pty) ... ok
+test_tm_get_missing_mlx_average_is_explicit (fsw_auto.cases.test_icd_v12_audit.IcdV12Audit.test_tm_get_missing_mlx_average_is_explicit) ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 4.032s
+
+OK

@@ -135,10 +135,11 @@ class FakePdu:
                 return ok(bytes((self.unit, 5, offset >> 8, offset & 255, value >> 8, value & 255)))
             if func == 6:
                 if offset == 59:
-                    if value != 0xB007:
+                    if value not in (0xA501, 0xB007):
                         return self._exception(func, ILLEGAL_VALUE)
-                    self.bootloader_requested = True
-                    self.online = False
+                    self.bootloader_requested = value == 0xB007
+                    self.online = not self.bootloader_requested
+                    self.trans_en = self.vout_en = False
                     return ok(bytes((self.unit, 6, 0, 59, value >> 8, value & 255)))
                 if offset != 0:
                     return self._exception(func, ILLEGAL_ADDRESS)

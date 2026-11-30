@@ -229,7 +229,7 @@ def sel(kind, idx, action):
 
 
 class ThpCtl(FswTestCase):
-    """T-THP-20..: 02/04 thp_ctl, one selector byte in, one status byte out (thp_wire_ctl)."""
+    """T-THP-20..: 02/04 thp_en, one selector byte in, one status byte out (thp_wire_ctl)."""
     exp_responder = ExpModel()
 
     def setUp(self):
@@ -328,7 +328,7 @@ class ThpCtl(FswTestCase):
         for args, byte in {("heater", "2", "start"): 0x0A, ("heater", "3", "resume"): 0x1B,
                            ("ir", "1", "status"): 0x05}.items():
             self.exp_responder.thermal.heater_phase[2] = 0
-            r = self.j("thp_ctl", *args)
+            r = self.j("thp_en", *args)
             self.assertIn("payload_hex", r)
             self.assertEqual(self.sent()[-1], "thp_wire_ctl %02x" % byte, (args, r))
 
@@ -337,6 +337,6 @@ class ThpCtl(FswTestCase):
                     ["fan", "0", "start"], ["heater", "0", "pause"], ["heater", "0"],
                     ["heater", "0", "start", "x"], []):
             with self.subTest(cmd):
-                self.assertEqual(self.j("thp_ctl", *cmd),
+                self.assertEqual(self.j("thp_en", *cmd),
                                  {"ok": False, "error": "invalid command or arguments"})
         self.assertEqual(self.sent(), [])

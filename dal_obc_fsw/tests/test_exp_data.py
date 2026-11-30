@@ -88,7 +88,7 @@ class ExpDataCollection(unittest.TestCase):
         fsw.exp_responder = DataExp(ack, corrupt, noisy)
         fsw.extra_env = {"DAL_EXP_CSP_ENABLE": "1", "DAL_EXP_CSP_CLIENT": str(client),
                          "DAL_EXP_DATA_ENABLE": "1", "DAL_EXP_DATA_DIR": str(fsw.data_dir)}
-        path = fsw.data_dir / "images/exp" / f"EXP_C1_B{BOOT:08X}_O{OBJECT:08X}_E2.bin"
+        path = fsw.data_dir / "images/exp" / "B0000040000007M.bin"
         try:
             fsw.start()
             deadline = time.monotonic() + 8

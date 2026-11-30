@@ -1,8 +1,8 @@
-# icd1.2
+# ICD v1.2 — frames and command tables
 
 Reference for **BEE-DAL ICD revision 1.2**, transcribed from [BEE-DAL_ICDr1p2_EE-TMTC.pdf](assets/icd/BEE-DAL_ICDr1p2_EE-TMTC.pdf), originally titled *IGRVT-50 Payload ICD*, Space LiinTech. The detailed PDF frame table order, column names, values, units and notes are preserved; tables split across pages are joined for readability. The PDF contains 31 pages, with printed page numbers **5–35**.
 
-The **“RS-422 frame — additional detail”** sections explain TC/TM framing without modifying the ICD tables. Each implemented command now includes its **current DAL payload structure directly below its heading**, before the PDF frame tables. Offsets in those payload tables start at payload byte 0 (frame byte 5); integers are little-endian unless stated otherwise. These DAL field definitions complete opaque arrays in the PDF without changing native lengths or primitive types. See also the [payload contracts](icd-v1p2-payload-contracts.md), [console mapping](icd-v1p2-console-mapping.md) and [remaining TODO](icd-revision-changes.md).
+The **“RS-422 frame — additional detail”** sections explain TC/TM framing without modifying the ICD tables. Each implemented command now includes its **current DAL payload structure directly below its heading**, before the PDF frame tables. Offsets in those payload tables start at payload byte 0 (frame byte 5); integers are little-endian unless stated otherwise. These DAL field definitions complete opaque arrays in the PDF without changing native lengths or primitive types. See also the [payload contracts](icd-v1p2-payload-contracts.md), [console mapping](icd-v1p2-console-mapping.md) and [remaining TODO](icd-v1p2-communication-checklist.md).
 
 [Electrical specifications](#electrical-specifications) · [RS-422 configuration](#rs-422-configuration) · [Package format](#package-format) · [TM ACK](#tm-ack-package) · [CRC](#crc-16-and-crc-32) · [Command summary](#tmtc-summary) · [DAL extensions](#current-dal-extensions) · [Storage folders](#current-data-storage) · [Data description / flow](#data-description) · [Source notes](#source-notes)
 
@@ -200,7 +200,7 @@ A5 FF ERRCODE 00 00 FF FF
 
 ## TMTC Summary
 
-**31 of 42 native ICD commands have an executable FSW handler; 11 are not implemented and return `ERR 03`.** Linked command names open their current payload definitions and PDF TC/TM tables. Unimplemented names have no hyperlink. “Implemented” describes software support; hardware read/write errors can still produce an error frame. `tm_get` has the required 57-byte layout, but its MLX full-frame average remains unavailable.
+**32 of 42 native ICD commands have an executable FSW handler; 10 are not implemented and return `ERR 03`.** Linked command names open their current payload definitions and PDF TC/TM tables. Unimplemented names have no hyperlink. “Implemented” describes software support; hardware read/write errors can still produce an error frame. `tm_get` has the required 57-byte layout, but its MLX full-frame average remains unavailable.
 
 **Table 8: BEE-DAL TMTC Summary** — [printed pages 10–11 / PDF 6–7](assets/icd/BEE-DAL_ICDr1p2_EE-TMTC.pdf#page=6).
 
@@ -225,7 +225,7 @@ Select a command name for payload fields and frame tables; select Response for i
 | 0x01 | 0x16 | [fld_cfg](#cmd-01-16) | Fluidic configuration | [Fluidic config](#cmd-01-16-tm) | 0 / 32 | 32 | Implemented |
 | 0x01 | 0x17 | [fld_ctl](#cmd-01-17) | Fluidic control | [ACK](#cmd-01-17-tm) | 8 | 4 | Implemented |
 | 0x01 | 0x18 | [fld_stat](#cmd-01-18) | Fluidic status | [Fluidic status](#cmd-01-18-tm) | 0 | 16 | Implemented |
-| 0x01 | 0x19 | rba_cfg | RBA configuration | RBA config | 0 / 32 | 32 | Not implemented — ERR 03 |
+| 0x01 | 0x19 | [rba_cfg](#cmd-01-19) | RBA configuration | [Motor settings](#cmd-01-19-payload) | 0 / 32 | 32 | Implemented |
 | 0x01 | 0x1A | [rba_ctl](#cmd-01-1a) | RBA control | [ACK](#cmd-01-1a-tm) | 8 | 4 | Implemented |
 | 0x01 | 0x1B | [rba_stat](#cmd-01-1b) | RBA status | [RBA status](#cmd-01-1b-tm) | 0 | 16 | Implemented |
 | 0x01 | 0x20 | lev_calib | LEV calibration | LEV calib data | 0 / 130 | 130 | Not implemented — ERR 03 |
@@ -255,21 +255,7 @@ All lengths above count payload bytes only. A complete frame adds 7 bytes. An un
 
 ## Current DAL extensions
 
-These use the same framing but are **not commands defined by the PDF**. They preserve richer DALTUI controls without overloading native ICD payloads. Update FSW and DALTUI together.
-
-| TYPE/ADDR | Purpose | TC → TM payload bytes | Console use |
-| --- | --- | --- | --- |
-| 01/30 | Targeted UVC profile GET | camera U8 (1) → profile (32) | `uvc_cfg <camera> get` |
-| 01/31 | UVC job status | camera U8 + request U32 (5) → camera/state/error/reserved/request U32 (8) | `uvc_stat <camera> get <id>` |
-| 01/32 | Board power selection/readback | board U8 (1), or board/select U16/on U16/force U8 (6) → board/on U16/known U16/failed U16 (7) | `pwr_en <board> get` or existing board/output/set syntax |
-| 01/33 | Motor job commands/result | Same motor request (8) → ticket U32 (4), immediate stop/disable (0), or result (12) | `rba_job <action…>`; result is ticket U32, state U8, reserved[3], position I32 |
-| 01/34 | Pump job commands | Same fluidic request (8) → ticket U32 (4), or immediate acceptance (0) | `fld_job pump …` |
-| 01/35 | Capture with rich reply | Same capture request (8) → camera/state/error/reserved/request U32 (8) | `uvc_job <camera> capture <id>` |
-| 01/36 | Fluidic configuration page | Existing page request (32) → page (32) | `fld_cfg get <page>` |
-| 02/10 | Targeted thermal profile GET | Existing kind/profile query (32) → profile (32) | `thp_cfg heater get <profile>` / `thp_cfg ir get <led>` |
-| 02/12 | Experiment configuration page | Existing page request (32) → page (32) | `pc_cfg get <page>` |
-
-No selector bytes are added to native empty GETs. Default GET targets are camera 1 for `uvc_cfg` and heater profile/channel 0 for `thp_cfg`/`thp_en`. Extensions are explicit alternatives when a client needs a different target, richer validity, a page cursor or asynchronous job details.
+These diagnostic addresses have been retired. See [command availability and gaps](dal-extensions.md) for native replacements and unsupported operations.
 
 <a id="current-data-storage"></a>
 
@@ -377,7 +363,7 @@ Get system information.
 
 GET is empty. SET is exactly `01` (one byte) and performs the same non-actuating identity/connectivity checks against OBC, EXP and PDU, returning their availability in the 96-byte report. This checks identity communication, not motor actuation, sensor calibration or a destructive hardware test.
 
-The existing report has a 12-byte header and three 28-byte records. Header: schema U8 at 0, record count U8 at 1, online mask U8 at 2 (PDU bit 0, EXP bit 1, OBC bit 2), diagnostic U8 at 3, epoch U32 at 4, four reserved zero bytes at 8. Diagnostic is zero for GET; for self-test it is `80 OR online_mask`. A record is board ID U8, online U8, hardware version U8[3], firmware version U8[3], build identifier char[20]. IDs are PDU=1, EXP=2, OBC=3. Unavailable version bytes are `FF`. [Record interpretation](icd-v1p2-console-mapping.md#sys_info-0x00).
+The existing report has a 12-byte header and three 28-byte records. Header: schema U8 at 0, record count U8 at 1, online mask U8 at 2 (PDU bit 0, EXP bit 1, OBC bit 2), diagnostic U8 at 3, epoch U32 at 4, four reserved zero bytes at 8. Diagnostic is zero for GET; for self-test it is `80 OR online_mask`. A record is board ID U8, online U8, hardware version U8[3], firmware version U8[3], build identifier char[20]. IDs are PDU=1, EXP=2, OBC=3. Unavailable version bytes are `FF`. [Record interpretation](icd1.2.md#cmd-01-00-payload).
 
 Console: `sys_info` or `sys_info self_test`.
 
@@ -463,7 +449,21 @@ Configure system clock
 
 ##### Current DAL payload
 
-**TC GET:** empty. **TC SET:** U32 LE UTC Unix epoch at offset 0. **TM:** U32 LE resulting UTC Unix epoch at offset 0. Console: `sys_rtc` / `sys_rtc_cfg [epoch|now]`. SET changes the OBC clock and attempts to update the hardware RTC.
+**TC GET:** empty. **TC SET:** U32 LE UTC Unix epoch at offset 0. **TM:** U32 LE resulting UTC Unix epoch at offset 0. Console: `sys_rtc_cfg` / `sys_rtc_cfg [epoch|now]`. SET changes the OBC clock and attempts to update the hardware RTC.
+
+DAL also accepts an **8-byte TC extension** on this address. Bytes 0 and 1 select the object and action. Bytes 2–3 are reserved and must be zero. The PDF defines the original 0- and 4-byte RTC requests. A 4-byte request always remains an epoch.
+
+| b0 object | b1 action | b4–7 (U32 LE) | Console arguments after `sys_rtc_cfg` |
+|---|---|---|---|
+| 01 OBC_RTC | 00 GET | 0 | `rtc get` |
+| 01 OBC_RTC | 01 SET | Unix epoch | `rtc set <epoch>` |
+| 02 OBC_Reboot | 01 REBOOT | 0 | `obc reboot` |
+| 03 EXP_Reset | 01 RESET | 0 | `exp reset` |
+| 04 PDU_Reset | 01 RESET | 0 | `pdu reset` |
+| 04 PDU_Reset | 02 ENTER BOOTLOADER | 0 | `pdu bootloader` |
+
+A successful TM carries the OBC epoch in four bytes. For reboot/reset it acknowledges dispatch. Verify board startup separately. PDU application reset requires firmware supporting Modbus holding offset 59 with key `0xA501`. The existing bootloader action uses `0xB007`.
+
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-01-01-tc) · [PDF TM envelope](#cmd-01-01-tm)
 
@@ -538,7 +538,7 @@ GET has no payload. SET has exactly eight bytes:
 | 0 | U16 | VOUT target, mV, 800–20000 |
 | 2 | U8[6] | Reserved; must be zero |
 
-TM remains four U16 words: setpoint mV, measured voltage mV, measured current mA, flags. Flags: bit 0 TRANS on, 1 VOUT on, 2 setpoint valid, 3 measured voltage valid, 4 measured current valid, 5 VOUT state valid. Invalid values use `FFFF`; read flags before using a value. TPS measurements can be unavailable while TRANS is off. Console `pdu_vout get|set <mV>` and `pwr_adj_cfg get|set <mV>` both use this native 0/8-byte contract.
+TM remains four U16 words: setpoint mV, measured voltage mV, measured current mA, flags. Flags: bit 0 TRANS on, 1 VOUT on, 2 setpoint valid, 3 measured voltage valid, 4 measured current valid, 5 VOUT state valid. Invalid values use `FFFF`; read flags before using a value. TPS measurements can be unavailable while TRANS is off. Console `pwr_adj_cfg get|set <mV>` uses this native 0/8-byte contract.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-01-02-tc) · [PDF TM envelope](#cmd-01-02-tm)
 
@@ -620,7 +620,7 @@ TC SET is one U16: bits 0–12 select rails, bit 13 is the requested state (1 on
 
 TC GET is empty. TM is one U16: bits 0–12 are readback ON states in the same order; bits 13, 14, 15 say whether the entire OBC, EXP, PDU board readback is valid. Do not interpret OFF from an invalid board as a verified measurement; use `pwr_stat` for detailed per-rail validity. Selected write failures return an error. Multi-board writes are not transactional: completed changes are not rolled back if another board fails. PDU and EXP retain their existing hardware interlocks.
 
-Console: `pwr_en get`, `pwr_en on <global_mask>`, `pwr_en off <global_mask> [force]`. Example `pwr_en on 0x4` turns on OBC USB1. The existing board/select/on console syntax uses the separate `01/32` extension below to retain per-rail known/failed masks.
+Console: `pwr_en get`, `pwr_en on <global_mask>`, `pwr_en off <global_mask> [force]`. Example `pwr_en on 0x4` turns on OBC USB1. Board-qualified console commands use the same global mask and return the same two-byte status. All selected outputs must request the same state.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-01-03-tc) · [PDF TM envelope](#cmd-01-03-tm)
 
@@ -788,7 +788,7 @@ Each partial snapshot carries its own validity. If neither input telemetry nor T
 
 DALTUI receives temperature, mode, TPS state and sample age through `pwr_stat` in physical COM/UART mode as well as console mode. Invalid measurements show N/A rather than zero. PDU ONLINE is based on its status validity, independently of identity/version availability. Live boot/event fields remain N/A because this trailer does not provide them.
 
-`pdu_vout` (`01/02`) keeps its existing 8-byte payload. Flags bit 5 (`0x20`) now identifies a valid VOUT-enable readback. Without it the enable state is unknown; flags bit 1 is not treated as confirmed OFF. The setpoint-valid bit is clear while TPS is not READY.
+`pwr_adj_cfg` (`01/02`) keeps its existing 8-byte payload. Flags bit 5 (`0x20`) now identifies a valid VOUT-enable readback. Without it the enable state is unknown; flags bit 1 is not treated as confirmed OFF. The setpoint-valid bit is clear while TPS is not READY.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-01-04-tc) · [PDF TM envelope](#cmd-01-04-tm)
 
@@ -976,7 +976,7 @@ TC is one U8 selector, exactly as the PDF: 0 all, 1 temperature, 2 BME, 3 IMU, 4
 
 Within each group, the mask is at offset 0 and value `i` (zero based) is at offset `2 + 2×i`. In the all-sensor report, groups 1/2/3/4 start at offsets 0/24/32/48 respectively.
 
-The values come from existing OBC/EXP/PDU snapshots. No new camera capture is triggered. Unavailable or expired cache channels have clear mask bits and invalid sentinels. The separate paginated board/group/source report remains `01/07`.
+The values come from existing OBC/EXP/PDU snapshots. No new camera capture is triggered. Unavailable or expired cache channels have clear mask bits and invalid sentinels.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-01-06-tc) · [PDF TM envelope](#cmd-01-06-tm)
 
@@ -1058,14 +1058,21 @@ UVC subsystem configure
 
 ##### Current DAL payload
 
-**TC GET:** empty; default camera 1. **TC SET / TM:** the 32-byte profile below. The field-mask bits follow the field order from FOURCC to LED duty; width and height have separate bits, FPS has one bit.
+The empty GET returns USB camera 1. Every 32-byte SET begins with four U8 fields: camera family (1 USB, 2 MIPI, 3 EXP IR), device number, sensor and configuration action (1). The remaining 28 bytes depend on the family.
+
+| Family | Device / sensor | Bytes 4–31 | Successful TM (32 bytes) |
+|---|---|---|---|
+| USB | device 1–4, sensor 0 | USB profile below | Effective USB profile |
+| MIPI | board 1–2, sensor 0–3 | Request ID U32 LE at 4–7, nonzero; 8–31 zero | Echo of accepted route setup. Poll 01/12 for completion. Capture already applies the route |
+| EXP IR | camera 0–1, sensor 0 | 4 model (1 MLX90640, 2 MLX90642); 5 I²C address (8–119); 6 format (1 int16, 2 float32); 7 refresh rate (2/4/8/16 Hz); 8–9 U16 LE emissivity (100–1000 milli); 10–31 zero | EXP acknowledged the configuration. Initialize the camera after applying it |
+
+USB profile after the common header:
 
 | Payload offset | Type | Meaning |
-| ---: | --- | --- |
-| 0 | U8 | Camera 1–4 |
-| 1 | U8 | Schema = 1 |
-| 2 | U16 | Selected-field mask: bits 0–12, bits 13–15 zero |
-| 4 | char[4] | FOURCC, MJPG |
+|---:|---|---|
+| 4–5 | U16 LE | Selected-field mask, bits 0–12 in order from format to LED duty |
+| 6 | U8 | 1 MJPG when format selected, 0 otherwise |
+| 7 | U8 | Reserved zero |
 | 8 / 10 | U16 / U16 | Width / height, pixels |
 | 12 / 14 | U16 / U16 | FPS numerator / denominator |
 | 16 | U8 | Exposure mode: 0 auto, 1 manual |
@@ -1078,7 +1085,7 @@ UVC subsystem configure
 | 29 | I16 | Brightness, camera control units |
 | 31 | U8 | LED duty, 0–100% |
 
-To read a different camera profile, use extension `01/30` (`uvc_cfg <camera> get`). Camera-specific control ranges are validated by the USB camera tool.
+Console examples: `uvc_cfg usb 2 set resolution 1280x720 led_pwm 40`, `uvc_cfg mipi 2 3 route 1000`, `uvc_cfg ir 0 set mlx90640 51 float32 8 950`. USB profiles already on disk retain their helper format.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-01-10-tc) · [PDF TM envelope](#cmd-01-10-tm)
 
@@ -1148,18 +1155,19 @@ UVC subsystem manual control
 
 ##### Current DAL payload
 
-**TC:** exactly 8 bytes.
+TC is exactly 8 bytes. Multi-byte fields use little-endian order.
 
-| Payload offset | Type | Meaning |
-| ---: | --- | --- |
-| 0 | U8 | Camera 1–4 |
-| 1 | U8 | Operation 1: capture |
-| 2 | U16 | Reserved zero |
-| 4 | U32 | Nonzero caller-supplied request ID |
+| TC offset | USB | MIPI | EXP IR |
+|---|---|---|---|
+| 0 · family | 01 | 02 | 03 |
+| 1 · device | USB camera 1–4 | board 1–2 | IR camera 0–1 |
+| 2 · sensor | 00 | sensor 0–3 | 00 |
+| 3 · action | 01 capture JPEG | 01 apply route and capture RAW + PNG | 01 capture, 02 initialize, 03 enable buffer, 04 disable buffer |
+| 4–7 · request ID | Nonzero U32 | Nonzero U32 | Nonzero U32 |
 
-**TM:** exactly 4 bytes: U32 LE system uptime in seconds at payload offset 0. This acknowledges submission/acceptance, not physical completion; no job ID is returned by this native command.
+For request 1001, use `01 02 00 01 E9 03 00 00` for USB 2, `02 02 03 01 E9 03 00 00` for MIPI 2 sensor 3, or `03 00 00 01 E9 03 00 00` for IR 0. TM is the four-byte uptime ACK. Read 01/12 for completion. Use a new ID for each new operation. Only the most recent identical MIPI request or per-camera IR request can be replayed idempotently.
 
-The worker saves JPEG by default at `/home/bee/data/images/usb/USB{camera-1}_{request_id:08}.jpg`; override its image root with `DAL_UVC_DATA_DIR`. Read native `uvc_stat` for the latest aggregate or extension `01/31` for this particular request. Extension `01/35` returns a rich capture job reply.
+Console examples: `uvc_ctl usb 2 capture 1001`, `uvc_ctl mipi 2 3 capture 1002`, `uvc_ctl ir 0 buffer_on 1003`, `uvc_ctl ir 0 init 1004`, `uvc_ctl ir 0 capture 1005`. Wait for initialization before capture. Retrieve images through SCI1 file transfer.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-01-11-tc) · [PDF TM envelope](#cmd-01-11-tm)
 
@@ -1226,17 +1234,15 @@ UVC subsystem status
 
 ##### Current DAL payload
 
-**TC:** empty payload (LENGTH 0).
+TC is empty. Six TM bytes summarize cameras by family, independent of the client's selected board.
 
-**TM:** three U16 LE words, 6 bytes:
+| TM offset | Contents |
+|---|---|
+| 0–1 USB | Four nibbles in a U16 LE, low to high for cameras 1–4. 0 unknown, 1 queued, 2 capturing, 3 saved, 4 capture/LED failure, 5 output file missing |
+| 2–3 MIPI | U16 LE: bits 0–3 zero, 4–5 state (idle/running/done/failed), 6 action (0 route, 1 capture), 7 board minus one, 8–9 sensor, 10–15 request ID modulo 64 |
+| 4 EXP IR0, 5 EXP IR1 | Per-camera byte: bits 0–2 phase (0 idle/no job, 1 capturing, 2 captured on EXP, 3 saved on OBC, 4 failed, 5 initializing, 6 initialized, 7 unconfirmed); bits 3–5 reserved, 6 buffer enabled, 7 buffer setting known |
 
-| Payload offset | Type | Meaning |
-| ---: | --- | --- |
-| 0 | U16 | Four state nibbles for cameras 1–4: 0 unknown, 1 queued, 2 capturing, 3 saved, 4 failed |
-| 2 | U16 | Four error nibbles: 0 none, 1 capture/LED failure, 2 missing/empty output file |
-| 4 | U16 | Known-job mask: bits 0–3 cameras 1–4; bits 4–15 zero |
-
-Each camera reports its latest job since FSW startup. A clear known bit means no job is available. This native TM contains no request ID, filename or image bytes.
+IR capture completion requires the matching EXP ticket and published object. OBC save confirmation requires a matching camera, boot ID and object in the verified collector output. Enable the EXP collector for file transfer. If FSW lacked a fresh table-6 boot ID at submission, it can confirm capture on EXP but cannot attribute a saved file to that request. Use SCI1 to inspect available files. Status describes the latest job observed by this FSW instance.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-01-12-tc) · [PDF TM envelope](#cmd-01-12-tm)
 
@@ -1294,16 +1300,17 @@ Thermal subsystem configure
 
 ##### Current DAL payload
 
-**TC GET:** empty. **TC SET / TM:** exactly 32 bytes:
+GET has an empty TC. SET addresses one physical output with a 32-byte TC. Types and indices are one-based on both console and RS-422.
 
-| Payload offset | Bytes | Field | Meaning |
-| ---: | ---: | --- | --- |
-| 0 | 1 | Schema | `1` |
-| 1 | 1 | Update mask / reply mask | Bits 0–3 select heaters 0–3; bits 4–5 select IR LEDs 0–1; bits 6–7 zero. Reply is `0x3F`. |
-| 2–17 | 4 × 4 | Heater records | Per heater: max manual duty U8 percent (0–100), slew U8 percentage points/s (0–100; 0 disables ramp), max manual on time U16 in 10 ms units (1–60000). |
-| 18–31 | 2 × 7 | IR records | Per IR LED: max duty U8 percent (0–25), maximum time at maximum duty U8 ms (1–100), PWM frequency U32 Hz (100–100000), min off time U8 in 100 ms units (0–255). |
+| b0 hex | b1 index | Remaining bytes in transmission order |
+|---|---|---|
+| 01 heater / 02 IR LED | Heater 1–4 / LED 1–2 | b2 parameter, b3–6 U32 LE value, b7–31 zero |
+| A1 full heater configuration | 1–4 | b2 max duty %, b3 slew percentage points/s, b4–7 maximum on time U32 LE ms, b8–31 zero |
+| A2 full IR configuration | 1–2 | b2 max duty %, b3 preset duty %, b4–7 PWM U32 LE Hz, b8–9 on time U16 LE ms, b10–31 zero |
 
-The set mask selects changed records; the TM returns all six (`0x3F`). These are the current binary manual-limit constraints; they are distinct from the richer EXP IR CLI controls.
+Parameters are 1 max duty (both, 0–100%), 2 heater slew (0–100), 3 heater maximum on time (10–600000 ms, multiples of 10), 4 IR duty (0–max duty), 5 IR PWM (100–100000 Hz), 6 IR on time (0–5000 ms, zero means continuous). A full SET validates the entire configuration together. A duration change applies at the next ON.
+
+Successful GET and SET return the same 32-byte aggregate. Bytes 0–1 are 02 3F. Bytes 2–17 contain four heater records, each U8 max duty, U8 slew and U16 LE maximum on time in 10 ms units. Bytes 18–24 and 25–31 contain LED 1 and 2, each U8 max duty, U8 preset duty, U24 LE PWM Hz, U16 LE on time ms.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-01-13-tc) · [PDF TM envelope](#cmd-01-13-tm)
 
@@ -1377,10 +1384,10 @@ Thermal subsystem manual control
 
 | TC payload offset | Bytes | Field | Values |
 | ---: | ---: | --- | --- |
-| 0 | 1 | Output type | `0` heater, `1` IR LED |
-| 1 | 1 | Channel | Heater `0–3`, IR LED `0–1` |
-| 2 | 1 | Action | `0` off, `1` set manual duty, `2` start camera feedback (IR only) |
-| 3 | 1 | Duty | `0` for off/feedback start; nonzero percent for set; IR hard maximum 25% |
+| 0 | 1 | Output type | `1` heater, `2` IR LED |
+| 1 | 1 | Channel | Heater `1–4`, IR LED `1–2` |
+| 2 | 1 | Action | `0` off, `1` set manual duty, `2` start camera feedback (IR only), `3` ON with the EXP preset (IR only) |
+| 3 | 1 | Duty | `0` for off/feedback start; zero for preset ON; 1–100% for explicit manual set |
 | 4–7 | 4 | Duration | U32 LE milliseconds for heater set (1–600000); zero for IR and off |
 
 **TM:** exactly 4 bytes: U32 LE system uptime in seconds at payload offset 0. This acknowledges submission/acceptance, not physical completion; no job ID is returned by this native command.
@@ -1458,11 +1465,11 @@ Thermal subsystem status
 
 | Payload byte | Meaning |
 | ---: | --- |
-| 0–3 | Heater 0–3 |
-| 4–5 | IR LED 0–1 |
+| 0–3 | Heater 1–4 |
+| 4–5 | IR LED 1–2 |
 | 6–7 | Reserved, zero |
 
-Each of the six channel bytes contains running in bit 7 and duty percent in bits 0–6. Running with zero duty and duty above 100 are invalid. Bytes 6–7 are reserved zero, not extra channels.
+Each of the six channel bytes contains running in bit 7 and duty percent in bits 0–6. An enabled IR LED can report logical duty 0 (minimum drive). Heater running with zero duty and all duty values above 100 are invalid. Bytes 6–7 are reserved zero, not extra channels.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-01-15-tc) · [PDF TM envelope](#cmd-01-15-tm)
 
@@ -1520,16 +1527,22 @@ Fluidic subsystem configure
 
 ##### Current DAL payload
 
-**TC GET:** empty, returns JSON page 0. **TC SET:** 32 bytes, byte 0 = 1; reserved bytes zero. **TM:** accepted set echo (32 bytes), JSON page (32 bytes), or group-9 result as specified below. JSON TM has total length U16 at offset 0, byte offset U16 at 2, and up to 28 UTF-8 bytes at 4–31, zero padded. Subsequent pages use DAL extensions.
+GET has an empty TC. Its 32-byte TM contains JSON total length (U16 LE at 0), offset (U16 LE at 2, zero), and up to 28 bytes from the beginning of the configuration at 4. SET is 32 bytes; zero every unused byte. A successful setting echoes the entire TC. Device and channel IDs start at one.
 
-| TC SET offset | Bytes | Meaning |
-| ---: | ---: | --- |
-| 0 | 1 | `1` |
-| 1 | 1 | Group: `1` valve map; `2` valve pulse; `3` flow channel; `4` flow log interval; `5` route; `6` profile field; `7` boot resume; `8` U11 pump driver type; [`9` pump detection](icd-v1p2-console-mapping.md#fld_cfg-pump-detection) |
-| 2 | 1 | Route kind: `0` standby, `1` test, `2` replace, `3` circulation, `4` ground; or profile target: `0` global, `1` test, `2` replace, `3` circulation |
-| 3 | 1 | Route case `0` A / `1` B, or ground preset `0` protein_a, `1` protein_b, `2` precip_respol, `3` precip_rsvb; for profile, field ID below |
-| 4–7 | 4 | Group value U32: pulse/interval in ms, channel `0–1`, resume `0–1`, pump type `0` lowdriver/`1` highdriver, or profile value. For route use byte 4 as V1–V4 open mask. For valve map use bytes 2–5 as four distinct U35 pair indices `0–3`. |
-| 8–31 | 24 | Zero; reserved |
+| b0 device | b1 channel | b2 operation or preset | Parameters |
+|---|---|---|---|
+| 01 valves | 1 | 1 map | b3–6: four distinct physical output indices 1–4 |
+| 01 valves | 1 | 2 pulse | b3–6 U32 LE, 1–100 ms |
+| 02 U11 | 1 | 1 driver type | b3–6 U32 LE, 0 low / 1 high |
+| 02 U11, 03 U15 | 1 | 2 detect | No additional fields |
+| 04 flow | 1–2 | 1 select input | Selected channel in b1 |
+| 04 flow | 1 | 2 common log interval | b3–6 U32 LE, positive ms |
+| 04 flow sensor | 1–2 | 3 set calibration | b3 = 0 water or 1 IPA; remaining bytes zero |
+| 04 flow sensor | 1–2 | 4 status, 5 cached sample, 6 cached identity | b3–31 zero |
+| A5 full route | 1 standby, 2 test, 3 replace, 4 circulation, 5 ground | 1 standby; 1/2 case A/B; ground presets 1–4 | b3 four-valve open mask |
+| 06 profile | 1 global, 2 test, 3 replace, 4 circulation | field ID | b3–6 U32 LE |
+| 07 boot | 1 | 1 resume | b3–6 U32 LE, 0 off / 1 on |
+| 08 shared pump request queue | 1 | 1 result | b3–6 nonzero request ID U32 LE |
 
 | Profile field ID | Name | Targets | Wire value |
 | ---: | --- | --- | --- |
@@ -1544,20 +1557,9 @@ Fluidic subsystem configure
 | 11 | `run_mode` | global | `0` time, `1` volume |
 | 12 | `max_pump_on` | global | U32 ms |
 
-**Group 9 — pump detection/result**, TC and TM remain 32 bytes:
+For flow operations 3–6 the 32-byte TM echoes b0–2. Operations 3/4 return health at b3 (as in fld_stat), lifecycle state at b4 (disabled/initializing/ready/backoff/suspended = 0–4), effective and desired modes at b5/6, configured at b7, EXP error code at b8, then product ID, sample sequence and error count as U32 LE at b9/13/17. Operation 5 returns signed float32 flow (µL/min) and temperature (°C) at b3/7, flags U16 at b11, sequence and age (ms) U32 at b13/17, and medium at b21 (0 unknown, 1 air detected, 2 no air detected). Operation 6 returns product ID U32 at b3. All multi-byte fields are little endian. Unused bytes are zero.
 
-| Payload offset | Size | Detect TC | Result TC | TM response |
-| ---: | ---: | --- | --- | --- |
-| 0 | 1 | `1` | `1` | `1` schema |
-| 1 | 1 | `9` | `9` | `9` pump detection group |
-| 2 | 1 | `0` | `1` | Echoed operation |
-| 3 | 1 | Target: `0` U11, `1` U15 | `0xFF` (ticket is not target-specific) | Echoed target selector |
-| 4–7 | 4 | Zero | Nonzero MCU request ID U32 LE | MCU request ID U32 LE; zero for immediate completion or a rejected submission |
-| 8 | 1 | Zero | Zero | Result code below |
-| 9–12 | 4 | Zero | Zero | MCU driver error U32 LE if supplied by `pump_result` |
-| 13–31 | 19 | Zero | Zero | Zero, reserved |
-
-Read subsequent JSON pages with `01/36` (`fld_cfg get <page>`). Group 9 result codes: 0 queued, 1 accepted, 2 done, 3 refused, 4 I/O error, 5 power lost, 6 cancelled, 7 busy, 8 interlocked, 9 not ready, 10 invalid, 11 unknown. Hardware constraints: [pump detection](icd-v1p2-console-mapping.md#fld_cfg-pump-detection).
+Detection and result TM: b0–2 echo the request header, b3 zero, b4–7 ticket U32 LE, b8 state, b9–12 driver result U32 LE, b13–31 zero. State codes 0–11 are queued, accepted, done, refused, I/O error, power lost, cancelled, busy, interlocked, not ready, invalid and unknown.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-01-16-tc) · [PDF TM envelope](#cmd-01-16-tm)
 
@@ -1631,15 +1633,15 @@ Fluidic subsystem manual control
 
 | Byte | Field | Values |
 |---:|---|---|
-| 0 | Device | `0` valves; `1` U11; `2` U15 |
-| 1 | Action | Valves: `0` set all; pumps: `0` off, `1` on, `2` frequency, `3` voltage |
-| 2 | Channel | U15 voltage output `0–3`; zero otherwise |
+| 0 | Device | 1 valves, 2 U11, 3 U15, 4 flow sensor |
+| 2 | Action | Valves: `1` set all; pumps: `0` off, `1` on, `2` frequency, `3` voltage. Flow: 0 disable, 1 enable, 2 initialize, 3 acquire one sample; b3–7 zero |
+| 1 | Channel | U15 voltage output 1–4; flow sensor 1–2; one otherwise |
 | 3 | Valve mask | For valves, bits 0–3 are V1–V4, `1` = open/position B, `0` = closed/position A; zero for pumps |
 | 4–7 | Value | Frequency in Hz or voltage in Vpp; zero for other actions |
 
 **TM:** exactly 4 bytes: U32 LE system uptime in seconds at payload offset 0. This acknowledges submission/acceptance, not physical completion; no job ID is returned by this native command.
 
-U11 frequency: 8–1992 Hz; voltage: 0–150 Vpp. U15 shared frequency: 50–800 Hz; per-channel voltage: 0–250 Vpp. Use extension `01/34` (`fld_job`) when a pump request ID is needed. Valve directions are commanded states; no physical position feedback is fitted.
+U11 frequency: 8–1992 Hz; voltage: 0–150 Vpp. U15 shared frequency: 50–800 Hz; per-channel voltage: 0–250 Vpp. Read `fld_stat` for pump state. Valve directions are commanded states; no physical position feedback is fitted.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-01-17-tc) · [PDF TM envelope](#cmd-01-17-tm)
 
@@ -1720,7 +1722,8 @@ Fluidic subsystem status
 | 6 | U11 voltage | Vpp |
 | 7–8 | U15 shared frequency | Hz, U16 LE |
 | 9–12 | U15 channel voltages | Channels 0–3, one Vpp byte each |
-| 13–15 | Reserved | Zero |
+| 13, 14 | Flow sensor 0, 1 | Bit 7 status known, bit 0 desired enable, bit 1 applied enable, bit 2 sample valid, bits 3–5 health (0 uninitialized, 1 initializing, 2 valid, 3 stale, 4 error, 5 disabled). Zero means unavailable. |
+| 15 | Reserved | Zero |
 
 Valve masks indicate commanded position and validity, not verified physical position. Poll a pump job result for completion of a queued request.
 
@@ -1768,13 +1771,33 @@ Valve masks indicate commanded position and validity, not verified physical posi
 
 <a id="cmd-01-19"></a>
 
-**Not implemented:** current FSW returns `ERR 03`; the tables below are the PDF reference only.
+**FSW: Implemented.** [Current payload fields](#cmd-01-19-payload).
 
 #### rba_cfg (0x19)
 
 RBA subsystem configure
 
 [Command summary](#tmtc-summary) · [TC](#cmd-01-19-tc) · [TM](#cmd-01-19-tm) · [Frame RS-422](#cmd-01-19-frame) · [PDF printed page 21](assets/icd/BEE-DAL_ICDr1p2_EE-TMTC.pdf#page=17)
+
+<a id="cmd-01-19-payload"></a>
+
+##### Current DAL payload
+
+GET has an empty TC payload and reads both motors and both burn wires from EXP. SET changes one field on one selected channel. The PDF specifies the payload lengths. DAL assigns the following fields, with offsets relative to the payload.
+
+| SET byte | Encoding | Meaning |
+| --- | --- | --- |
+| 0 | U8 | Object 01 = motor |
+| 1 | U8 | One-based channel: 1 = M0, 2 = M1 |
+| 2 | U8 | 1 = maximum speed (1–1000 steps/s), 2 = drive duty (1–80%), 3 = PWM frequency (80, 100, 200 or 2000 Hz), 4 = mode |
+| 3–4 | U16 LE | New value; mode SET uses 0 MANUAL or 1 OPERATION |
+| 5–31 | Bytes | Reserved, send zero |
+
+GET and SET return a 32-byte readback. Bytes 0–5 describe M0 and 6–11 describe M1, each as three U16 LE values (maximum speed, drive duty, PWM frequency). Bytes 12–15 (M0) and 16–19 (M1) each contain four U8 fields: confirmed mode (1 MANUAL, 2 OPERATION), HOME, MIN, MAX. Each limit encodes 0 unassigned or inputs 1–4 (PMU0, PMU1, PML0, PML1) with bit 7 set for active HIGH. Bytes 20–25 and 26–31 describe Wire 0 and Wire 1. Each has three U16 LE fields: applied burn time in ms (zero if unavailable), attempt number saturated to 65535, and historical peak current delta in mA. An unavailable motor has a zero mode.
+
+Burn-wire SET uses object 02, channel 01/02 (Wire 0/1), field 01, and duration at bytes 3–4 (50–30000 ms, default 5000 ms).
+
+FSW sends one EXP configuration command, waits for the matching motor request to finish, then reads both motors and verifies the selected value. The EXP firmware enforces its idle and driver interlocks. Changing maximum speed can also clamp home speed; motor profile changes may invalidate the position reference. If the reply is lost or verification fails, use GET to determine the applied state before retrying. Wrong TC length returns ERR 00, invalid fields, refusal or unverified data return ERR 01, and a UART transport failure returns ERR 03.
 
 <a id="cmd-01-19-tc"></a>
 
@@ -1844,15 +1867,17 @@ RBA subsystem manual control
 
 | Payload byte | Field | Encoding |
 | ---: | --- | --- |
-| 0 | Operation | 1 init, 2 move, 3 goto, 4 jog, 5 home, 6 stop, 7 disable, 9 stop_hold; 8 reserved for the job extension |
-| 1 | Motor | 0 or 1 for motion; 0, 1, or 2 (`all`) for stop; 0 or 1 for stop_hold; 2 for init and disable |
-| 2 | Speed | U8, 1–200 steps/s for move/goto/jog; 0 uses configured speed; zero for all other operations |
-| 3 | Reserved | Zero |
+| 0 | Object | 0x01 individual motor, 0xA1 motor group (M0 and M1), 0x02 individual burn wire, 0xA2 burn-wire group |
+| 1 | Channel | Motor: 1 = M0, 2 = M1. Group: 1 = the shared M0/M1 group. Wire: 1/2 = Wire 0/1. Burn-wire group: 1 |
+| 2 | Operation | Motor: 2 relative move, 3 goto, 4 jog, 5 home, 6 stop, 9 stop and hold, 10 move with limits. Motor group: 1 init, 6 stop all, 7 disable, 8 clear shared DRV8910 faults. Wire: 1 arm, 2 fire the armed channel. Wire group: 6 abort both outputs |
+| 3 | Speed | 0 uses configured speed; explicit move/goto/jog/move-with-limits speed 1–200 steps/s. All other actions require zero |
 | 4–7 | Argument | LE S32 steps for move, LE S32 target for goto, +1 (`01 00 00 00`) CW or −1 (`FF FF FF FF`) CCW for jog; zero otherwise |
 
 **TM:** exactly 4 bytes: U32 LE system uptime in seconds at payload offset 0. This acknowledges submission/acceptance, not physical completion; no job ID is returned by this native command.
 
-Operation 8 (result) is rejected at this native address; use `01/33` (`rba_job result <id>`). Native stop, stop-hold and disable also return the 4-byte uptime ACK. Explicit speed is 1–200 steps/s; speed 0 selects configured speed. A stop-hold request keeps the winding phase energized until another operation, power loss or fault.
+For clear faults, send `A1 01 08 00 00 00 00 00`. All outputs must be off. FSW waits for EXP to confirm DONE before returning the uptime ACK.
+
+For move with limits, FSW reads the selected motor configuration from EXP and requires OPERATION mode and distinct assigned MIN/MAX inputs before issuing the move. Read `rba_stat` for motor state. Native stop, stop-hold and disable also return the 4-byte uptime ACK. Explicit speed is 1–200 steps/s; speed 0 selects configured speed. A stop-hold request keeps the winding phase energized until another operation, power loss or fault.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-01-1a-tc) · [PDF TM envelope](#cmd-01-1a-tm)
 
@@ -1926,9 +1951,9 @@ RBA subsystem status
 | TM payload byte | Field | Encoding |
 | ---: | --- | --- |
 | 0 | Driver/limit flags | Bit 0 initialized; 1 asleep; 2 faulted; 3 diagnostic mode; 4 burn-wire reservation; 5 optical inputs powered; bits 6–7 zero |
-| 1 | Limit active mask | Bits 0–3 correspond to optical inputs 0–3; a bit is set only when that input is valid and active; bits 4–7 zero |
-| 2 | Limit valid mask | Bits 0–3 correspond to optical inputs 0–3 and indicate a current, valid sample; bits 4–7 zero |
-| 3 | Motor flags | Bit 0 motor 0 position reference valid; 1 motor 1 reference valid; 2 motor 0 direction negative; 3 motor 1 direction negative; bits 4–7 zero |
+| 1 | Limit active mask | Bits 0–3 correspond to optical inputs 0–3; a bit is set only when that input is valid and active; bits 4–7 hold Wire 0 historical outcome |
+| 2 | Limit valid mask | Bits 0–3 correspond to optical inputs 0–3 and indicate a current, valid sample; bits 4–7 hold Wire 1 historical outcome |
+| 3 | Motor flags | Bit 0 motor 0 position reference valid; 1 motor 1 reference valid; 2 motor 0 direction negative; 3 motor 1 direction negative; bits 4–5 burn phase (0 idle, 1 armed, 2 firing, 3 post-monitor), bit 6 active wire when non-idle, bit 7 burn snapshot valid |
 | 4 | Motor 0 state | 0 stopped, 1 moving, 2 continuous jog, 3 homing, 4 holding, 5 error |
 | 5 | Motor 1 state | Same values as motor 0 |
 | 6–9 | Motor 0 position | S32 LE, steps; meaningful as an absolute reference only when byte 3 bit 0 is set |
@@ -1936,7 +1961,9 @@ RBA subsystem status
 | 14 | Motor 0 applied speed | U8, steps/s, 0–200 |
 | 15 | Motor 1 applied speed | U8, steps/s, 0–200 |
 
-A limit is meaningful only when its valid bit is set. Absolute motor position requires the corresponding reference-valid flag. Use extension `rba_job result` for a particular motion result.
+Wire outcome codes 0–7 mean unknown, completed, confirmed (legacy), open at start (legacy), overcurrent, timeout, sensor fault and aborted. Decode these only when byte 3 bit 7 is set.
+
+A limit is meaningful only when its valid bit is set. Absolute motor position requires the corresponding reference-valid flag.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-01-1b-tc) · [PDF TM envelope](#cmd-01-1b-tm)
 
@@ -2229,14 +2256,12 @@ EXPeriment status
 
 | TM status bit | Meaning |
 | ---: | --- |
-| 0–2 | MCU state enum: 0 Standby, 1 Test, 2 Replace, 3 Circulation, 4 Stopping, 5 Error, 6 ONGROUND; 7 reserved |
+| 0–2 | MCU state enum: 0 Standby, 1 Test, 2 Replace, 3 Circulation, 4 Stopping, 5 Error, 6 ONGROUND; 7 unavailable |
 | 3 | PC activated |
 | 4 | Last error is nonzero; the specific error is not encoded |
-| 5 | Active case B (otherwise A; interpret only while a case is active) |
-| 6 | Circulation pump-on phase; interpret only in Circulation |
-| 7 | Pump-off settle pending (`pending_settle_ms > 0`) |
+| 5–7 | Dosing: 0 idle/stopped, 1–3 running step B1/B2/B3, 4 done, 5 fault, 6 busy without step, 7 unavailable |
 
-Console aliases: `exp_stat` and `pc_stat`. This is experiment state, separate from the valve/pump actuator status.
+PC state 7 means unavailable (ignore bits 3–4). If neither object is available, FSW returns ERR. Read the original PC flags with `exp_cfg pc status`.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-02-00-tc) · [PDF TM envelope](#cmd-02-00-tm)
 
@@ -2294,16 +2319,21 @@ EXP configure
 
 ##### Current DAL payload
 
-**TC GET:** empty, returns JSON page 0. **TC SET:** 32 bytes, byte 0 = 1; reserved bytes zero. **TM:** accepted set echo (32 bytes), JSON page (32 bytes). JSON TM has total length U16 at offset 0, byte offset U16 at 2, and up to 28 UTF-8 bytes at 4–31, zero padded. Subsequent pages use DAL extensions.
+**TC GET:** empty, returns PC configuration JSON page 0. **TC with data:** 32 bytes, byte 0 selects Dosing (1) or PC (2); reserved bytes zero. **TM:** 32 bytes containing the accepted configuration, requested object record, or JSON page. JSON TM has total length U16 at offset 0, byte offset U16 at 2, and up to 28 UTF-8 bytes at 4–31, zero padded. Only the first page is available through the public interface.
+
+Dosing: b2=1 applies configuration, b2=2 reads it, b2=3 reads detailed status. Read requests zero-fill b3–31. Configuration records contain valves at b3–4, pumps b5–6, flow channel b7, frequency U16 b8–9, Vpp b10, then five U32 values (prime µL, drop µL, delivery ms, timeout ms, delay ms) at b11–30. b31 is zero. Detailed status contains phase/error/flags at b3–5, step/next/medium at b6–8, B1–B3 states b9–11, run ID and elapsed ms at b13–20, volume and flow F32 at b21–28, flow flags U16 at b29–30. Reserved bytes are zero.
+
+PC records (b1 must be 1 for both objects):
 
 | TC SET offset | Meaning |
 | ---: | --- |
-| 0 | `1` |
-| 1 | Group: 1 valve map, 2 valve pulse, 3 flow channel, 4 flow log interval, 5 route, 6 profile, 7 boot resume, 10 data logging, 11 load default profile |
-| 2 | Route kind 0 standby/1 test/2 replace/3 circulation/4 ground, or profile target 0 global/1 test/2 replace/3 circulation; zero for other groups |
-| 3 | Route case/preset, or profile field ID below; zero for other groups |
-| 4–7 | U32 value; route mask in byte 4; valve map in bytes 2–5; profile name uses bytes 4–26 and a zero terminator |
-| 8–31 | Zero except the profile name field, which uses bytes 8–26 |
+| 0 | `2` (PC) |
+| 1 | Instance: 1 |
+| 2 | Group: 1 valve map, 2 valve pulse, 3 flow channel, 4 flow log interval, 5 route, 6 profile, 7 boot resume, 10 data logging, 11 load default profile, 12 read full PC status (TM b3 = original status including case B, pump-on and settling bits 5–7) |
+| 3 | Route kind 0 standby/1 test/2 replace/3 circulation/4 ground, or profile target 0 global/1 test/2 replace/3 circulation; zero for other groups |
+| 4 | Route case/preset, or profile field ID below; zero for other groups |
+| 5–8 | U32 value; route mask in byte 5; valve map in bytes 3–6; profile name uses bytes 5–27 and a zero terminator |
+| 9–31 | Zero except the profile name field, which uses bytes 9–27 |
 
 Profile field IDs 1–12 match `fld_cfg`; additional IDs:
 
@@ -2313,9 +2343,9 @@ Profile field IDs 1–12 match `fld_cfg`; additional IDs:
 | 14 | `flow_delay` | Test, Replace, Circulation | U32 ms |
 | 15 | `fail_samples` | Test, Replace | U32, 1–100 consecutive failures |
 | 16 | `pump_enable` | Test, Replace, Circulation | U32, 0 off / 1 on |
-| 17 | `name` | Global | ASCII 1–23 characters in bytes 4–26, zero terminated; bytes 27–31 zero |
+| 17 | `name` | Global | ASCII 1–23 characters in bytes 5–27, zero terminated; bytes 28–31 zero |
 
-Groups 8–9 (pump type/detection) are rejected here. Subsequent JSON pages use extension `02/12` (`pc_cfg get <page>`). Console aliases: `exp_cfg`, `pc_cfg`.
+Groups 8–9 (pump type/detection) are rejected here. Subsequent pages are unavailable. Console command: `exp_cfg`.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-02-01-tc) · [PDF TM envelope](#cmd-02-01-tm)
 
@@ -2389,13 +2419,15 @@ EXP control
 
 | Payload byte | Field | Values |
 | ---: | --- | --- |
-| 0 | Operation | `1` activate; `2` deactivate; `3` test; `4` replace; `5` circulation; `6` ground route; `7` standby; `8` stop; `9` reset error |
-| 1 | Selection | For Test/Replace/Circulation: `0` both (default), `1` Case A, `2` Case B. For ground: `0` protein_a, `1` protein_b, `2` precip_respol, `3` precip_rsvb. For other operations: `0` |
-| 2–7 | Reserved | All zero; OBC rejects nonzero bytes |
+| 0 | Object | 1 Dosing, 2 PC. Values 3 and 4 reserved. |
+| 1 | Instance | 1 for either object |
+| 2 | Operation | Dosing: 1 start, 2 stop. PC: 1 activate, 2 deactivate, 3 test, 4 replace, 5 circulation, 6 ground, 7 standby, 8 stop, 9 reset error. |
+| 3 | Selection | Dosing start: 0 all, 1–3 individual step. PC test/replace/circulation: 0 both, 1 A, 2 B. PC ground: 0 protein_a, 1 protein_b, 2 precip_respol, 3 precip_rsvb. Otherwise zero. |
+| 4–7 | Reserved | All zero. |
 
 **TM:** exactly 4 bytes: U32 LE system uptime in seconds at payload offset 0. This acknowledges submission/acceptance, not physical completion; no job ID is returned by this native command.
 
-Console aliases: `exp_ctl`, `pc_ctl`. Use `exp_stat`/`pc_stat` after submission to confirm resulting experiment state.
+Console command: `exp_ctl`. Use `exp_stat` after submission to confirm resulting experiment state.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-02-02-tc) · [PDF TM envelope](#cmd-02-02-tm)
 
@@ -2478,7 +2510,7 @@ Thermal profile configure
 | 24–27 | F32 | Kd | Ki |
 | 28–31 | Reserved/F32 | Zero | Kd |
 
-All integers and IEEE-754 F32 gains are little-endian. Temperatures are 0.01 °C; slew is percentage points/s. Gains must be finite and nonnegative. Heater timeout: 1–60000 ms. IR ROI must fit 32×24; sample period 250–10000 ms; timeout must exceed sample period. Native IR profile duty ceiling is 1–25%. A selected profile GET uses extension `02/10`, not a 32-byte GET at native `02/03`.
+All integers and IEEE-754 F32 gains are little-endian. Temperatures are 0.01 °C; slew is percentage points/s. Gains must be finite and nonnegative. Heater timeout: 1–60000 ms. IR ROI must fit 32×24; sample period 250–10000 ms; timeout must exceed sample period. Native IR profile duty ceiling is 1–25%. GET returns heater profile 0.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-02-03-tc) · [PDF TM envelope](#cmd-02-03-tm)
 
@@ -2548,7 +2580,7 @@ Thermal profile enable
 
 ##### Current DAL payload
 
-Native `thp_en` (`02/04`, console alias `thp_ctl`) accepts empty GET or one-byte SET and returns one byte, following the detailed PDF TM table. Empty GET reads heater 0 status. For SET: bits 0–1 channel, bit 2 kind (heater 0 / IR 1), bits 3–4 action (0 status, 1 start, 2 stop, 3 heater resume), bits 5–7 zero. Heater channels 0–3 and IR channels 0–1 are valid. TM: phase bits 0–2, reason bits 3–5, configured bit 6, running bit 7. [State codes](icd-v1p2-console-mapping.md#thp_ctl-0x04).
+Native `thp_en` (`02/04`) accepts empty GET or one-byte SET and returns one byte, following the detailed PDF TM table. Empty GET reads heater 0 status. For SET: bits 0–1 channel, bit 2 kind (heater 0 / IR 1), bits 3–4 action (0 status, 1 start, 2 stop, 3 heater resume), bits 5–7 zero. Heater channels 0–3 and IR channels 0–1 are valid. TM: phase bits 0–2, reason bits 3–5, configured bit 6, running bit 7. [State codes](icd1.2.md#cmd-02-04-payload).
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-02-04-tc) · [PDF TM envelope](#cmd-02-04-tm)
 
@@ -3314,7 +3346,7 @@ Mark/label current selected data file.
 
 **TM:** exactly 4 bytes: U32 LE system uptime in seconds at payload offset 0. This acknowledges submission/acceptance, not physical completion; no job ID is returned by this native command.
 
-Requires a selected file. Mark 255 is reserved for the all-files filter. Console names: `dat_mrk`, alias `dat_mark`.
+Requires a selected file. Mark 255 is reserved for the all-files filter. Console command: `dat_mrk`.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-03-05-tc) · [PDF TM envelope](#cmd-03-05-tm)
 
@@ -3413,7 +3445,7 @@ The command reads existing caches through the same per-sensor validity/age check
 
 **MLX average limitation:** the current FSW cache does not publish a verified full-frame thermal-camera average. This field therefore returns `0x8000`; a camera maximum/point temperature is never substituted. System status is consequently partial (`1`) in the current build. Adding an actual cached full-frame average is separate acquisition work. Missing EXP/PDU fields do not prevent delivery of valid OBC data, but a missing OBC housekeeping snapshot still returns DATA error because its boot count is unavailable.
 
-The console displays all 24 16-bit fields and labels sentinel values `unavailable`; the Python PC client uses the same 57-byte format. `tm_obc_get` (`04/02`) remains the separate 64-byte OBC housekeeping payload. DALTUI currently polls `tm_obc_get`, sensor/status commands and `pwr_stat`; it does not poll `tm_get`, so no DALTUI binary change is needed for this migration.
+The console displays all 24 16-bit fields and labels sentinel values `unavailable`; the Python PC client uses the same 57-byte format. Address 04/02 is retired. DALTUI now polls native `tm_get` in both Console and RS-422 modes. EXP Overview NTC0–3 use payload offsets 15/17/19/21 (frame offsets 20/22/24/26), signed I16 centi-°C. EXP board, BME and flow fields also populate their existing displays. `0x8000` displays n/a; valid negative values and zero are retained. Partial system status does not invalidate otherwise valid fields. OBC temperatures are available through `sen_stat temperature`. There is no added schema, validity mask or extension in `tm_get`.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-04-00-tc) · [PDF TM envelope](#cmd-04-00-tm)
 
@@ -3563,7 +3595,12 @@ The implemented `tm_get` now follows the 57-byte source table. Units, unavailabl
 - `dat_lst` has TC LENGTH 1 with a mark filter; no payload-free TC variant is added.
 - The PDF defines `sen_cfg` as an opaque 0/8-byte TC payload and an 8-byte TM payload. Sensor masks, GET returning both BME/IMU configurations and readback packing belong to the [implementation mapping](icd-v1p2-console-mapping.md), not to fields defined by the PDF.
 - No behavior or fields beyond the source are assigned to Reserved or SFU commands. TYPE 0x05 appears only in the group list, without detailed command tables.
-- This page does not establish that FSW supports all 42 commands. The command summary identifies the 31 implemented and 11 unimplemented commands; remaining work is tracked in [ICD v1.0 → v1.2 changes and TODO](icd-revision-changes.md).
+- This page does not establish that FSW supports all 42 commands. The command summary identifies the 32 implemented and 10 unimplemented commands; remaining work is tracked in [communication checklist and remaining work](icd-v1p2-communication-checklist.md).
 
 [↑ TMTC Summary](#tmtc-summary) · [Source PDF](assets/icd/BEE-DAL_ICDr1p2_EE-TMTC.pdf)
 
+
+
+## OBC reboot DAL extension
+
+This address is retired. See [command availability and gaps](dal-extensions.md) for native replacements and unsupported operations.

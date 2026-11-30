@@ -7,8 +7,9 @@ use crate::sim::{Shot, ShotState};
 pub fn draw(f: &mut Frame, st: &State, area: Rect) {
     let cols =
         Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).split(area);
-    draw_side(f, st, cols[0], 0..7, "USB cameras", usb_status(st));
-    draw_side(f, st, cols[1], 7..12, "MIPI cameras", mipi_status(st));
+    let split = crate::controls::mipi_controls_start();
+    draw_side(f, st, cols[0], 0..split, "USB cameras", usb_status(st));
+    draw_side(f, st, cols[1], split..Sub::Obc.controls(1).len(), "MIPI cameras", mipi_status(st));
 }
 
 fn draw_side(
@@ -35,7 +36,7 @@ fn draw_side(
         return;
     }
     let parts = Layout::vertical([
-        Constraint::Length(range.len() as u16 + 1),
+        Constraint::Length(range.len() as u16 + if range.start == 0 { 2 } else { 1 }),
         Constraint::Min(3),
         Constraint::Length(4),
     ])
@@ -43,7 +44,14 @@ fn draw_side(
     let ctrls = Sub::Obc.controls(1);
     let focus = control_focus_style();
     let mut controls = Vec::new();
+    let mut cursor_row = 0;
     for i in range.clone() {
+        if ctrls[i].id == "obc.usb_exposure" {
+            controls.push(Line::from(Span::styled(" UVC params", dim())));
+        }
+        if i == selected {
+            cursor_row = controls.len();
+        }
         controls.push(super::controls::row(
             st,
             &ctrls[i],
@@ -52,7 +60,7 @@ fn draw_side(
             focus,
         ));
     }
-    f.render_widget(Paragraph::new(controls), parts[0]);
+    f.render_widget(Paragraph::new(controls).scroll(((cursor_row + 1).saturating_sub(parts[0].height as usize) as u16, 0)), parts[0]);
     f.render_widget(
         Paragraph::new(status_lines(status))
             .wrap(Wrap { trim: false })
@@ -106,7 +114,11 @@ fn usb_status(st: &State) -> Vec<Line<'static>> {
             txt(state, color),
         ]));
     }
-    rows.push(Line::raw(""));
+    let params = o.usb_params_actual[o.usb_sel].map_or_else(
+        || "not read".to_string(),
+        |(exposure, focus)| format!("{:.1} ms / {focus}", f64::from(exposure) / 10.0),
+    );
+    rows.push(Line::from(txt(format!(" USB {} exposure / focus: {params}", o.usb_sel + 1), Color::White)));
     rows.push(Line::from(txt(
         " JPEG storage: /home/bee/data/images/usb",
         Color::DarkGray,

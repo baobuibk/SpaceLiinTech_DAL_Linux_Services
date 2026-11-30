@@ -24,7 +24,6 @@ xerr_t bee_dal_tmtc_service_init(void);
 xerr_t bee_dal_tmtc_service_start(void);
 void   bee_dal_tmtc_service_stop(void);
 bool   bee_dal_tmtc_service_is_running(void);
-bool   bee_dal_tmtc_service_debug_handoff_requested(void);
 int bee_dal_tmtc_execute_local(uint8_t type, uint8_t addr,
                                const uint8_t *payload, uint16_t length,
                                bee_dal_local_reply_t *reply);

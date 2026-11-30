@@ -29,7 +29,7 @@ Every `02/0A`–`02/0C` TM payload begins with status U8, text length U16 LE,
 then text bytes. Status 0 means the UART exchange completed; inspect the EXP
 text for a firmware refusal. Status 1 is an I/O or command error, 2 timeout,
 3 UART not configured, and 4 oversized output. These addresses are DAL
-extensions and are absent from the revision 1.0 PDF.
+extensions outside the ICD v1.2 native command register.
 
 For each catalog row below, `02/0C` carries the ASCII command in the TC
 payload, with no NUL terminator. A trailing space in the TUI command template
@@ -96,7 +96,7 @@ sending. The UART request is limited to 95 bytes.
 | MOTOR: driver initialize | `drv8910_init` | `exp_run drv8910_init` | `02/0C` |
 | MOTOR: driver status | `drv8910_status` | `exp_run drv8910_status` | `02/0C` |
 | MOTOR: fault status | `drv8910_fault_get` | `exp_run drv8910_fault_get` | `02/0C` |
-| MOTOR: clear faults | `drv8910_fault_clear` | `exp_run drv8910_fault_clear` | `02/0C` |
+| MOTOR: clear faults | `drv8910_fault_clear` | `rba_ctl clear_faults` | `01/1A` |
 | MOTOR: save config | `motor config save` | `exp_run motor config save` | `02/0C` |
 | MOTOR: mode | `motor mode <motor> <manual/operation>` | `exp_run motor mode <motor> <manual/operation>` | `02/0C` |
 | MOTOR: limits set | `motor limits set <motor> <min_limit> <max_limit> <home_min/max>` | `exp_run motor limits set <motor> <min_limit> <max_limit> <home_min/max>` | `02/0C` |
@@ -140,14 +140,13 @@ sending. The UART request is limited to 95 bytes.
 
 | GUI action | Local flight request | RS-422 counterpart |
 | --- | --- | --- |
-| Set OBC RTC | `sys_rtc <epoch>` | `01/01`, U32 LE epoch |
-| AI/FPGA eFuse, USB camera power, GPIO status, CAMERA_LED PWM, MIPI power/route/capture | Flight `--gui-hw` through local `gui_shell` | `FF/01` debug shell command invoking the same installed flight hardware helper |
+| Set OBC RTC | `sys_rtc_cfg <epoch>` | `01/01`, U32 LE epoch |
+| AI/FPGA eFuse, USB camera power, GPIO status, CAMERA_LED PWM, MIPI power | Flight `--gui-hw` through local `gui_shell` | `FF/01` debug shell command invoking the same installed flight hardware helper |
 | USB camera JPEG capture | `usb_cam` through local `gui_shell` | `FF/01` debug shell command invoking `usb_cam` with camera, dimensions and output path |
 | OBC housekeeping | `tm_obc_get` or `gui_state` | `04/02` 64-byte OBC telemetry; `gui_state` itself is local socket only |
 | EXP housekeeping | Periodic UART `tlm_json` through flight software | `02/0B` section request |
 
-MIPI camera/sensor selection in the TUI changes a local draft; **Apply route**
-or **Capture** sends the selected values. Tab navigation, log scrolling, and
+In DALTUI, select the MIPI board and sensor, switch **Power (selected)** ON and press **Capture PNG**. A single `uvc_ctl` request (01/11) selects the route and captures the image. Tab navigation, log scrolling, and
 JSON display formatting are local UI operations and have no wire command.
 
 ## Remaining GUI operations without a dedicated binary command

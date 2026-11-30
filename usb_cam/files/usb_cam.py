@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Select a DAL USB camera and capture one MJPEG frame."""
 import argparse
+from functools import lru_cache
 import fcntl
 import json
 import os
@@ -23,6 +24,20 @@ UVC_FIELDS = ((0, 4, 8), (1, 8, 2), (2, 10, 2), (3, 12, 4),
               (4, 16, 1), (5, 17, 4), (6, 21, 2), (7, 23, 1),
               (8, 24, 2), (9, 26, 1), (10, 27, 2), (11, 29, 2),
               (12, 31, 1))  # OBC CAMERA_LED duty, not a V4L2 control
+# MJPG modes listed for the DAL Arducam in ref/USB_CAM_CFG/usbcam_list-format.txt.
+MJPG_FPS = {
+    (3264, 2448): 15, (2592, 1944): 15, (1920, 1080): 30, (1600, 1200): 30,
+    (1280, 720): 30, (800, 600): 30, (640, 480): 30,
+}
+# Profile bit, byte format, offset, name, minimum and maximum from usbcam_info.txt.
+CONTROL_RANGES = (
+    (5, "<I", 17, "exposure_time", 1, 5000),
+    (6, "<H", 21, "gain", 0, 100),
+    (8, "<H", 24, "focus", 1, 1023),
+    (10, "<H", 27, "white_balance_temp", 2800, 6500),
+    (11, "<h", 29, "brightness", -64, 64),
+)
+
 UVC_MASK = (1 << len(UVC_FIELDS)) - 1
 
 
@@ -53,6 +68,43 @@ def uvc_decode(blob):
             mask & (1 << 9) and mask & (1 << 10) and blob[26]):
         raise ValueError("manual control conflicts with automatic mode")
     return mask
+
+
+def validate_controls(blob, mask):
+    for bit, fmt, offset, name, minimum, maximum in CONTROL_RANGES:
+        if mask & (1 << bit):
+            value, = struct.unpack_from(fmt, blob, offset)
+            if not minimum <= value <= maximum:
+                raise ValueError(f"{name} must be between {minimum} and {maximum}")
+
+
+def mode_profile(blob, width=1920, height=1080):
+    """Fill any unspecified image-mode fields and validate the effective MJPG tuple."""
+    normalized = bytearray(blob)
+    mask = uvc_decode(blob)
+    if mask & 2:
+        width, = struct.unpack_from("<H", blob, 8)
+    if mask & 4:
+        height, = struct.unpack_from("<H", blob, 10)
+    rate = MJPG_FPS.get((width, height))
+    if rate is None:
+        raise ValueError(f"Unsupported Arducam MJPG size {width}x{height}")
+    num, den = struct.unpack_from("<HH", blob, 12)
+    if mask & 8 and num != rate * den:
+        raise ValueError(f"Arducam MJPG {width}x{height} requires {rate} fps")
+    struct.pack_into("<H4sHHHH", normalized, 2, mask | 15, b"MJPG", width, height, rate, 1)
+    return normalized
+
+
+def read_fps(device):
+    output = run("v4l2-ctl", "-d", device, "--get-parm")
+    match = re.search(r"Frames per second\s*:[^\n]*?\((\d+)/(\d+)\)", output)
+    if not match:
+        raise RuntimeError("Cannot read back the camera frame rate")
+    num, den = map(int, match.groups())
+    if not (0 < num <= 65535 and 0 < den <= 65535):
+        raise RuntimeError(f"Invalid reported frame rate {num}/{den}")
+    return num, den
 
 
 def uvc_profile(camera):
@@ -89,6 +141,8 @@ def uvc_merge(old, new):
         if new_mask & (1 << bit):
             merged[offset:offset + size] = new[offset:offset + size]
     mask = old_mask | new_mask
+    if new_mask & 6 and not new_mask & 8:
+        mask &= ~8
     if new_mask & (1 << 4) and not new[16]:
         mask &= ~(1 << 5)
     if new_mask & (1 << 7) and new[23]:
@@ -100,29 +154,46 @@ def uvc_merge(old, new):
     return bytes(merged)
 
 
+@lru_cache(maxsize=1)
+def camera_control_names(device):
+    # v4l2-ctl names changed between kernel versions. The V4L2 IDs are stable.
+    listing = run("v4l2-ctl", "-d", device, "--list-ctrls-menus")
+    names = {int(ctrl_id, 16): name for name, ctrl_id in
+             re.findall(r"^\s*(\w+)\s+(0x[0-9a-fA-F]+)\s+\(", listing, re.M)}
+    exposure = re.search(r"0x009a0901[^\n]*\n((?:[ \t]+\d+:[^\n]*(?:\n|$))*)", listing)
+    # UVC fixed-aperture cameras commonly offer Aperture Priority (3) for AE.
+    auto = 3 if exposure and re.search(r"^\s*3:", exposure[1], re.M) else 0
+    return names, auto
+
+
+def manual_control_names(device, mask):
+    if not mask & 0xb0:
+        return {}, 0
+    names, auto = camera_control_names(device)
+    ids = {4: 0x009a0901, 5: 0x009a0902, 7: 0x009a090c}
+    resolved = {}
+    for bit, ctrl_id in ids.items():
+        if mask & (1 << bit):
+            if ctrl_id not in names:
+                raise RuntimeError(f"camera lacks V4L2 control 0x{ctrl_id:08x}")
+            resolved[bit] = names[ctrl_id]
+    return resolved, auto
+
+
 def uvc_apply(device, blob):
     """Apply only selected fields; v4l2-ctl fails on unsupported controls."""
     mask = uvc_decode(blob)
-    width, height = struct.unpack_from("<HH", blob, 8)
-    num, den = struct.unpack_from("<HH", blob, 12)
-    if mask & 7:
-        fmt = run("v4l2-ctl", "-d", device, "--get-fmt-video")
-        old = re.search(r"Width/Height\s*:\s*(\d+)\s*/\s*(\d+)", fmt)
-        if not old:
-            raise RuntimeError("cannot read camera dimensions")
-        if not mask & 2:
-            width = int(old.group(1))
-        if not mask & 4:
-            height = int(old.group(2))
-        fourcc = blob[4:8].decode("ascii") if mask & 1 else "MJPG"
-        run("v4l2-ctl", "-d", device,
-            f"--set-fmt-video=width={width},height={height},pixelformat={fourcc}")
-    if mask & 8:
+    validate_controls(blob, mask)
+    if mask & 15:
+        blob = mode_profile(blob)
+        width, height, num, den = struct.unpack_from("<HHHH", blob, 8)
+        configure_format(device, width, height)
         run("v4l2-ctl", "-d", device, f"--set-parm={num / den:g}")
-    controls = ((4, "exposure_auto", 1 if blob[16] else 0, None),
-                (5, "exposure_absolute", int.from_bytes(blob[17:21], "little"), 4),
+    names, auto = manual_control_names(device, mask)
+    controls = ((4, names.get(4), 1 if blob[16] else auto, None),
+                (5, names.get(5), int.from_bytes(blob[17:21], "little"), 4),
                 (6, "gain", int.from_bytes(blob[21:23], "little"), None),
-                (7, "focus_auto", blob[23], None),
+                (7, names.get(7), blob[23], None),
                 (8, "focus_absolute", int.from_bytes(blob[24:26], "little"), 7),
                 (9, "white_balance_automatic", blob[26], None),
                 (10, "white_balance_temperature", int.from_bytes(blob[27:29], "little"), 9),
@@ -133,7 +204,7 @@ def uvc_apply(device, blob):
                 if (bit == 5 and not blob[16]) or (bit == 8 and blob[23]) or (bit == 10 and blob[26]):
                     raise ValueError(f"{name} conflicts with automatic mode")
             run("v4l2-ctl", "-d", device, f"--set-ctrl={name}={value}")
-    return mask
+    return blob
 
 
 def uvc_readback(device, camera, requested):
@@ -145,10 +216,21 @@ def uvc_readback(device, camera, requested):
         dims = re.search(r"Width/Height\s*:\s*(\d+)\s*/\s*(\d+)", fmt)
         if not dims or "'MJPG'" not in fmt:
             raise RuntimeError("camera did not accept MJPG format")
-        struct.pack_into("<HH", blob, 8, int(dims.group(1)), int(dims.group(2)))
+        actual = tuple(map(int, dims.groups()))
+        if actual != struct.unpack_from("<HH", requested, 8):
+            raise RuntimeError(f"Camera returned unexpected dimensions {actual}")
+        struct.pack_into("<HH", blob, 8, *actual)
+    if mask & 8:
+        num, den = read_fps(device)
+        expected_num, expected_den = struct.unpack_from("<HH", requested, 12)
+        if num * expected_den != expected_num * den:
+            raise RuntimeError(f"Requested {expected_num}/{expected_den} fps, camera reports {num}/{den}")
+        struct.pack_into("<HH", blob, 12, num, den)
     names = {4: "exposure_auto", 5: "exposure_absolute", 6: "gain",
              7: "focus_auto", 8: "focus_absolute", 9: "white_balance_automatic",
              10: "white_balance_temperature", 11: "brightness"}
+    resolved, _ = manual_control_names(device, mask)
+    names.update(resolved)
     offsets = {4: (16, 1), 5: (17, 4), 6: (21, 2), 7: (23, 1),
                8: (24, 2), 9: (26, 1), 10: (27, 2), 11: (29, 2)}
     for bit, name in names.items():
@@ -240,8 +322,10 @@ def configure_format(device, width, height):
         raise RuntimeError("Camera did not accept the requested MJPG size:\n" + actual)
 
 
-def capture(device, output, width, height, timeout):
-    configure_format(device, width, height)
+def capture(device, output, width, height, timeout, profile=None):
+    effective = mode_profile(profile or bytes([1, 1]) + bytes(30), width, height)
+    uvc_apply(device, effective)
+    uvc_readback(device, effective[0], effective)
     fd, name = tempfile.mkstemp(prefix=".usb-cam-", dir=output.parent)
     os.close(fd)
     temporary = Path(name)
@@ -277,7 +361,10 @@ def main():
             requested = bytes.fromhex(args.uvc_set)
         except ValueError as exc:
             raise ValueError("UVC configuration must be hex") from exc
-        uvc_decode(requested)
+        requested_mask = uvc_decode(requested)
+        validate_controls(requested, requested_mask)
+        if requested_mask & 6 == 6:
+            mode_profile(requested)
         if requested[0] != args.camera:
             raise ValueError("UVC camera ID mismatch")
     else:
@@ -324,10 +411,12 @@ def main():
         if args.uvc_set:
             previous = uvc_profile(args.camera)
             combined = uvc_merge(previous, requested)
-            if previous:
-                uvc_apply(device, previous)
-            uvc_apply(device, requested)
+            combined = uvc_apply(device, combined)
             verified = uvc_readback(device, args.camera, combined)
+            mask_requested = int.from_bytes(requested[2:4], "little")
+            for bit, offset in ((4, 16), (7, 23)):
+                if mask_requested & (1 << bit) and verified[offset] != requested[offset]:
+                    raise RuntimeError("Camera did not accept the requested manual/auto mode")
             uvc_save(verified)
             print(verified.hex())
         elif args.uvc_get:
@@ -335,7 +424,7 @@ def main():
             if saved is None:
                 saved = bytes([args.camera, 1]) + bytes(30)
             if saved[2] or saved[3]:
-                uvc_apply(device, saved)
+                saved = uvc_apply(device, saved)
                 saved = uvc_readback(device, args.camera, saved)
             print(saved.hex())
         elif args.list_formats:
@@ -344,12 +433,7 @@ def main():
         else:
             print(f"Camera {args.camera}: SEL0={sel0}, SEL1={sel1}, {device}", flush=True)
             saved = uvc_profile(args.camera)
-            if saved:
-                uvc_apply(device, saved)
-                width, height = struct.unpack_from("<HH", saved, 8)
-                if int.from_bytes(saved[2:4], "little") & 6 == 6:
-                    args.width, args.height = width, height
-            capture(device, output, args.width, args.height, args.timeout)
+            capture(device, output, args.width, args.height, args.timeout, saved)
             print(f"Saved {output} ({output.stat().st_size} bytes)")
 
 

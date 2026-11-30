@@ -206,22 +206,28 @@ pub struct BurnRequest {
     pub fire_selected: bool,
 }
 
+pub struct ActionRequest {
+    pub sub: Sub,
+    pub id: &'static str,
+    pub label: &'static str,
+    pub confirm_selected: bool,
+}
+
 pub struct State {
     pub tab: Tab,
     pub sim: Sim,
     /// Current page per subsystem.
     pub page: [usize; 3],
     /// Selected control per subsystem and page (index into `Sub::controls`).
-    pub sel: [[usize; 10]; 3],
+    pub sel: [[usize; 12]; 3],
     /// Last selected control in each of the two visible control panels.
-    pub panel_sel: [[[usize; 2]; 10]; 3],
-    pub confirm: Option<(Sub, usize)>,
+    pub panel_sel: [[[usize; 2]; 12]; 3],
     pub burn_request: Option<BurnRequest>,
+    pub action_request: Option<ActionRequest>,
     pub log: Vec<LogLine>,
     pub log_scroll: usize,
     pub cfg_sel: usize,
     pub cfg_ports: bool,
-    pub cfg_port_sel: usize,
     /// HOME row: 0 = Update Housekeeping mode, 1 = UPDATE button (MANUAL only).
     pub home_sel: usize,
     pub cfg_edit: Option<String>,
@@ -252,12 +258,49 @@ mod burn_request_tests {
         st.sim.exp.burn_sel = 1;
         st.sim.exp.motor = true;
         st.sim.exp.burn_configured[1] = true;
-        st.sim.exp.burn_setup[1].duty = 25;
         st.sim.exp.burn_setup[1].burn_time_ms = 100;
-        st.sim.exp.burn_setup[1].max_total_current_ma = 1000;
         st.sel[Sub::Exp.idx()][5] = Sub::Exp.controls(5).len() - 1;
         st.on_key(key(KeyCode::Enter));
         st
+    }
+
+    #[test]
+    fn burn_columns_toggle_shared_motor_power_without_arming_or_firing() {
+        let mut st = State::new();
+        st.tab = Tab::Exp;
+        st.page[Sub::Exp.idx()] = 5;
+        st.sim.exp.motor = false;
+        let row = Sub::Exp
+            .controls(5)
+            .iter()
+            .position(|c| c.id == "exp.motor")
+            .unwrap();
+        assert_eq!(row, 1); // First visible row after the hidden wire selector.
+        st.sel[Sub::Exp.idx()][5] = row;
+        st.on_key(key(KeyCode::Enter));
+        assert!(st.sim.exp.motor);
+        assert!(st.burn_request.is_none() && st.sim.exp.burn_armed_until.is_none());
+        assert_eq!(st.sim.exp.burn_count, 0);
+        st.on_key(key(KeyCode::Char('>')));
+        assert_eq!(st.sim.exp.burn_sel, 1);
+        st.on_key(key(KeyCode::Enter));
+        assert!(!st.sim.exp.motor);
+        assert!(st.burn_request.is_none() && st.sim.exp.burn_armed_until.is_none());
+        assert_eq!(st.sim.exp.burn_count, 0);
+        for mode in [crate::link::Mode::Console, crate::link::Mode::Rs422] {
+            st.sim.live.mode = mode;
+            for on in [true, false] {
+                let commands =
+                    crate::live::plan(&mut st.sim, "exp.motor", &crate::live::Act::Bool(on))
+                        .unwrap();
+                let expected = crate::proto::pwr_en(crate::proto::Board::Exp, 2, on, false);
+                assert_eq!(commands.len(), 1);
+                assert_eq!(
+                    (commands[0].ty, commands[0].addr, &commands[0].payload),
+                    (expected.ty, expected.addr, &expected.payload)
+                );
+            }
+        }
     }
 
     #[test]
@@ -341,12 +384,12 @@ mod panel_navigation_tests {
         assert_eq!(st.page[Sub::Exp.idx()], 5);
         st.on_key(key(KeyCode::Down));
         let wire1_selection = st.sel[Sub::Exp.idx()][5];
-        st.sim.set_num("exp.burn_duty", 37);
+        st.sim.set_num("exp.burn_time", 750);
         st.on_key(key(KeyCode::Char('<')));
         assert_eq!(st.sim.exp.burn_sel, 0);
         assert_eq!(st.sel[Sub::Exp.idx()][5], 1);
-        assert_eq!(st.sim.exp.burn_setup[1].duty, 37);
-        assert_ne!(st.sim.exp.burn_setup[0].duty, 37);
+        assert_eq!(st.sim.exp.burn_setup[1].burn_time_ms, 750);
+        assert_ne!(st.sim.exp.burn_setup[0].burn_time_ms, 750);
         st.on_key(key(KeyCode::Char('<')));
         assert_eq!(st.page[Sub::Exp.idx()], 4);
         st.page[Sub::Exp.idx()] = 5;
@@ -373,6 +416,10 @@ mod panel_navigation_tests {
         assert_eq!(st.sim.exp.cam_sel, 1);
         st.on_key(key(KeyCode::Char('>')));
         assert_eq!(st.page[Sub::Exp.idx()], 9);
+        st.on_key(key(KeyCode::Char('>')));
+        assert_eq!(st.page[Sub::Exp.idx()], 10);
+        st.on_key(key(KeyCode::Char('>')));
+        assert_eq!(st.page[Sub::Exp.idx()], 11);
         st.on_key(key(KeyCode::Char('>')));
         assert_eq!(st.page[Sub::Exp.idx()], 0);
     }
@@ -428,9 +475,9 @@ mod panel_navigation_tests {
         st.tab = Tab::Obc;
         st.page[Sub::Obc.idx()] = 1;
         st.on_key(key(KeyCode::Char('>')));
-        assert!(st.sel[Sub::Obc.idx()][1] >= 7);
+        assert!(st.sel[Sub::Obc.idx()][1] >= crate::controls::mipi_controls_start());
         st.on_key(key(KeyCode::Char('<')));
-        assert!(st.sel[Sub::Obc.idx()][1] < 7);
+        assert!(st.sel[Sub::Obc.idx()][1] < crate::controls::mipi_controls_start());
         st.tab = Tab::Exp;
         st.page[Sub::Exp.idx()] = 3;
         st.on_key(key(KeyCode::Char('>')));
@@ -482,11 +529,12 @@ mod panel_navigation_tests {
     #[test]
     fn numeric_editor_accepts_negative_values_within_control_bounds() {
         let mut st = State::new();
-        st.tab = Tab::Pdu;
-        st.sel[Sub::Pdu.idx()][0] = Sub::Pdu
-            .controls(0)
+        st.tab = Tab::Exp;
+        st.page[Sub::Exp.idx()] = 7;
+        st.sel[Sub::Exp.idx()][7] = Sub::Exp
+            .controls(7)
             .iter()
-            .position(|c| c.id == "pdu.temp_limit")
+            .position(|c| c.id == "exp.ht_target")
             .unwrap();
         st.on_key(key(KeyCode::Enter));
         st.on_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
@@ -494,7 +542,7 @@ mod panel_navigation_tests {
             st.on_key(key(KeyCode::Char(c)));
         }
         st.on_key(key(KeyCode::Enter));
-        assert!(matches!(st.sim.value("pdu.temp_limit"), Val::Num(-20)));
+        assert!(matches!(st.sim.value("exp.ht_target"), Val::Num(-20)));
     }
 
     #[test]
@@ -540,7 +588,7 @@ fn panel_count(sub: Sub, page: usize) -> usize {
 
 fn panel_of(sub: Sub, page: usize, index: usize) -> usize {
     match (sub, page) {
-        (Sub::Obc, 1) => usize::from(index >= 7),
+        (Sub::Obc, 1) => usize::from(index >= crate::controls::mipi_controls_start()),
         (Sub::Exp, 3) => usize::from(matches!(
             sub.controls(page)[index].group,
             "Limit mapping" | "Limit polarity"
@@ -567,15 +615,14 @@ impl State {
             tab: Tab::Home,
             sim: Sim::new(),
             page: [0; 3],
-            sel: [[0; 10]; 3],
-            panel_sel: [[[0; 2]; 10]; 3],
-            confirm: None,
+            sel: [[0; 12]; 3],
+            panel_sel: [[[0; 2]; 12]; 3],
             burn_request: None,
+            action_request: None,
             log: Vec::new(),
             log_scroll: 0,
             cfg_sel: 0,
             cfg_ports: false,
-            cfg_port_sel: 0,
             home_sel: 0,
             cfg_edit: None,
             rtc_edit: None,
@@ -635,6 +682,7 @@ impl State {
             );
             return;
         }
+        self.sim.exp.burn_armed_until = None;
         self.burn_request = Some(BurnRequest {
             wire: self.sim.exp.burn_sel,
             deadline: Instant::now() + Duration::from_secs(5),
@@ -739,6 +787,7 @@ impl State {
             self.sim.enter_live();
             self.log.clear();
         }
+        self.sim.exp.power_off_request = None;
         self.sim.transfer = crate::data_transfer::Transfer::default();
         self.sim.live.set_mode(mode);
         if mode != Mode::Sim {
@@ -811,7 +860,6 @@ impl State {
             | KeyCode::Char('h')
             | KeyCode::Char('l') => {
                 self.cfg_ports = true;
-                self.read_ports();
             }
             KeyCode::Up | KeyCode::Char('k') => self.cfg_sel = (self.cfg_sel + 5) % 6,
             KeyCode::Down | KeyCode::Char('j') => self.cfg_sel = (self.cfg_sel + 1) % 6,
@@ -845,116 +893,13 @@ impl State {
         }
     }
 
-    fn read_ports(&mut self) {
-        if self.sim.live.mode == Mode::Console {
-            self.sim.live.send(
-                crate::proto::port_cfg("get"),
-                crate::link::Why::Action("cfg.ports".into()),
-            );
-        } else {
-            self.push_local(
-                Sub::Obc,
-                Level::Warn,
-                "Flight ports require the local CONSOLE link",
-            );
-        }
-    }
-
     fn cfg_port_key(&mut self, k: KeyEvent) {
-        use crate::ui::cfg::PORT_KEYS;
-        if let Some(buf) = self.cfg_edit.as_mut() {
-            match k.code {
-                KeyCode::Esc => self.cfg_edit = None,
-                KeyCode::Backspace => {
-                    buf.pop();
-                }
-                KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => buf.clear(),
-                KeyCode::Char(c) if buf.len() < 127 => buf.push(c),
-                KeyCode::Enter => {
-                    let value = self.cfg_edit.take().unwrap_or_default().trim().to_string();
-                    let i = self.cfg_port_sel;
-                    let valid = if matches!(i, 0 | 1 | 3 | 5) {
-                        value.starts_with("/dev/")
-                            && value.len() > 5
-                            && value.len() <= 127
-                            && value[5..].chars().all(|c| {
-                                c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.')
-                            })
-                    } else {
-                        let range = match i {
-                            2 => 9600..=3_000_000,
-                            6 => 9600..=1_000_000,
-                            4 => 1..=247,
-                            7 => 1..=30,
-                            _ => 0..=1,
-                        };
-                        value
-                            .parse::<u32>()
-                            .ok()
-                            .is_some_and(|n| range.contains(&n))
-                    };
-                    if !valid {
-                        self.push_local(
-                            Sub::Obc,
-                            Level::Err,
-                            "Invalid port value; use /dev/... or a value in the shown range",
-                        );
-                    } else if self.sim.live.mode == Mode::Console {
-                        self.sim.live.send(
-                            crate::proto::port_cfg(&format!("set {} {}", PORT_KEYS[i], value)),
-                            crate::link::Why::Action("cfg.ports".into()),
-                        );
-                    } else {
-                        self.push_local(
-                            Sub::Obc,
-                            Level::Warn,
-                            "Switch to CONSOLE before saving flight ports",
-                        );
-                    }
-                }
-                _ => {}
-            }
-            return;
-        }
-        match k.code {
-            KeyCode::Char('p')
-            | KeyCode::Esc
-            | KeyCode::Char('>')
-            | KeyCode::Char('<')
-            | KeyCode::Right
-            | KeyCode::Left
-            | KeyCode::Char('h')
-            | KeyCode::Char('l') => self.cfg_ports = false,
-            KeyCode::Up | KeyCode::Char('k') => self.cfg_port_sel = (self.cfg_port_sel + 10) % 11,
-            KeyCode::Down | KeyCode::Char('j') => self.cfg_port_sel = (self.cfg_port_sel + 1) % 11,
-            KeyCode::Enter => match self.cfg_port_sel {
-                0..=8 if self.sim.live.mode == Mode::Console && self.sim.live.port_loaded => {
-                    self.cfg_edit = Some(self.sim.live.port_values[self.cfg_port_sel].clone())
-                }
-                0..=8 if self.sim.live.mode == Mode::Console => {
-                    self.push_local(Sub::Obc, Level::Warn, "Read saved settings before editing")
-                }
-                0..=8 => self.push_local(
-                    Sub::Obc,
-                    Level::Warn,
-                    "Switch to CONSOLE to edit flight ports",
-                ),
-                9 => self.read_ports(),
-                10 if self.sim.live.mode == Mode::Console => self.sim.live.send(
-                    crate::proto::port_cfg("restart"),
-                    crate::link::Why::Action("cfg.ports".into()),
-                ),
-                _ => self.push_local(
-                    Sub::Obc,
-                    Level::Warn,
-                    "Switch to CONSOLE to restart flight software",
-                ),
-            },
-            _ => {}
+        if matches!(k.code, KeyCode::Esc | KeyCode::Left | KeyCode::Right |
+                KeyCode::Char('<' | '>' | 'p' | 'h' | 'l')) {
+            self.cfg_ports = false;
         }
     }
 
-    /// UPDATE: one housekeeping round now (live sources only).
     pub fn update_now(&mut self) {
         if self.sim.live.control_only && self.sim.live.mode != Mode::Sim {
             self.push_local(
@@ -1018,7 +963,99 @@ impl State {
         }
     }
 
+    pub fn power_off_confirmation_visible(&self) -> bool {
+        self.sim.exp.power_off_request.is_some()
+            && self.burn_request.is_none()
+            && self.action_request.is_none()
+            && self.num_edit.is_none()
+            && self.choice_edit.is_none()
+            && self.point_edit.is_none()
+            && self.pwm_edit.is_none()
+            && self.rtc_edit.is_none()
+            && self.pc_name_edit.is_none()
+            && self.cfg_edit.is_none()
+    }
+
+    fn power_off_request_key(&mut self, k: KeyEvent) {
+        let Some(request) = self.sim.exp.power_off_request.as_mut() else {
+            return;
+        };
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.sim.exp.power_off_request = None;
+                self.push_local(
+                    Sub::Exp,
+                    Level::Info,
+                    "Force OFF cancelled; no forced command sent",
+                );
+            }
+            KeyCode::Left
+            | KeyCode::Up
+            | KeyCode::Char('<')
+            | KeyCode::Char('h')
+            | KeyCode::Char('k') => request.confirm_selected = false,
+            KeyCode::Right
+            | KeyCode::Down
+            | KeyCode::Char('>')
+            | KeyCode::Char('l')
+            | KeyCode::Char('j') => request.confirm_selected = true,
+            KeyCode::Tab | KeyCode::BackTab => request.confirm_selected = !request.confirm_selected,
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                if request.confirm_selected {
+                    self.sim.confirm_power_off();
+                    self.pump_logs();
+                } else {
+                    self.sim.exp.power_off_request = None;
+                    self.push_local(Sub::Exp, Level::Info, "Force OFF cancelled");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn action_request_key(&mut self, k: KeyEvent) {
+        let Some(request) = self.action_request.as_mut() else {
+            return;
+        };
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                let sub = request.sub;
+                self.action_request = None;
+                self.push_local(sub, Level::Info, "Action cancelled");
+            }
+            KeyCode::Left
+            | KeyCode::Up
+            | KeyCode::Char('<')
+            | KeyCode::Char('h')
+            | KeyCode::Char('k') => request.confirm_selected = false,
+            KeyCode::Right
+            | KeyCode::Down
+            | KeyCode::Char('>')
+            | KeyCode::Char('l')
+            | KeyCode::Char('j') => request.confirm_selected = true,
+            KeyCode::Tab | KeyCode::BackTab => request.confirm_selected = !request.confirm_selected,
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                let request = self.action_request.take().unwrap();
+                if request.confirm_selected {
+                    self.sim.run(request.id);
+                    self.pump_logs();
+                } else {
+                    self.push_local(request.sub, Level::Info, "Action cancelled");
+                }
+            }
+            _ => {} // Keep focus in the dialog; letters never bypass CANCEL.
+        }
+    }
+
     pub fn on_key(&mut self, k: KeyEvent) {
+        if self.power_off_confirmation_visible() {
+            self.power_off_request_key(k);
+            return;
+        }
+        if self.action_request.is_some() {
+            self.action_request_key(k);
+            return;
+        }
         if self.burn_request.is_some() {
             self.burn_request_key(k);
             return;
@@ -1168,19 +1205,8 @@ impl State {
                     let value = *draft;
                     self.choice_edit = None;
                     self.sim.set_idx(id, value);
-                    if self.sim.live.mode != Mode::Sim {
-                        let command = match id {
-                            "exp.mc" => Some(format!("motor5_cfg_get {}", self.sim.exp.mc)),
-                            "exp.map_motor" => {
-                                Some(format!("motor5_limit_get {}", self.sim.exp.map_motor))
-                            }
-                            _ => None,
-                        };
-                        if let Some(command) = command {
-                            self.sim
-                                .live
-                                .send(crate::proto::exp_run(&command), crate::link::Why::Refresh);
-                        }
+                    if self.sim.live.mode != Mode::Sim && id == "exp.mc" {
+                        self.sim.live.send(crate::proto::rba_cfg_get(), crate::link::Why::Refresh);
                     }
                     self.pump_logs();
                 }
@@ -1237,17 +1263,6 @@ impl State {
         if self.tab == Tab::Cfg && self.cfg_edit.is_some() {
             return self.cfg_key(k);
         }
-        if let Some((sub, i)) = self.confirm.take() {
-            if matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
-                let id = sub.controls(self.page[sub.idx()])[i].id;
-                self.sim.run(id);
-                self.pump_logs();
-            } else {
-                self.push_local(sub, Level::Info, "cancelled");
-            }
-            return;
-        }
-
         let coarse = k.modifiers.contains(KeyModifiers::SHIFT);
         match k.code {
             KeyCode::Char('q') | KeyCode::Char('Q') => self.quit = true,
@@ -1363,48 +1378,14 @@ impl State {
             self.panel_sel[si][pg][selected_panel] = selected;
         }
         if sub == Sub::Exp && self.page[si] != pg && self.sim.live.mode != Mode::Sim {
-            let status = match self.page[si] {
-                3 => Some(format!("motor5_cfg_get {}", self.sim.exp.mc)),
-                4 => Some("ir_status".to_string()),
-                5 => Some("burn_status".to_string()),
-                6 => Some("pc_status".to_string()),
-                7 => None,
-                _ => None,
+            let commands = match self.page[si] {
+                3 => vec![crate::proto::rba_cfg_get(), crate::proto::rba_stat()],
+                4 => vec![crate::proto::thm_cfg_get(), crate::proto::thm_stat()],
+                6 => vec![crate::proto::exp_stat(), crate::proto::fld_stat()],
+                8 => (0..2).map(|i| crate::proto::ir_profile_action(i,0)).collect(),
+                _ => Vec::new(),
             };
-            if let Some(command) = status {
-                self.sim
-                    .live
-                    .send(crate::proto::exp_run(&command), crate::link::Why::Refresh);
-            }
-            if self.page[si] == 8 {
-                for camera in 0..2 {
-                    self.sim.live.send(
-                        crate::proto::exp_run(&format!("ir_temp_status {camera}")),
-                        crate::link::Why::Refresh,
-                    );
-                    self.sim.live.send(
-                        crate::proto::exp_run(&format!("camera_status {camera}")),
-                        crate::link::Why::Refresh,
-                    );
-                }
-            }
-            if self.page[si] == 6 {
-                self.sim
-                    .live
-                    .send(crate::proto::fld_stat(), crate::link::Why::Refresh);
-                self.sim.live.send(
-                    crate::proto::exp_run("pc_profile_show"),
-                    crate::link::Why::Refresh,
-                );
-            }
-            if self.page[si] == 3 {
-                for motor in 0..2 {
-                    self.sim.live.send(
-                        crate::proto::exp_run(&format!("motor5_limit_get {motor}")),
-                        crate::link::Why::Refresh,
-                    );
-                }
-            }
+            for cmd in commands { self.sim.live.send(cmd, crate::link::Why::Refresh); }
         }
         self.pump_logs();
     }
@@ -1456,6 +1437,12 @@ impl State {
     /// Enter or Space activates the selected control; navigation never edits it.
     fn activate(&mut self, sub: Sub, i: usize, _dir: i32, _coarse: bool) {
         let c = &sub.controls(self.page[sub.idx()])[i];
+        if self.sim.live.mode != Mode::Sim {
+            if let Some(reason) = crate::live::unwired_in(self.sim.live.mode, c.id) {
+                self.push_local(sub, Level::Warn, reason);
+                return;
+            }
+        }
         if let Some(reason) = crate::live::motor_group_reason(&self.sim, c.group) {
             self.push_local(Sub::Exp, Level::Warn, reason);
             return;
@@ -1507,7 +1494,12 @@ impl State {
                 }
             }
             Kind::Danger => {
-                self.confirm = Some((sub, i));
+                self.action_request = Some(ActionRequest {
+                    sub,
+                    id: c.id,
+                    label: c.label,
+                    confirm_selected: false,
+                });
             }
         }
     }
@@ -1622,6 +1614,247 @@ mod heating_pi_editor_tests {
                     assert_eq!(st.sim.live.pending, 0);
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod reset_confirmation_tests {
+    use super::*;
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+    fn ready(id: &str) -> State {
+        let mut st = State::new();
+        let sub = if id == "exp.reset" {
+            Sub::Exp
+        } else {
+            Sub::Pdu
+        };
+        st.tab = if sub == Sub::Exp { Tab::Exp } else { Tab::Pdu };
+        st.page[sub.idx()] = 0;
+        st.sim.exp.uptime = 123.0;
+        st.sim.pdu.boot_count = 9;
+        let row = sub.controls(0).iter().position(|c| c.id == id).unwrap();
+        st.sel[sub.idx()][0] = row;
+        st.on_key(key(KeyCode::Enter));
+        assert!(st.action_request.is_some());
+        st
+    }
+    #[test]
+    fn obc_reboot_defaults_to_cancel_and_requires_explicit_selection() {
+        let open = || {
+            let mut st = State::new();
+            st.tab = Tab::Obc;
+            st.sel[Sub::Obc.idx()][0] = Sub::Obc
+                .controls(0)
+                .iter()
+                .position(|c| c.id == "obc.reboot")
+                .unwrap();
+            st.on_key(key(KeyCode::Enter));
+            assert!(st.action_request.is_some());
+            st
+        };
+        for cancel in [KeyCode::Enter, KeyCode::Esc, KeyCode::Char('q')] {
+            let mut st = open();
+            let boot = st.sim.obc.boot_count;
+            for code in [KeyCode::Char('y'), KeyCode::Char('Y')] {
+                st.on_key(key(code));
+            }
+            st.tick(60.0);
+            assert!(!st.action_request.as_ref().unwrap().confirm_selected);
+            st.on_key(key(cancel));
+            assert!(st.action_request.is_none() && !st.quit);
+            assert_eq!(st.sim.obc.boot_count, boot);
+        }
+        let mut st = open();
+        let boot = st.sim.obc.boot_count;
+        st.on_key(key(KeyCode::Tab));
+        st.on_key(key(KeyCode::Enter));
+        assert!(st.action_request.is_none());
+        assert_eq!(st.sim.obc.boot_count, boot + 1);
+        assert_eq!(st.sim.obc.uptime, 0.0);
+        // Live mode sends one confirmed request; it does not simulate a reboot.
+        for mode in [Mode::Console, Mode::Rs422] {
+            let mut st = open();
+            let boot = st.sim.obc.boot_count;
+            st.sim.live.mode = mode;
+            st.on_key(key(KeyCode::Right));
+            st.on_key(key(KeyCode::Enter));
+            assert_eq!(st.sim.obc.boot_count, boot);
+            assert_eq!(st.sim.live.pending, 0);
+            assert!(st.log.iter().any(|line| line.text.contains("send: sys_rtc_cfg obc reboot")));
+        }
+    }
+
+    #[test]
+    fn reset_default_enter_cancel_and_escape_never_send_the_action() {
+        for id in ["exp.reset", "pdu.reset"] {
+            for cancel in [KeyCode::Enter, KeyCode::Esc, KeyCode::Char('q')] {
+                let mut st = ready(id);
+                assert!(!st.action_request.as_ref().unwrap().confirm_selected);
+                st.on_key(key(cancel));
+                assert!(st.action_request.is_none() && !st.quit);
+                assert_eq!((st.sim.exp.uptime, st.sim.pdu.boot_count), (123.0, 9));
+            }
+        }
+    }
+    #[test]
+    fn reset_modal_keeps_focus_has_no_expiry_and_y_cannot_bypass_cancel() {
+        for id in ["exp.reset", "pdu.reset"] {
+            let mut st = ready(id);
+            let tab = st.tab;
+            let page = st.page;
+            for code in [
+                KeyCode::Char('y'),
+                KeyCode::Char('Y'),
+                KeyCode::Char('3'),
+                KeyCode::Char('.'),
+            ] {
+                st.on_key(key(code));
+            }
+            st.tick(60.0);
+            assert!(st.tab == tab);
+            assert_eq!(st.page, page);
+            assert!(!st.action_request.as_ref().unwrap().confirm_selected);
+            st.on_key(key(KeyCode::Tab));
+            assert!(st.action_request.as_ref().unwrap().confirm_selected);
+            st.on_key(key(KeyCode::Left));
+            assert!(!st.action_request.as_ref().unwrap().confirm_selected);
+            st.on_key(key(KeyCode::Right));
+            st.on_key(key(KeyCode::Esc));
+            assert!(st.action_request.is_none());
+            assert!(st.sim.exp.uptime >= 123.0);
+            assert_eq!(st.sim.pdu.boot_count, 9);
+        }
+    }
+    #[test]
+    fn reset_runs_the_captured_action_once_after_explicit_selection() {
+        for id in ["exp.reset", "pdu.reset"] {
+            let mut st = ready(id);
+            st.on_key(key(KeyCode::Right));
+            st.on_key(key(KeyCode::Enter));
+            assert!(st.action_request.is_none());
+            let marker = if id == "exp.reset" {
+                assert_eq!(st.sim.exp.uptime, 0.0);
+                assert_eq!(st.sim.pdu.boot_count, 9);
+                "EXP MCU reset"
+            } else {
+                assert_eq!(st.sim.exp.uptime, 123.0);
+                assert_eq!(st.sim.pdu.boot_count, 10);
+                "PDU application restarted"
+            };
+            assert_eq!(st.log.iter().filter(|l| l.text.contains(marker)).count(), 1);
+            st.on_key(key(KeyCode::Enter)); // Reopening starts at CANCEL again.
+            assert!(!st.action_request.as_ref().unwrap().confirm_selected);
+            st.on_key(key(KeyCode::Enter));
+            assert_eq!(st.log.iter().filter(|l| l.text.contains(marker)).count(), 1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod force_power_off_dialog_tests {
+    use super::*;
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+    fn ready() -> State {
+        let mut s = State::new();
+        s.tab = Tab::Exp;
+        s.sim.exp.motor = true;
+        s.sim.exp.drv.inited = true;
+        s.sim.set_bool("exp.motor", false);
+        assert!(s.sim.exp.motor && s.power_off_confirmation_visible());
+        s
+    }
+    #[test]
+    fn cancel_and_escape_keep_owned_power_on_and_do_not_time_out() {
+        for code in [KeyCode::Enter, KeyCode::Esc, KeyCode::Char('q')] {
+            let mut s = ready();
+            s.tick(60.0);
+            assert!(
+                !s.sim
+                    .exp
+                    .power_off_request
+                    .as_ref()
+                    .unwrap()
+                    .confirm_selected
+            );
+            s.on_key(key(KeyCode::Char('y')));
+            s.on_key(key(KeyCode::Char('Y')));
+            assert!(
+                !s.sim
+                    .exp
+                    .power_off_request
+                    .as_ref()
+                    .unwrap()
+                    .confirm_selected
+            );
+            s.on_key(key(code));
+            assert!(s.sim.exp.motor && s.sim.exp.drv.inited && !s.quit);
+            assert!(s.sim.exp.power_off_request.is_none());
+        }
+    }
+    #[test]
+    fn explicit_force_cuts_power_and_stops_consumers_of_only_the_confirmed_rails() {
+        let mut s = ready();
+        s.sim.exp.exp12v = true;
+        s.sim.exp.sln = true;
+        s.sim.exp.motors[0].running = true;
+        s.sim.exp.motors[1].holding = true;
+        s.sim.exp.burn_left = 1.0;
+        s.sim.exp.burn_active_wire = Some(0);
+        s.on_key(key(KeyCode::Tab));
+        s.on_key(key(KeyCode::Enter));
+        assert!(!s.sim.exp.motor && !s.sim.exp.drv.inited && s.sim.exp.burn_left == 0.0);
+        assert!(s.sim.exp.motors.iter().all(|m| !m.running && !m.holding));
+        assert!(s.sim.exp.exp12v && s.sim.exp.sln);
+        assert!(s.sim.exp.power_off_request.is_none());
+        assert_eq!(s.sim.exp.burn_count, 0); // Force cannot arm/fire a wire.
+    }
+    #[test]
+    fn all_off_handles_partial_success_and_other_dialogs_without_losing_confirmation() {
+        let mut s = ready();
+        s.sim.exp.power_off_request = None;
+        s.sim.exp.exp12v = true;
+        s.sim.exp.sln = true;
+        s.sim.exp.heater[0] = 50;
+        s.sim.run("exp.power_all_off");
+        assert!(!s.sim.exp.sln && s.sim.exp.motor && s.sim.exp.exp12v);
+        assert_eq!(s.sim.exp.power_off_request.as_ref().unwrap().mask, 5);
+        s.num_edit = Some(("exp.ht_target", "3000".into()));
+        assert!(!s.power_off_confirmation_visible());
+        s.on_key(key(KeyCode::Esc));
+        assert!(s.power_off_confirmation_visible());
+        s.on_key(key(KeyCode::Right));
+        s.on_key(key(KeyCode::Enter));
+        assert!(!s.sim.exp.exp12v && !s.sim.exp.motor && !s.sim.exp.sln);
+        assert!(s.sim.exp.heater.iter().all(|&n| n == 0));
+    }
+}
+
+#[cfg(test)]
+mod flow_visibility_tests {
+    use super::*;
+    #[test]
+    fn both_actions_remain_selectable_after_applied_state_changes() {
+        let mut st = State::new();
+        st.tab = Tab::Exp;
+        st.page[Sub::Exp.idx()] = 11;
+        for applied in [Some(true), Some(false), None] {
+            st.sim.exp.flows.channels[0].applied = applied;
+            st.control_key(KeyCode::Home, false);
+            st.control_key(KeyCode::Down, false);
+            assert_eq!(
+                Sub::Exp.controls(11)[st.sel[Sub::Exp.idx()][11]].id,
+                "exp.flow_enable"
+            );
+            st.control_key(KeyCode::Down, false);
+            assert_eq!(
+                Sub::Exp.controls(11)[st.sel[Sub::Exp.idx()][11]].id,
+                "exp.flow_disable"
+            );
         }
     }
 }

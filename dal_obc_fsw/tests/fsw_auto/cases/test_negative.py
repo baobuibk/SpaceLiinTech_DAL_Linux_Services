@@ -32,7 +32,7 @@ class Negative(FswTestCase):
 
     def test_neg_03_max_length_garbage_payload_never_wedges_the_link(self):
         # 0xFF fill: type/board/index fields are out of range for every handler that
-        # parses them, so nothing reaches hardware (sys_rtc and dat_del are length/type-rejected).
+        # parses them, so nothing reaches hardware (sys_rtc_cfg and dat_del are length/type-rejected).
         blob = b"\xff" * bdal.MAX_PAYLOAD
         for type_, addr in sorted(IMPLEMENTED):
             if type_ == 0xFF:
@@ -41,7 +41,7 @@ class Negative(FswTestCase):
                 tm = self.link.txrx(type_, addr, blob, timeout=20)
                 self.assertIn(tm.ack, (type_, bdal.ERR), repr(tm))
                 if (type_, addr) in {(0x01, 0x01), (0x01, 0x00), (0x01, 0x03), (0x01, 0x04),
-                                     (0x01, 0x07), (0x01, 0x14), (0x01, 0x17), (0x01, 0x1A),
+                                     (0x01, 0x14), (0x01, 0x17), (0x01, 0x1A),
                                      (0x02, 0x00), (0x02, 0x02), (0x02, 0x03), (0x02, 0x04), (0x02, 0x0A), (0x03, 0x04)}:
                     tm.expect_err(0x00)  # strict-length handlers
         self.link.txrx(0, 0).expect_ack(0, 0)
@@ -50,7 +50,7 @@ class Negative(FswTestCase):
         seed = int(os.environ.get("FSW_FUZZ_SEED", "20261028"))
         count = int(os.environ.get("FSW_FUZZ_N", "1000"))
         rng = random.Random(seed)
-        # Excluded: sys_rtc (sets the clock), dat_del (deletes files), PDU/EXP-bound
+        # Excluded: sys_rtc_cfg (sets the clock), dat_del (deletes files), PDU/EXP-bound
         # handlers (slow timeouts on silent fakes) and the debug range.
         skip = {(0x01, 0x01), (0x03, 0x04), (0x01, 0x00), (0x01, 0x02)} | \
                {k for k in IMPLEMENTED if k[0] in (0x02, 0xFF) or k in

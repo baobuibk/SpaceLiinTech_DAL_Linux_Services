@@ -16,6 +16,10 @@ use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -67,10 +71,7 @@ impl Reply {
 
 pub trait Transport: Send {
     fn exec(&mut self, cmd: &Cmd) -> Result<Reply, String>;
-    /// `gui_state` snapshot; only the console has it.
-    fn gui_state(&mut self) -> Option<Result<Json, String>> {
-        None
-    }
+
 }
 
 // ── Console ───────────────────────────────────────────────────────────────────
@@ -124,12 +125,7 @@ impl Console {
 impl Transport for Console {
     fn exec(&mut self, cmd: &Cmd) -> Result<Reply, String> {
         let t0 = Instant::now();
-        let local = cmd.ty == 0xFE;
-        let line = if local {
-            cmd.text.clone()
-        } else {
-            format!("json {}", cmd.text)
-        };
+        let line = format!("json {}", cmd.text);
         let raw = self.request(&line, cmd.timeout)?;
         let j = Json::parse(raw.trim()).map_err(|e| {
             format!(
@@ -144,29 +140,10 @@ impl Transport for Console {
                 .unwrap_or("unexpected reply")
                 .to_string());
         }
-        if local && !j.get("ok").bool().unwrap_or(false) {
-            return Err(format!(
-                "{}: {}",
-                if cmd.text.starts_with("port_cfg ") {
-                    "port_cfg"
-                } else {
-                    "gui_shell"
-                },
-                j.get("text")
-                    .str()
-                    .or_else(|| j.get("error").str())
-                    .unwrap_or("command failed")
-                    .trim()
-            ));
-        }
         let payload =
             proto::from_hex(j.get("payload_hex").str().unwrap_or("")).ok_or("bad payload_hex")?;
         Ok(Reply {
-            ack: if local {
-                0xFE
-            } else {
-                j.get("ack").i64().unwrap_or(0) as u8
-            },
+            ack: j.get("ack").i64().unwrap_or(0) as u8,
             code: j.get("code").i64().unwrap_or(0) as u8,
             payload,
             text: j.get("text").str().unwrap_or("").to_string(),
@@ -177,12 +154,7 @@ impl Transport for Console {
         })
     }
 
-    fn gui_state(&mut self) -> Option<Result<Json, String>> {
-        let r = self
-            .request("gui_state", Duration::from_secs(5))
-            .and_then(|raw| Json::parse(raw.trim()).map_err(|e| format!("gui_state JSON: {e}")));
-        Some(r)
-    }
+
 }
 
 // ── RS-422 ────────────────────────────────────────────────────────────────────
@@ -375,9 +347,6 @@ impl Rs422 {
 
 impl Transport for Rs422 {
     fn exec(&mut self, cmd: &Cmd) -> Result<Reply, String> {
-        if cmd.ty == 0xFE {
-            return Err("gui-hw requires the local console".into());
-        }
         let r = self.txrx(cmd);
         if r.is_err() {
             // A half-read frame would corrupt the next exchange.
@@ -405,12 +374,14 @@ pub enum Job {
         cmd: Cmd,
         why: Why,
     },
-    /// `gui_state` snapshot (console only).
-    State,
+
+
     Quit,
 }
 
 pub struct Done {
+    /// A slow background read was postponed locally; no wire request or error.
+    pub deferred: bool,
     pub cmd: Option<Cmd>,
     pub why: Why,
     pub result: Result<Reply, String>,
@@ -418,22 +389,59 @@ pub struct Done {
     pub state: Option<Result<Json, String>>,
 }
 
+/// These reads use OBC state/cache and avoid direct EXP/PDU transactions.
+pub fn mipi_safe_poll(cmd: &Cmd) -> bool {
+    matches!((cmd.ty, cmd.addr), (0, 0) | (1, 0 | 1) | (4, 0 | 2))
+        || (cmd.ty == 2 && cmd.addr == 0x0f && matches!(cmd.payload.as_slice(), [2] | [3]))
+}
+
+fn next_job(queued: &VecDeque<Job>) -> usize {
+    queued
+        .iter()
+        .enumerate()
+        .min_by_key(|(index, job)| {
+            let priority = match job {
+                Job::Quit => 0,
+                Job::Cmd {
+                    why: Why::Action(id), ..
+                } if id == "obc.mipi_result" => 2,
+                Job::Cmd {
+                    why: Why::Action(_),
+                    ..
+                } => 1,
+                Job::Cmd {
+                    why: Why::Refresh, ..
+                } => 3,
+                _ => 4,
+            };
+            (priority, *index)
+        })
+        .map_or(0, |(index, _)| index)
+}
+
 pub struct Link {
     tx: Sender<Job>,
     rx: Receiver<Done>,
     handle: Option<JoinHandle<()>>,
+    mipi_active: Arc<AtomicBool>,
 }
 
 impl Link {
     pub fn start(mode: Mode, target: &str, baud: u32) -> Link {
-        let (jtx, jrx) = channel::<Job>();
-        let (dtx, drx) = channel::<Done>();
-        let mut transport: Box<dyn Transport> = match mode {
+        let transport: Box<dyn Transport> = match mode {
             Mode::Rs422 => Box::new(Rs422::new(target, baud)),
             _ => Box::new(Console {
                 path: target.to_string(),
             }),
         };
+        Self::with_transport(transport)
+    }
+
+    pub(crate) fn with_transport(mut transport: Box<dyn Transport>) -> Link {
+        let (jtx, jrx) = channel::<Job>();
+        let (dtx, drx) = channel::<Done>();
+        let mipi_active = Arc::new(AtomicBool::new(false));
+        let worker_mipi_active = Arc::clone(&mipi_active);
         let handle = thread::spawn(move || {
             let mut queued = VecDeque::new();
             loop {
@@ -442,33 +450,35 @@ impl Link {
                     queued.push_back(job);
                 }
                 queued.extend(jrx.try_iter());
-                // A telemetry round queues many reads at once. Let an operator
-                // action and its follow-up run after the current I/O finishes.
-                let next = queued
-                    .iter()
-                    .position(|job| {
-                        matches!(
-                            job,
-                            Job::Quit
-                                | Job::Cmd {
-                                    why: Why::Action(_) | Why::Refresh,
-                                    ..
-                                }
-                        )
-                    })
-                    .unwrap_or(0);
+                // Finish the current exchange, then prioritize explicit controls,
+                // MIPI results and action follow-ups over background telemetry.
+                let next = next_job(&queued);
                 let job = queued.remove(next).expect("queued job");
+                let postpone = worker_mipi_active.load(Ordering::Acquire)
+                    && matches!(&job, Job::Cmd { cmd, why: Why::Poll } if !mipi_safe_poll(cmd));
+                if postpone {
+                    if let Job::Cmd { cmd, why } = job {
+                        if dtx
+                            .send(Done {
+                                deferred: true,
+                                cmd: Some(cmd),
+                                why,
+                                result: Err(String::new()),
+                                state: None,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 let done = match job {
                     Job::Quit => break,
-                    Job::State => Done {
-                        cmd: None,
-                        why: Why::Poll,
-                        result: Err(String::new()),
-                        state: transport.gui_state(),
-                    },
                     Job::Cmd { cmd, why } => {
-                        let result = transport.exec(&cmd);
+                        let result = if cmd.implemented_in_v12() { transport.exec(&cmd) } else { Err("Unavailable in ICD v1.2".into()) };
                         Done {
+                            deferred: false,
                             cmd: Some(cmd),
                             why,
                             result,
@@ -485,15 +495,16 @@ impl Link {
             tx: jtx,
             rx: drx,
             handle: Some(handle),
+            mipi_active,
         }
+    }
+
+    pub fn set_mipi_active(&self, active: bool) {
+        self.mipi_active.store(active, Ordering::Release);
     }
 
     pub fn send(&self, cmd: Cmd, why: Why) {
         let _ = self.tx.send(Job::Cmd { cmd, why });
-    }
-
-    pub fn request_state(&self) {
-        let _ = self.tx.send(Job::State);
     }
 
     pub fn drain(&self) -> Vec<Done> {
@@ -573,5 +584,105 @@ mod platform_tests {
             .request("ping", Duration::from_secs(1))
             .unwrap_err()
             .contains("requires Linux"));
+    }
+}
+
+#[cfg(test)]
+mod scheduler_tests {
+    use super::*;
+    struct Gated {
+        seen: Sender<String>,
+        release: Receiver<()>,
+    }
+    impl Transport for Gated {
+        fn exec(&mut self, cmd: &Cmd) -> Result<Reply, String> {
+            self.seen.send(cmd.text.clone()).unwrap();
+            self.release
+                .recv()
+                .map_err(|_| "test gate closed".to_string())?;
+            Ok(Reply {
+                ack: cmd.ty,
+                code: cmd.addr,
+                ok: true,
+                payload: vec![],
+                text: String::new(),
+                tx: String::new(),
+                rx: String::new(),
+                ms: 0,
+            })
+        }
+    }
+    #[test]
+    fn serial_worker_prioritizes_controls_then_mipi_and_resumes_slow_polls() {
+        let (seen, events) = channel();
+        let (release, gate) = channel();
+        let link = Link::with_transport(Box::new(Gated {
+            seen,
+            release: gate,
+        }));
+        link.send(proto::exp_stat(), Why::Poll);
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "exp_stat"
+        );
+        link.send(proto::rba_stat(), Why::Poll);
+        link.send(proto::ping(), Why::Poll);
+        link.set_mipi_active(true);
+        link.send(
+            proto::uvc_stat(),
+            Why::Action("obc.mipi_result".into()),
+        );
+        link.send(proto::sys_rtc_get(), Why::Action("read clock".into()));
+        // An exchange already in flight must finish before any new frame starts.
+        assert!(events.recv_timeout(Duration::from_millis(20)).is_err());
+        release.send(()).unwrap();
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "sys_rtc_cfg rtc get"
+        );
+        release.send(()).unwrap();
+        assert_eq!(events.recv_timeout(Duration::from_secs(2)).unwrap(), "uvc_stat");
+        release.send(()).unwrap();
+        assert_eq!(events.recv_timeout(Duration::from_secs(2)).unwrap(), "ping");
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut done = vec![];
+        while done.len() < 5 && Instant::now() < deadline {
+            done.extend(link.drain());
+            thread::yield_now();
+        }
+        assert_eq!(done.len(), 5);
+        let deferred: Vec<_> = done.iter().filter(|d| d.deferred).collect();
+        assert_eq!(deferred.len(), 1);
+        assert_eq!(deferred[0].cmd.as_ref().unwrap().text, "rba_stat");
+        link.set_mipi_active(false);
+        link.send(proto::rba_stat(), Why::Poll);
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "rba_stat"
+        );
+        release.send(()).unwrap();
+    }
+    #[test]
+    fn fast_reads_are_kept_and_explicit_slow_reads_are_not_postponed() {
+        assert!(mipi_safe_poll(&proto::tm_obc_get()));
+        assert!(mipi_safe_poll(&proto::exp_csp_snapshot(2)));
+        assert!(!mipi_safe_poll(&proto::exp_run("camera_status 0")));
+        let mut queue = VecDeque::new();
+        queue.push_back(Job::Cmd {
+            cmd: proto::ping(),
+            why: Why::Poll,
+        });
+        queue.push_back(Job::Cmd {
+            cmd: proto::uvc_stat(),
+            why: Why::Action("obc.mipi_result".into()),
+        });
+        queue.push_back(Job::Cmd {
+            cmd: proto::exp_stat(),
+            why: Why::Action("read status".into()),
+        });
+        assert_eq!(next_job(&queue), 2);
+        queue.push_back(Job::Quit);
+        assert_eq!(next_job(&queue), 3);
     }
 }

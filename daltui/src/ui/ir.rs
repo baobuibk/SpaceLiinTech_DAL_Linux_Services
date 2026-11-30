@@ -58,6 +58,9 @@ pub fn draw(f: &mut Frame, st: &State, area: Rect) {
         ];
         if let Some(c) = e.ir_applied[i] {
             lines.extend(settings(c));
+        } else if let Some(record) = e.ir_limits[i] {
+            lines.push(Line::raw(format!("Max duty   {} %", record[0])));
+            lines.push(Line::raw(format!("PWM        {} Hz", u32::from_le_bytes(record[2..6].try_into().unwrap()))));
         } else {
             lines.push(Line::from(txt(
                 " Read status to load EXP config",

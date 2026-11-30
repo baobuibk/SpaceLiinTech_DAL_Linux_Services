@@ -1,5 +1,13 @@
 DALTUI for Windows x64 (terminal application)
 
+EXP > Flow sensors: two real EXP Flow Service channels (0/1, I2C 0x0A/0x0B).
+Enable/initialize, select water/IPA then Set calibration, read cached status/data,
+or Acquire sample. Requests are followed to completion; QUEUED is not DONE.
+Periodic CSP data shows signed uL/min, Celsius, validity and enable metadata.
+Read cached sample for sample-matched air/high-flow/smoothing flags.
+Update matching OBC FSW: it logs flow housekeeping every 5 s to
+logs/hk/HK2_YYYYMMDD.csv. The current EXP Flow Service firmware is required.
+
 Extract this entire ZIP to a writable folder. Open Windows Terminal or PowerShell
 in that folder. Do not run the Linux/Pi binary on Windows.
 
@@ -20,13 +28,23 @@ The Windows client supports simulation and physical COM ports. --console and
 Use a terminal at least 120x40 (120x46 for the IR Camera page). Exit with q.
 No TERM environment variable is required on Windows.
 
-OBC > Data transfer saves to .\downloads under the current working directory.
+OBC > Data transfer mirrors the source path under .\data in the working directory:
+  .\data\logs\hk\SOURCE_NAME       (HK)
+  .\data\images\exp\SOURCE_NAME    (EXP images)
+  .\data\images\usb\SOURCE_NAME    (USB images)
+  .\data\images\mipi\SOURCE_NAME   (MIPI images)
+  .\data\logs\lwl\SOURCE_NAME      (LWL logs)
+  .\data\logs\pc\SOURCE_NAME       (PC logs)
+Completed files keep the exact source basename, with no prefix or suffix.
+An existing destination is rejected, never automatically renamed or overwritten.
 To choose a destination in PowerShell:
   $env:DAL_TUI_DOWNLOAD_DIR = "$env:USERPROFILE\Downloads\DAL"
   .\daltui.exe --rs422 COM3 --baud 921600 --poll
 Use a local NTFS destination: verified downloads are published using a hard link.
 Wait for "DONE: saved, CRC32 verified"; failed/incomplete files retain .part.
 Use only one file-transfer client at a time.
+
+DALTUI reads the complete ASCII basename from the 20-byte filename field of the native dat_sel reply. New OBC filenames occupy at most 19 bytes including the extension. The file category and naming convention identify the source folder under the data root. Legacy names that fill the field cannot be recovered through this interface.
 
 File types: HK (0) housekeeping, SCI1 (1) images, SCI2 (2) LWL/PC logs.
 Update OBC FSW to the matching ICD v1.2 build (dat_sel uses a U32 file index).
@@ -76,3 +94,56 @@ Timeout must exceed interval + 1s and actual acquisition latency.
 Camera errors, stopped monitoring, feedback timeout, power faults and overheating
 turn output off. Profiles are RAM-only. Closing DALTUI or stopping OBC FSW does
 not stop heating; send Stop to each active pair.
+
+## EXP → Dosing: Primer / Dose / Delivery
+
+The step parameters are Vprime (default 100 uL), Vdrop
+(default 23 uL), Delivery time (default 1000 ms), and common per-step Timeout
+(default 3000 ms). Vgen1 and Time/Volume mode have been removed. B2 measures
+Vdrop directly; no fixed volume is added. Hardware frequency/amplitude remain
+separate drive settings.
+
+Choose physical V1/V2, P1 water pump, P2 air pump and F1, then Apply configuration.
+Start B1: open both valves, start P1, detect liquid, integrate Vprime, stop P1;
+close both valves. Water already present is accepted without a prior air event.
+Start B2 after B1 DONE: open both valves, start P1, measure Vdrop, stop P1,
+close V1 and V2. Start B3 after B2 DONE: both valves closed, P2 ON for
+Delivery time, then OFF. B3 does not depend on flow readiness.
+
+Run each step manually or select Run all steps. EXP waits the configured inter-step delay (default 10 ms) after closing both valves in B1 and B2. Each step shows its own MCU state;
+the status panel identifies the current step and phase. Timeout starts at each
+step request, including preparation/valves/water detection. On Timeout or STOP,
+stop the pump and close valves; wait for busy=0. The next allowed step resets
+to B1 after failure, STOP or Apply. Editing changes only the draft; QUEUED is not
+completion. Update EXP firmware, FSW and DALTUI together. See
+`dal_obc_fsw/docs/exp-dosing.md` for commands and exact semantics.
+
+
+Flow sensors layout and controls
+Flow and Temperature occupy separate, stable rows for both measurements and n/a.
+Both Enable and Disable remain visible and selectable. Enable is dimmed gray when
+MCU-applied enable is true; Disable is dimmed gray when it is false. Unknown state
+leaves both in their normal colors. This matches the camera buffer button style.
+
+
+MIPI capture over physical RS-422
+Requires updated OBC flight software with the matching camera-family payloads on uvc_cfg 01/10, uvc_ctl 01/11 and uvc_stat 01/12.
+Run: .\daltui.exe --rs422 COM30 --baud 921600 --poll
+Open OBC -> Camera, select MIPI Camera 1/2 and Sensor 0..3, switch Power (selected) ON, then press Capture PNG.
+OBC runs RAW capture and PNG conversion in the background. DALTUI follows the
+job until Saved or Failed, including in control-only mode. The result is saved
+on OBC, not downloaded automatically. Use OBC -> Data transfer, SCI1 to retrieve.
+The capture/conversion deadline on OBC is 600 seconds. For failure details:
+journalctl -u dal_obc_fsw -n 100 --no-pager | grep MIPI
+
+MIPI with --poll (priority scheduling)
+MIPI result queries run between housekeeping exchanges, once per second after
+the preceding query finishes, with at most one queued/in-flight query. Operator
+commands have priority over MIPI result queries; background housekeeping follows.
+While a MIPI route/capture job is active, direct EXP/PDU background reads are
+postponed, including those already queued. Fast OBC/cache reads continue. The
+full housekeeping set resumes after Saved, Failed, rejection or job timeout.
+A transaction already in progress is allowed to finish; RS-422 frames are never
+interleaved. Explicit operator-requested slow reads remain available.
+A status transport error is retried rather than treated as a failed capture.
+Install matching OBC flight software and DALTUI builds.

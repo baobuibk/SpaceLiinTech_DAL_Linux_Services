@@ -5,7 +5,7 @@ COMMON_FLAGS = -std=c11 -D_GNU_SOURCE -Wall -Wextra -O2 -Iinclude \
                -Iinclude/services/obc_hk \
                -Ilib/bee_dal_proto/include -Ilib/bee_dal_files/include \
                -Ilib/libutils/include -pthread
-SOURCES = src/main.c src/services/hk_service.c src/services/bee_dal_tmtc_service.c \
+SOURCES = src/main.c src/services/flow_wire.c src/services/dose_wire.c src/services/ir_camera.c src/services/obc_reboot.c src/services/hk_service.c src/services/bee_dal_tmtc_service.c \
           src/services/exp_csp_can.c src/services/exp_csp_uart.c src/services/exp_csp_service.c \
           src/services/exp_data_service.c \
           src/services/obc_hk_collector.c \
@@ -19,7 +19,7 @@ SOURCES = src/main.c src/services/hk_service.c src/services/bee_dal_tmtc_service
           src/services/uvc_capture.c \
           src/services/power_en.c \
           src/services/power_stat.c \
-          src/services/gui_hw.c \
+          src/services/gui_hw.c src/services/mipi_job.c \
           src/services/exp_uart_service.c \
           src/services/obc_hk_wire.c src/services/obc_snapshot.c \
           lib/bee_dal_proto/src/bee_dal_proto.c \
@@ -79,10 +79,20 @@ build-host/test_power_stat_v12: tests/test_power_stat_v12.c src/services/power_s
 	install -d build-host
 	$(HOSTCC) $(COMMON_FLAGS) -o $@ tests/test_power_stat_v12.c src/services/power_stat.c lib/bee_dal_proto/src/bee_dal_proto.c lib/bee_dal_proto/src/bee_dal_crc16.c -lm
 
-check: build-host/test_power_stat_v12 build-host/test_sensor_cfg build-host/dal_obc_fsw build-host/dal_flight_console build-host/test_obc_hk_wire build-host/test_tm_payload \
+build-host/test_mipi_job: tests/test_mipi_job.c src/services/mipi_job.c $(HEADERS)
+	install -d build-host
+	$(HOSTCC) $(COMMON_FLAGS) -o $@ tests/test_mipi_job.c src/services/mipi_job.c
+
+build-host/test_obc_reboot: tests/test_obc_reboot.c src/services/obc_reboot.c $(HEADERS)
+	install -d build-host
+	$(HOSTCC) $(COMMON_FLAGS) -o $@ tests/test_obc_reboot.c
+
+check: build-host/test_mipi_job build-host/test_obc_reboot build-host/test_power_stat_v12 build-host/test_sensor_cfg build-host/dal_obc_fsw build-host/dal_flight_console build-host/test_obc_hk_wire build-host/test_tm_payload \
        build-host/test_obc_snapshot build-host/test_hk_csv_files build-host/test_exp_uart_probe build-host/test_port_config
 	./build-host/dal_obc_fsw --help >/dev/null
 	./build-host/dal_flight_console --help >/dev/null
+	./build-host/test_obc_reboot
+	./build-host/test_mipi_job
 	./build-host/test_obc_hk_wire
 	./build-host/test_obc_snapshot
 	./build-host/test_hk_csv_files

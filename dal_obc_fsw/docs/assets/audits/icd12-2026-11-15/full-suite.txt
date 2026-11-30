@@ -1,0 +1,292 @@
+ICD 1.2 audit: complete host simulation run, 2026-11-15
+
+Command:
+FSW_DATA_DIR=/tmp/DAL_DATA_TEST_icd12_full make fsw-sim-test FSW_TEST_ARGS="--report /tmp/icd12-full-suite-final.md --junit /tmp/icd12-full-suite-final.xml"
+
+Ran 252 tests in 163.987s
+FAILED (failures=59)
+Unique failed test methods (including subtest-only failures): 24
+Successful methods: 228; failed methods: 24; assertion/subtest failure records: 59.
+All 10 new test_icd_v12_audit methods passed in this complete run.
+
+Failing methods:
+fsw_auto.cases.test_actuators.Fluidic.test_fld_01_valve_mask_maps_to_onground_control
+fsw_auto.cases.test_actuators.Fluidic.test_fld_05_stat_layout
+fsw_auto.cases.test_actuators.Fluidic.test_fld_06_stat_rejects_malformed_replies
+fsw_auto.cases.test_actuators.Thermal.test_thm_10_heater_manual_set_and_off
+fsw_auto.cases.test_actuators.Thermal.test_thm_11_ir_manual_and_stop
+fsw_auto.cases.test_actuators.Thermal.test_thm_14_stat_rejects_inconsistent_replies
+fsw_auto.cases.test_actuators.Thermal.test_thm_15_silent_exp_returns_the_uart_error
+fsw_auto.cases.test_console.Console.test_con_11_leading_zero_numbers_are_octal
+fsw_auto.cases.test_oracle.ExpFirmware.test_orc_04_firmware_limits_used_by_the_model
+fsw_auto.cases.test_oracle.ExpFirmware.test_orc_05_motor_rules_used_by_the_model
+fsw_auto.cases.test_pc.PcStatus.test_pc_20_valid_status_bytes_are_passed_through
+fsw_auto.cases.test_pc.PcStatus.test_pc_21_impossible_status_bytes_are_data_errors
+fsw_auto.cases.test_pc.PcStatus.test_pc_22_malformed_exp_replies
+fsw_auto.cases.test_pc.PcStatus.test_pc_24_no_payload_allowed_and_command_sent
+fsw_auto.cases.test_system_power.PowerEnable.test_pen_01_get_all_boards
+fsw_auto.cases.test_system_power.PowerEnable.test_pen_12_pdu_down_is_a_hardware_error
+fsw_auto.cases.test_system_power.PowerStatus.test_pst_01_pdu_values_and_flags
+fsw_auto.cases.test_system_power.PowerStatus.test_pst_02_unavailable_current_clears_its_flag
+fsw_auto.cases.test_system_power.PowerStatus.test_pst_05_pdu_down_reports_everything_unavailable
+fsw_auto.cases.test_system_power.PowerStatus.test_pst_11_exp_controls_without_pac_data
+fsw_auto.cases.test_system_power.SysInfo.test_sys_01_layout_and_online_boards
+fsw_auto.cases.test_system_power.SysInfo.test_sys_03_pdu_offline
+fsw_auto.cases.test_system_power.SysInfo.test_sys_05_pdu_identity_must_match
+fsw_auto.cases.test_system_power.Vout.test_vout_05_pdu_down
+
+Reporter limitation: run_all.Result does not override addSubTest. Its Markdown/JUnit rows omit 4 methods that failed only within subtests; use unittest totals above for the complete result.
+
+The audit adds tests/docs only. These results do not establish that every failure is an obsolete test or a production bug. Reconcile individual expectations and source/cache behavior before release acceptance.
+
+Existing reporter output (short exception notes, not complete subtest evidence):
+| Test | Status | ms | Note |
+| --- | --- | ---: | --- |
+| test_actuators.Fluidic.test_fld_01_valve_mask_maps_to_onground_control | FAIL | 51 | 0 != 5 |
+| test_actuators.Fluidic.test_fld_02_pump_needs_a_configured_type | PASS | 52 |  |
+| test_actuators.Fluidic.test_fld_03_pump_values_and_ranges | PASS | 53 |  |
+| test_actuators.Fluidic.test_fld_04_valve_request_shape | PASS | 51 |  |
+| test_actuators.Fluidic.test_fld_05_stat_layout | FAIL | 51 | 0 != 2 |
+| test_actuators.Fluidic.test_fld_06_stat_rejects_malformed_replies | FAIL | 53 |   reply:   a5 01 18 10 00 00 0f 00 00 00 00 00 00 00 00 00 00 00 00 00 00 d8 35 |
+| test_actuators.Fluidic.test_fld_07_pump_detect_and_result_tickets | PASS | 51 |  |
+| test_actuators.Fluidic.test_fld_08_pump_detect_without_a_type_reports_not_ready | PASS | 51 |  |
+| test_actuators.Motors.test_rba_01_init_move_goto_and_result | PASS | 52 |  |
+| test_actuators.Motors.test_rba_02_run_stop_disable_and_home | PASS | 52 |  |
+| test_actuators.Motors.test_rba_03_motion_before_init_is_refused | PASS | 51 |  |
+| test_actuators.Motors.test_rba_04_exp_error_states_map_to_data_errors | PASS | 52 |  |
+| test_actuators.Motors.test_rba_05_request_shape_is_validated_before_the_wire | PASS | 53 |  |
+| test_actuators.Motors.test_rba_06_unknown_result_id | PASS | 51 |  |
+| test_actuators.Motors.test_rba_10_stat_layout | PASS | 51 |  |
+| test_actuators.Motors.test_rba_11_stat_rejects_malformed_replies | PASS | 52 |  |
+| test_actuators.Motors.test_rba_12_reserved_rba_cfg_is_unknown | PASS | 51 |  |
+| test_actuators.Motors.test_rba_13_finished_move_holds_and_can_move_again | PASS | 52 |  |
+| test_actuators.Motors.test_rba_14_speed_cap_is_200_although_the_exp_now_takes_1000 | PASS | 51 |  |
+| test_actuators.Thermal.test_thm_01_get_returns_the_limit_record | PASS | 51 |  |
+| test_actuators.Thermal.test_thm_02_set_merges_only_the_selected_records | PASS | 51 |  |
+| test_actuators.Thermal.test_thm_03_range_checks_happen_before_the_wire | PASS | 52 |  |
+| test_actuators.Thermal.test_thm_04_lengths | PASS | 51 |  |
+| test_actuators.Thermal.test_thm_05_exp_refusal_is_a_data_error | PASS | 51 |  |
+| test_actuators.Thermal.test_thm_06_a_short_or_masked_reply_is_rejected | PASS | 51 |  |
+| test_actuators.Thermal.test_thm_10_heater_manual_set_and_off | FAIL | 51 | b'\x00\x00\x00\x00\x00\x00\x00\x00' != b'\x00\x00\xa8\x00\x00\x00\x00\x00' |
+| test_actuators.Thermal.test_thm_11_ir_manual_and_stop | FAIL | 51 | 0 != 138 |
+| test_actuators.Thermal.test_thm_12_request_shape_is_validated_before_the_wire | PASS | 52 |  |
+| test_actuators.Thermal.test_thm_13_exp_refusals | PASS | 51 |  |
+| test_actuators.Thermal.test_thm_13b_profile_owner_refuses_manual_commands | PASS | 51 |  |
+| test_actuators.Thermal.test_thm_15_silent_exp_returns_the_uart_error | FAIL | 51 |   reply:   a5 01 15 08 00 00 00 00 00 00 00 00 00 3e 31 |
+| test_console.Console.test_con_02_bad_syntax_is_rejected | PASS | 57 |  |
+| test_console.Console.test_con_03_json_schema_and_error_encoding | PASS | 52 |  |
+| test_console.Console.test_con_04_parity_with_wire | PASS | 54 |  |
+| test_console.Console.test_con_05_raw_reaches_the_same_dispatcher | PASS | 51 |  |
+| test_console.Console.test_con_06_text_reply_starts_ok_or_error | PASS | 52 |  |
+| test_console.Console.test_con_07_request_limit | PASS | 51 |  |
+| test_console.Console.test_con_09_socket_mode_is_0600 | PASS | 50 |  |
+| test_console.Console.test_con_10_simultaneous_rs422_and_console_load | PASS | 139 |  |
+| test_console.Console.test_con_11_leading_zero_numbers_are_octal | FAIL | 51 | False is not true : {'ok': False, 'error': 'invalid command or arguments'} |
+| test_data_xfer.DataTransfer.test_dat_01_list_counts | PASS | 76 |  |
+| test_data_xfer.DataTransfer.test_dat_02_mark_filter_and_strict_payload_length | PASS | 82 |  |
+| test_data_xfer.DataTransfer.test_dat_03_select_metadata_layout | PASS | 77 |  |
+| test_data_xfer.DataTransfer.test_dat_04_full_download_matches_for_every_file | PASS | 167 |  |
+| test_data_xfer.DataTransfer.test_dat_04b_zero_byte_file_has_zero_chunks | PASS | 76 |  |
+| test_data_xfer.DataTransfer.test_dat_05_chunk_size_limits | PASS | 351 |  |
+| test_data_xfer.DataTransfer.test_dat_06_get_requires_a_live_selection | PASS | 77 |  |
+| test_data_xfer.DataTransfer.test_dat_07_chunk_index_out_of_range | PASS | 78 |  |
+| test_data_xfer.DataTransfer.test_dat_08_select_argument_errors | PASS | 76 |  |
+| test_data_xfer.DataTransfer.test_dat_09_length_rules_are_exact | PASS | 77 |  |
+| test_data_xfer.DataTransfer.test_dat_10_mark_rules | PASS | 76 |  |
+| test_data_xfer.DataTransfer.test_dat_11_delete_removes_file_and_clears_selection | PASS | 76 |  |
+| test_data_xfer.DataTransfer.test_dat_12_active_day_file_cannot_be_deleted | PASS | 76 |  |
+| test_data_xfer.DataTransfer.test_dat_12b_delete_argument_errors | PASS | 76 |  |
+| test_data_xfer.DataTransfer.test_dat_13_changed_size_requires_relist | PASS | 80 |  |
+| test_data_xfer.DataTransfer.test_dat_14_console_shares_the_selection | PASS | 77 |  |
+| test_data_xfer.DataTransfer.test_dat_15_unreadable_file_after_selection | PASS | 76 |  |
+| test_data_xfer.DataTransfer.test_dat_16_console_v12_layout_and_max_chunk | PASS | 84 |  |
+| test_data_xfer.DataTransfer.test_dat_17_categories_hk_images_lwl_pc | PASS | 83 |  |
+| test_debug.Handoff.test_dbg_02_handoff_acks_then_exits_and_starts_getty | PASS | 2021 |  |
+| test_debug.Shell.test_dbg_01_bad_handoff_frames_are_rejected | PASS | 51 |  |
+| test_debug.Shell.test_shl_01_echo | PASS | 52 |  |
+| test_debug.Shell.test_shl_02_exit_signal_and_missing_command | PASS | 54 |  |
+| test_debug.Shell.test_shl_02b_stderr_is_captured | PASS | 51 |  |
+| test_debug.Shell.test_shl_03_output_truncated_at_20480 | PASS | 75 |  |
+| test_debug.Shell.test_shl_04_command_length_limits | PASS | 57 |  |
+| test_debug.Shell.test_shl_05_cd_does_not_persist | PASS | 52 |  |
+| test_debug.Shell.test_shl_06_binary_safe_start_byte_in_output | PASS | 51 |  |
+| test_debug.Shell.test_shl_07_long_command_delays_other_commands | PASS | 1053 |  |
+| test_exp_camera.ExpCamera.test_exp_camera_config_capture_and_fresh_point | PASS | 54 |  |
+| test_exp_camera.ExpCamera.test_exp_camera_program_address_reports_restart | PASS | 52 |  |
+| test_exp_camera.ExpCamera.test_minimum_pi_pairs_configure_start_and_stop_independently | PASS | 56 |  |
+| test_exp_camera.ExpCamera.test_monitor_interval_gateway_and_per_camera_readback | PASS | 53 |  |
+| test_exp_camera.ExpCamera.test_monitor_minimum_is_forwarded_without_publishing_image | PASS | 54 |  |
+| test_framing.Framing.test_frm_01_ping_exact_bytes | PASS | 50 |  |
+| test_framing.Framing.test_frm_02_bad_crc_discarded_and_link_recovers | PASS | 1052 |  |
+| test_framing.Framing.test_frm_03_garbage_before_start_is_ignored | PASS | 50 |  |
+| test_framing.Framing.test_frm_04_crc_over_header_is_rejected | PASS | 1052 |  |
+| test_framing.Framing.test_frm_05_max_length_decoded_then_command_length_rejected | PASS | 101 |  |
+| test_framing.Framing.test_frm_06_over_max_length_resets_decoder | PASS | 551 |  |
+| test_framing.Framing.test_frm_07_stalled_frame_is_dropped | PASS | 3852 |  |
+| test_framing.Framing.test_frm_08_two_frames_in_one_write | PASS | 51 |  |
+| test_framing.Framing.test_frm_09_slow_sender_within_timeout | PASS | 1651 |  |
+| test_framing.Framing.test_frm_11_start_byte_inside_payload | PASS | 351 |  |
+| test_framing.Framing.test_frm_12_every_reply_is_well_formed | PASS | 51 |  |
+| test_framing.Framing.test_frm_13_ping_soak | PASS | 129 |  |
+| test_icd_v12_audit.IcdV12Audit.test_all_31_implemented_commands_reject_wrong_lengths | PASS | 56 |  |
+| test_icd_v12_audit.IcdV12Audit.test_characterize_decoder_cap_and_timeout_scope | PASS | 2552 |  |
+| test_icd_v12_audit.IcdV12Audit.test_crc_reference_vectors | PASS | 50 |  |
+| test_icd_v12_audit.IcdV12Audit.test_data_metadata_chunks_mark_and_delete | PASS | 118 |  |
+| test_icd_v12_audit.IcdV12Audit.test_generic_ack_is_uptime_not_job_ticket | PASS | 52 |  |
+| test_icd_v12_audit.IcdV12Audit.test_native_get_response_envelopes | PASS | 80 |  |
+| test_icd_v12_audit.IcdV12Audit.test_pdf_inventory_and_missing_handlers | PASS | 52 |  |
+| test_icd_v12_audit.IcdV12Audit.test_power_and_sensor_report_selectors_and_caps | PASS | 53 |  |
+| test_icd_v12_audit.IcdV12Audit.test_serial_configuration_on_pty | PASS | 50 |  |
+| test_icd_v12_audit.IcdV12Audit.test_tm_get_missing_mlx_average_is_explicit | PASS | 50 |  |
+| test_icd_v12_contracts.IcdV12Contracts.test_icd12_adjustable_power_has_eight_byte_set | PASS | 52 |  |
+| test_icd_v12_contracts.IcdV12Contracts.test_icd12_all_sensor_selectors_and_invalid_sentinels | PASS | 51 |  |
+| test_icd_v12_contracts.IcdV12Contracts.test_icd12_camera_empty_get_and_aggregate_status | PASS | 115 |  |
+| test_icd_v12_contracts.IcdV12Contracts.test_icd12_console_native_and_extension_routes | PASS | 107 |  |
+| test_icd_v12_contracts.IcdV12Contracts.test_icd12_fluid_motor_and_experiment_ack_are_uptime | PASS | 51 |  |
+| test_icd_v12_contracts.IcdV12Contracts.test_icd12_power_mask_changes_only_selected_rails | PASS | 51 |  |
+| test_icd_v12_contracts.IcdV12Contracts.test_icd12_profile_native_get_and_selected_extension | PASS | 51 |  |
+| test_icd_v12_contracts.IcdV12Contracts.test_icd12_rejects_non_pdf_lengths_for_every_native_handler | PASS | 53 |  |
+| test_icd_v12_contracts.IcdV12Contracts.test_icd12_sys_info_self_test | PASS | 51 |  |
+| test_inventory.SourceDrift.test_inv_01_dispatch_table_matches_inventory | PASS | 51 |  |
+| test_inventory.SourceDrift.test_inv_02_help_lists_every_console_command | PASS | 54 |  |
+| test_mipi.CaptureScript.test_mip_01_no_argument_prints_usage | PASS | 4 |  |
+| test_mipi.CaptureScript.test_mip_02_media_ctl_command_lines | PASS | 170 |  |
+| test_mipi.CaptureScript.test_mip_03_scaler_follows_the_kernel_release | PASS | 1572 |  |
+| test_mipi.CaptureScript.test_mip_04_v4l2_command_lines | PASS | 168 |  |
+| test_mipi.CaptureScript.test_mip_05_output_file | PASS | 202 |  |
+| test_mipi.CaptureScript.test_mip_13a_script_always_exits_zero_even_when_both_tools_fail | PASS | 134 |  |
+| test_mipi.HardwarePath.test_mip_10_power_on_off | PASS | 5 |  |
+| test_mipi.HardwarePath.test_mip_11_route_every_board_and_sensor | PASS | 8818 |  |
+| test_mipi.HardwarePath.test_mip_12_capture_success_and_file_naming | PASS | 3881 |  |
+| test_mipi.HardwarePath.test_mip_13b_failures | PASS | 1236 |  |
+| test_mipi.HardwarePath.test_mip_13c_short_frame_is_rejected_before_png_conversion | PASS | 1234 |  |
+| test_mipi.HardwarePath.test_mip_13d_png_failure_retains_raw | PASS | 1294 |  |
+| test_mipi.HardwarePath.test_mip_14_route_readback_mismatch_stops_before_capture | PASS | 1105 |  |
+| test_mipi.HardwarePath.test_mip_15_argument_range | PASS | 13 |  |
+| test_mipi.HardwarePath.test_mip_16_hardware_lock | PASS | 5 |  |
+| test_mipi.HardwarePath.test_mip_17_capture_script_override | PASS | 1170 |  |
+| test_mipi.HardwarePath.test_mip_18_switching_boards_leaves_the_first_camera_powered | PASS | 2207 |  |
+| test_mipi.HardwarePath.test_mip_19_camera_led | PASS | 7 |  |
+| test_mipi.HardwarePath.test_mip_19b_missing_pwm_channel_is_exported | PASS | 3 |  |
+| test_mipi.ThroughTheConsole.test_mip_20_gui_shell_returns_the_result_as_json | PASS | 2064 |  |
+| test_mipi.ThroughTheConsole.test_mip_20b_gui_shell_timeout_kills_a_stalled_capture | PASS | 4028 |  |
+| test_mipi.ThroughTheConsole.test_mip_21_the_daemon_stays_responsive_during_a_capture | PASS | 6045 |  |
+| test_negative.Negative.test_neg_01_unimplemented_entries_return_documented_error | PASS | 142 |  |
+| test_negative.Negative.test_neg_01b_unknown_types_and_debug_range | PASS | 52 |  |
+| test_negative.Negative.test_neg_02_empty_payload_where_one_is_required | PASS | 53 |  |
+| test_negative.Negative.test_neg_03_max_length_garbage_payload_never_wedges_the_link | PASS | 2662 |  |
+| test_negative.Negative.test_neg_04_random_frames_seeded | PASS | 144 |  |
+| test_oracle.ExpFirmware.test_orc_01_reply_literals_the_obc_matches_on | PASS | 8 |  |
+| test_oracle.ExpFirmware.test_orc_02_wire_commands_registered | PASS | 8 |  |
+| test_oracle.ExpFirmware.test_orc_03_obc_commands_exist_in_the_daemon | PASS | 11 |  |
+| test_oracle.ExpFirmware.test_orc_04_firmware_limits_used_by_the_model | FAIL | 183 | Regex didn't match: 'define IR_HARD_MAX_DUTY_PCT\\s+25U' not found in '#include "interrupts.h"\n#inc |
+| test_oracle.ExpFirmware.test_orc_05_motor_rules_used_by_the_model | FAIL | 167 | 'actual_sps>255u ? 255u : m->actual_sps' not found in '#include "interrupts.h"\n#include "peripheral |
+| test_oracle.PduFirmware.test_orc_10_register_map_used_by_the_obc | PASS | 0 |  |
+| test_oracle.PduFirmware.test_orc_11_fake_follows_the_documented_rules | PASS | 0 |  |
+| test_pc.PcConfig.test_pc_10_pump_subops_are_not_available_on_pc_cfg | PASS | 51 |  |
+| test_pc.PcConfig.test_pc_11_length_rules | PASS | 51 |  |
+| test_pc.PcConfig.test_pc_12_same_handler_as_fld_cfg_for_other_subops | PASS | 51 |  |
+| test_pc.PcControl.test_pc_01_every_valid_request_maps_to_the_exp_command | PASS | 54 |  |
+| test_pc.PcControl.test_pc_02_invalid_requests_are_rejected_without_touching_the_exp | PASS | 52 |  |
+| test_pc.PcControl.test_pc_03_length_must_be_8 | PASS | 51 |  |
+| test_pc.PcControl.test_pc_04_exp_refusal_is_a_data_error | PASS | 51 |  |
+| test_pc.PcControl.test_pc_05_already_active_states_are_acknowledged | PASS | 51 |  |
+| test_pc.PcStatus.test_pc_23_trailing_text_after_the_byte_is_allowed | PASS | 50 |  |
+| test_pc.PcStatus.test_pc_24_no_payload_allowed_and_command_sent | FAIL | 51 | + ['pc_wire_stat'] |
+| test_pdu_power_status.PduPowerStatus.test_partial_feedback_and_offline_do_not_invent_validity | PASS | 11012 |  |
+| test_pdu_power_status.PduPowerStatus.test_trans_off_skips_tps_and_preserves_input_status | PASS | 4983 |  |
+| test_pdu_power_status.PduPowerStatus.test_trans_on_tps_error_keeps_temperature_and_rails | PASS | 15039 |  |
+| test_power_thermal_v12.PowerThermalV12.test_exp_pac_invalid_is_not_validated_by_healthy_flow | PASS | 52 |  |
+| test_power_thermal_v12.PowerThermalV12.test_exp_pac_valid_when_both_flow_sensors_fail | PASS | 51 |  |
+| test_power_thermal_v12.PowerThermalV12.test_power_v12_rejects_old_or_malformed_requests | PASS | 52 |  |
+| test_power_thermal_v12.PowerThermalV12.test_power_v12_reports_have_bounded_word_layout | PASS | 55 |  |
+| test_power_thermal_v12.PowerThermalV12.test_thermal_v12_length_reserved_and_crc_position | PASS | 50 |  |
+| test_reboot.ObcReboot.test_reboot_ack_precedes_execution_and_requests_are_deduplicated | PASS | 2027 |  |
+| test_reboot.ObcReboot.test_reboot_console_is_strict_and_matches_wire | PASS | 2029 |  |
+| test_reboot.ObcReboot.test_reboot_wire_rejects_missing_wrong_and_extra_key | PASS | 1021 |  |
+| test_sensor_v12.SensorV12.test_sensor_01_get_and_console_parity | PASS | 54 |  |
+| test_sensor_v12.SensorV12.test_sensor_02_set_one_sensor_and_verify_coefficients | PASS | 252 |  |
+| test_sensor_v12.SensorV12.test_sensor_03_reject_combined_mask_reserved_and_wrong_lengths | PASS | 51 |  |
+| test_sensor_v12.SensorV12.test_sensor_04_failed_apply_is_not_successful_ack | PASS | 151 |  |
+| test_sensor_v12.SensorV12.test_sensor_05_native_status_data_and_missing_sample | PASS | 51 |  |
+| test_system_power.GuiState.test_con_07_gui_state_keys_and_pdu_block | PASS | 5084 |  |
+| test_system_power.GuiState.test_con_07b_pdu_goes_null_when_silent | PASS | 6063 |  |
+| test_system_power.PowerEnable.test_exp_run_text_console_omits_duplicate_hex | PASS | 54 |  |
+| test_system_power.PowerEnable.test_pdu_bootloader_accepts_key_and_then_goes_offline | PASS | 53 |  |
+| test_system_power.PowerEnable.test_pdu_fault_clear_console_and_rs422 | PASS | 54 |  |
+| test_system_power.PowerEnable.test_pdu_heartbeat_console_and_rs422 | PASS | 55 |  |
+| test_system_power.PowerEnable.test_pen_01_get_all_boards | FAIL | 53 |   reply:   a5 ff 03 00 00 ff ff |
+| test_system_power.PowerEnable.test_pen_02_bad_boards_and_lengths | PASS | 52 |  |
+| test_system_power.PowerEnable.test_pen_03_select_rules | PASS | 52 |  |
+| test_system_power.PowerEnable.test_pen_04_every_obc_output_switches_its_led | PASS | 72 |  |
+| test_system_power.PowerEnable.test_pen_05_camera_off_also_disables_its_i2c_switch | PASS | 53 |  |
+| test_system_power.PowerEnable.test_pen_06_obc_multiple_outputs_in_one_request | PASS | 53 |  |
+| test_system_power.PowerEnable.test_pen_07_obc_led_missing_is_reported_as_failed | PASS | 52 |  |
+| test_system_power.PowerEnable.test_pen_10_pdu_vout_needs_a_setpoint | PASS | 52 |  |
+| test_system_power.PowerEnable.test_pen_11_pdu_sequence | PASS | 54 |  |
+| test_system_power.PowerEnable.test_pen_12_pdu_down_is_a_hardware_error | FAIL | 52 |   reply:   a5 01 32 07 00 05 02 00 03 00 00 00 f5 98 |
+| test_system_power.PowerEnable.test_pen_20_exp_switching_and_force | PASS | 53 |  |
+| test_system_power.PowerEnable.test_pen_21_exp_unreachable | PASS | 52 |  |
+| test_system_power.PowerEnable.test_pen_22_exp_readback_clears_missing_uart_ack | PASS | 52 |  |
+| test_system_power.PowerEnable.test_pen_23_exp_all_uses_one_mcu_command | PASS | 53 |  |
+| test_system_power.PowerStatus.test_pst_01_pdu_values_and_flags | FAIL | 52 | 28 != 31 |
+| test_system_power.PowerStatus.test_pst_02_unavailable_current_clears_its_flag | FAIL | 52 | 8 != 0 |
+| test_system_power.PowerStatus.test_pst_03_local_filter_selects_records | PASS | 52 |  |
+| test_system_power.PowerStatus.test_pst_04_invalid_board_or_mask | PASS | 52 |  |
+| test_system_power.PowerStatus.test_pst_05_pdu_down_reports_everything_unavailable | FAIL | 52 | + (0, 65535) |
+| test_system_power.PowerStatus.test_pst_10_obc_rails_and_controls | PASS | 955 |  |
+| test_system_power.PowerStatus.test_pst_11_exp_controls_without_pac_data | FAIL | 52 | 0 != 19 |
+| test_system_power.PowerStatus.test_pst_12_pdu_poll_does_not_interfere | PASS | 60 |  |
+| test_system_power.Rtc.test_rtc_01_get | PASS | 52 |  |
+| test_system_power.Rtc.test_rtc_03_bad_lengths | PASS | 52 |  |
+| test_system_power.RtcSandbox.test_set_and_read_without_changing_host_clock | PASS | 1020 |  |
+| test_system_power.SysInfo.test_sys_01_layout_and_online_boards | FAIL | 52 | 5 != 7 |
+| test_system_power.SysInfo.test_sys_02_payload_not_allowed | PASS | 51 |  |
+| test_system_power.SysInfo.test_sys_03_pdu_offline | FAIL | 51 | 5 != 6 |
+| test_system_power.SysInfo.test_sys_04_exp_offline_or_unparsable | PASS | 52 |  |
+| test_system_power.SysInfo.test_sys_05_pdu_identity_must_match | FAIL | 52 | b'\x00\x01\x00' != b'\x02\x03\x07' |
+| test_system_power.Vout.test_vout_01_get_before_any_setpoint | PASS | 52 |  |
+| test_system_power.Vout.test_vout_02_set_programs_pdu_and_reads_back | PASS | 52 |  |
+| test_system_power.Vout.test_vout_03_range | PASS | 53 |  |
+| test_system_power.Vout.test_vout_04_length_rules | PASS | 51 |  |
+| test_system_power.Vout.test_vout_05_pdu_down | FAIL | 51 |   reply:   a5 01 02 08 00 20 4e 00 00 00 00 3d 00 fb d6 |
+| test_system_power.Vout.test_vout_06_pdu_rejects_value | PASS | 51 |  |
+| test_system_power.Vout.test_vout_07_identity_is_checked_before_a_write | PASS | 52 |  |
+| test_telemetry.ObcTelemetry.test_tm_01_all_valid | PASS | 51 |  |
+| test_telemetry.ObcTelemetry.test_tm_02_partial_validity_zeroes_invalid_fields | PASS | 1053 |  |
+| test_telemetry.ObcTelemetry.test_tm_03_cache_retained_when_file_disappears | PASS | 2754 |  |
+| test_telemetry.ObcTelemetry.test_tm_03b_cached_sample_expires_after_30_s | PASS | 4259 |  |
+| test_telemetry.ObcTelemetry.test_tm_04_length_must_be_zero | PASS | 852 |  |
+| test_telemetry.ObcTelemetry.test_tm_05_tm_get_v12 | PASS | 1551 |  |
+| test_telemetry.ObcTelemetry.test_tm_06_tm_cfg_not_implemented | PASS | 51 |  |
+| test_telemetry.ObcTelemetryFromColdStart.test_tm_08_rejected_snapshots_give_data_error | PASS | 14058 |  |
+| test_telemetry.Ping.test_ping_01_uptime_monotonic | PASS | 1151 |  |
+| test_telemetry.Ping.test_ping_02_payload_rejected | PASS | 50 |  |
+| test_telemetry.TmGetV12.test_cached_exp_fields_units_and_console_decoder | PASS | 52 |  |
+| test_telemetry.TmGetV12.test_exp_expiration_is_not_zero_and_does_not_hide_obc | PASS | 51 |  |
+| test_thp.Thp.test_thp_01_heater_get_returns_the_live_record | PASS | 51 |  |
+| test_thp.Thp.test_thp_02_heater_set_is_applied_and_echoed | PASS | 51 |  |
+| test_thp.Thp.test_thp_03_ir_requires_configuration_before_get | PASS | 51 |  |
+| test_thp.Thp.test_thp_04_wire_shape_rules_are_enforced_by_the_obc | PASS | 51 |  |
+| test_thp.Thp.test_thp_05_length_must_be_zero_or_32 | PASS | 51 |  |
+| test_thp.Thp.test_thp_06_exp_refusal_is_a_data_error | PASS | 53 |  |
+| test_thp.Thp.test_thp_07_mismatched_echo_is_rejected | PASS | 51 |  |
+| test_thp.Thp.test_thp_08_unparsable_exp_replies | PASS | 51 |  |
+| test_thp.Thp.test_thp_10_console_heater_set_builds_the_expected_frame | PASS | 51 |  |
+| test_thp.Thp.test_thp_11_console_ir_set_and_get | PASS | 52 |  |
+| test_thp.Thp.test_thp_12_console_rejects_out_of_range_before_the_wire | PASS | 70 |  |
+| test_thp.Thp.test_thp_13_hex_is_accepted_for_unsigned_but_not_signed_fields | PASS | 52 |  |
+| test_thp.Thp.test_thp_14_gains_are_ieee754_little_endian | PASS | 51 |  |
+| test_thp.ThpCtl.test_thp_20_heater_status_is_disabled_and_configured | PASS | 51 |  |
+| test_thp.ThpCtl.test_thp_21_heater_start_stop_cycle | PASS | 51 |  |
+| test_thp.ThpCtl.test_thp_22_running_profile_refuses_reconfiguration | PASS | 51 |  |
+| test_thp.ThpCtl.test_thp_23_resume_needs_an_error_profile | PASS | 51 |  |
+| test_thp.ThpCtl.test_thp_24_heater_start_refused_without_power_or_with_bad_sensors | PASS | 51 |  |
+| test_thp.ThpCtl.test_thp_25_ir_needs_a_configured_profile | PASS | 51 |  |
+| test_thp.ThpCtl.test_thp_26_only_one_ir_channel_runs_at_a_time | PASS | 52 |  |
+| test_thp.ThpCtl.test_thp_27_selector_rules_are_checked_before_the_wire | PASS | 51 |  |
+| test_thp.ThpCtl.test_thp_28_length_must_be_zero_or_one | PASS | 51 |  |
+| test_thp.ThpCtl.test_thp_29_bad_mcu_replies_are_rejected | PASS | 51 |  |
+| test_thp.ThpCtl.test_thp_30_console_builds_selector_and_decodes_status | PASS | 54 |  |
+| test_thp.ThpCtl.test_thp_31_console_rejects_bad_selectors_before_the_wire | PASS | 57 |  |
+| test_uvc_pwm.UvcPwm.test_profile_pwm_lights_capture_then_turns_off | PASS | 1048 |  |

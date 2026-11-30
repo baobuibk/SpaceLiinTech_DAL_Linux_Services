@@ -29,6 +29,16 @@ static bool saved_valid;
 static uint32_t saved_boot, saved_object;
 static unsigned saved_type, saved_source;
 static char saved_file[160];
+static struct { uint32_t boot, object; } image_saved[2];
+
+bool exp_data_image_saved(unsigned camera, uint32_t boot, uint32_t object)
+{
+    pthread_mutex_lock(&saved_lock);
+    bool found = camera < 2 && object && image_saved[camera].boot == boot &&
+                 image_saved[camera].object == object;
+    pthread_mutex_unlock(&saved_lock);
+    return found;
+}
 
 int exp_data_last_saved_json(char *output, size_t output_size)
 {
@@ -228,6 +238,16 @@ static int save_object(const descriptor_t *d, const char *path)
     return -1;
 }
 
+/* A 36-bit word fits in seven base-36 digits, including its leading zeroes. */
+static void put_base36_7(char *out, uint64_t value)
+{
+    static const char digits[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    for (int i = 6; i >= 0; --i) {
+        out[i] = digits[value % 36];
+        value /= 36;
+    }
+}
+
 static int collect(const HkExpInventory *inventory)
 {
     char line[96], reply[1024], folder[640], path[640], name[80];
@@ -253,13 +273,17 @@ static int collect(const HkExpInventory *inventory)
         fprintf(stderr, "[EXP-DATA] cannot create destination %s: %s\n", folder, strerror(errno));
         return -1;
     }
-    if (d.type == 3)
-        snprintf(name, sizeof(name), "EXP_C%u_B%08X_O%08X_E%u.bin",
-                 d.source, d.boot, d.object, d.encoding);
-    else snprintf(name, sizeof(name), "EXP_B%08X_O%08X.bin", d.boot, d.object);
+    name[0] = d.type == 1 ? 'L' : d.type == 2 ? 'P' : d.source == 0 ? 'A' : 'B';
+    put_base36_7(name + 1, ((uint64_t)d.boot << 4) | (d.encoding >> 4));
+    put_base36_7(name + 8, ((uint64_t)d.object << 4) | (d.encoding & 15));
+    memcpy(name + 15, ".bin", 5);
     if (snprintf(path, sizeof(path), "%s/%s", folder, name) >= (int)sizeof(path) ||
         save_object(&d, path)) return -1;
     pthread_mutex_lock(&saved_lock);
+    if (d.type == 3) {
+        image_saved[d.source].boot = d.boot;
+        image_saved[d.source].object = d.object;
+    }
     saved_boot = d.boot;
     saved_object = d.object;
     saved_type = d.type;
@@ -312,6 +336,7 @@ int exp_data_service_start(void)
 {
     pthread_mutex_lock(&saved_lock);
     saved_valid = false;
+    memset(image_saved, 0, sizeof(image_saved));
     pthread_mutex_unlock(&saved_lock);
     const char *enable = getenv("DAL_EXP_DATA_ENABLE");
     if (enable && !strcmp(enable, "0")) return 0;

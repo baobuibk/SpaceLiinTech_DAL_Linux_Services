@@ -35,6 +35,8 @@ impl Sub {
                 "Heaters",
                 "IR Camera",
                 "Sensors",
+                "Dosing",
+                "Flow sensors",
             ],
             Sub::Pdu => &["Overview"],
         }
@@ -53,6 +55,8 @@ impl Sub {
             (Sub::Exp, 6) => EXP_PC,
             (Sub::Exp, 7) => EXP_HEATER,
             (Sub::Exp, 8) => EXP_CAMERA,
+            (Sub::Exp, 10) => crate::dose::CONTROLS,
+            (Sub::Exp, 11) => crate::flow::CONTROLS,
             (Sub::Exp, _) => EXP_SENSORS,
             (Sub::Pdu, _) => PDU,
         }
@@ -145,6 +149,10 @@ pub static OBC_MAIN: &[Control] = &[
     ),
 ];
 
+pub fn mipi_controls_start() -> usize {
+    OBC_CAM.partition_point(|control| control.group != "MIPI cameras")
+}
+
 pub static OBC_CAM: &[Control] = &[
     c("USB cameras", "obc.usb0", "USB cam 1 power", Kind::Toggle, "Port power switch (U10/U20/U40) plus U32 route."),
     c("USB cameras", "obc.usb1", "USB cam 2 power", Kind::Toggle, ""),
@@ -152,11 +160,13 @@ pub static OBC_CAM: &[Control] = &[
     c("USB cameras", "obc.usb3", "USB cam 4 power", Kind::Toggle, ""),
     c("USB cameras", "obc.usb_sel", "Capture camera", Kind::Choice(&["Cam 1", "Cam 2", "Cam 3", "Cam 4"]), "Camera used by Capture JPEG."),
     c("USB cameras", "obc.led_pwm", "Capture LED PWM", step(0, 100, 10, "%"), "Saved in the selected camera's UVC profile. Capture applies this duty, then turns the LED off."),
+    c("UVC params", "obc.usb_exposure", "Exposure absolute", step(1, 5000, 1, "×100 µs"), "Manual exposure time. 157 equals 15.7 ms."),
+    c("UVC params", "obc.usb_focus", "Focus absolute", step(1, 1023, 1, ""), "Manual lens position in camera units."),
+    c("UVC params", "obc.usb_params_set", "Set UVC params", Kind::Action, "Apply manual exposure and focus to the selected camera and read both values back."),
     c("USB cameras", "obc.capture", "Capture JPEG", Kind::Action, "usb_cam: MJPG frame saved in /home/bee/data/images/usb. Camera must be powered."),
     c("MIPI cameras", "obc.mipi_sel", "MIPI camera", Kind::Choice(&["Camera 1", "Camera 2"]), "Selects the camera board (sel_mipicam_on2_off1 low = 1, high = 2)."),
     c("MIPI cameras", "obc.mipi_sensor", "Sensor", Kind::Choice(&["Sensor 0", "Sensor 1", "Sensor 2", "Sensor 3"]), "AR2020 sensor slot on the selected camera. Remembered per camera."),
     c("MIPI cameras", "obc.mipi_power", "Power (selected)", Kind::Toggle, "pow_mipicam_N and en_i2c_mipicam_N of the selected camera."),
-    c("MIPI cameras", "obc.mipi_route", "Apply route", Kind::Action, "Isolates the other I2C branch, powers the camera, sets the select line and verifies both switch readbacks."),
     c("MIPI cameras", "obc.mipi_capture", "Capture PNG", Kind::Action, "Applies the route, captures 5120x3840 BG10 RAW, then saves a full-resolution PNG. Both files are retained."),
 ];
 
@@ -173,7 +183,7 @@ pub static EXP_MAIN: &[Control] = &[
         "exp.power_all_off",
         "All rails OFF",
         Kind::Action,
-        "Refused while consumers (heaters, IR, pumps, motors) own a rail.",
+        "Owned rails require CANCEL / FORCE OFF confirmation.",
     ),
     c(
         "Switched rails",
@@ -247,9 +257,9 @@ pub static EXP_MAIN: &[Control] = &[
         "Open the timed CANCEL/FIRE confirmation for the selected wire. Configure it on the Burn wire page first.",
     ),
     c(
-        "Experiment",
+        "Reset",
         "exp.reset",
-        "Reset EXP MCU",
+        "Reset EXP",
         Kind::Danger,
         "Send a software reset to the EXP SAMV71. Read status after startup to verify recovery.",
     ),
@@ -421,21 +431,14 @@ pub static EXP_MOTOR: &[Control] = &[
         "exp.motor",
         "MOTOR rail",
         Kind::Toggle,
-        "power_motor_on / _off. Refused while a motor runs.",
-    ),
-    c(
-        "Driver setup",
-        "exp.drv_detect",
-        "Detect DRV8910",
-        Kind::Action,
-        "Probes the driver. Needs MOTOR rail ON.",
+        "Shared MOTOR rail. Owned rails require FORCE OFF confirmation.",
     ),
     c(
         "Driver setup",
         "exp.drv_init",
         "Initialize driver",
         Kind::Action,
-        "drv8910_init. Needs a detected driver.",
+        "Initialize the DRV8910 after turning on the MOTOR rail.",
     ),
     c(
         "Driver setup",
@@ -449,7 +452,7 @@ pub static EXP_MOTOR: &[Control] = &[
         "exp.drv_fault_clear",
         "Clear faults",
         Kind::Action,
-        "drv8910_fault_clear",
+        "Clear the shared DRV8910 fault latch when all motor outputs are off.",
     ),
     c(
         "Driver setup",
@@ -710,7 +713,7 @@ pub static EXP_IR: &[Control] = &[
         "exp.ir0.set_duty",
         "Set Duty",
         Kind::Action,
-        "Apply only duty. Zero turns off; setting duty while OFF does not turn on.",
+        "Apply duty without starting the LED or restarting its timer. Use IR OFF to switch off.",
     ),
     c(
         "IR 0",
@@ -740,6 +743,7 @@ pub static EXP_IR: &[Control] = &[
         Kind::Action,
         "Apply only On time.",
     ),
+    c("IR 0", "exp.ir0.set_all", "Set config", Kind::Action, "Apply all four settings together."),
     c(
         "IR 0",
         "exp.ir0.on",
@@ -787,7 +791,7 @@ pub static EXP_IR: &[Control] = &[
         "exp.ir1.set_duty",
         "Set Duty",
         Kind::Action,
-        "Apply only duty. Zero turns off; setting duty while OFF does not turn on.",
+        "Apply duty without starting the LED or restarting its timer. Use IR OFF to switch off.",
     ),
     c(
         "IR 1",
@@ -817,6 +821,7 @@ pub static EXP_IR: &[Control] = &[
         Kind::Action,
         "Apply only On time.",
     ),
+    c("IR 1", "exp.ir1.set_all", "Set config", Kind::Action, "Apply all four settings together."),
     c(
         "IR 1",
         "exp.ir1.on",
@@ -844,22 +849,21 @@ pub static EXP_CAMERA: &[Control] = &[
     c("Camera", "exp.cam_sel", "Camera", Kind::Choice(&["Camera 0", "Camera 1"]), "Fixed camera/LED pair."),
     c("Config", "exp.cam_model", "Sensor model", Kind::Choice(&["MLX90640", "MLX90642"]), "Must match the fitted sensor."),
     c("Config", "exp.cam_addr", "I2C address", step(8,119,1,"dec"), "Draft sensor address in decimal."),
-    c("Config", "exp.cam_format", "Pixel format", Kind::Choice(&["int16", "float32"]), "int16 is 1/50 C; float32 is Celsius."),
+    c("Config", "exp.cam_format", "Pixel format", Kind::Choice(&["int16", "float32"]), "int16 is 1/50 °C; float32 is Celsius."),
     c("Config", "exp.cam_hz", "Refresh rate", Kind::Choice(&["2 Hz","4 Hz","8 Hz","16 Hz"]), "Sensor refresh rate; independent of monitor sampling interval."),
     c("Config", "exp.cam_emiss", "Emissivity", step(100,1000,10,"milli"), "100-1000 means 0.100-1.000."),
     c("Config", "exp.cam_apply", "Apply config", Kind::Action, "Send and persist sensor config. Initialize again afterward."),
-    c("Config", "exp.cam_address_set", "Change I2C address", Kind::Danger, "Program EEPROM on the isolated I2C branch; follow EXP restart instructions."),
-    c("Config", "exp.cam_buffer_on", "I2C enable", Kind::Action, "Enable this camera branch. Both enabled branches require verified distinct addresses."),
+    c("Config", "exp.cam_buffer_on", "I2C enable", Kind::Action, "Enable this camera branch. Both branches can stay enabled with distinct configured addresses and no pending address restart."),
     c("Config", "exp.cam_buffer_off", "I2C disable", Kind::Action, "Disable this camera branch."),
     c("Config", "exp.cam_init", "Initialize camera", Kind::Action, "Load calibration and apply sensor settings."),
     c("Config", "exp.cam_status", "Read status", Kind::Action, "Read actual sensor and temperature-control status."),
     c("Capture image", "exp.cam_capture", "Capture", Kind::Action, "Capture a thermal frame and hand it to PSRAM storage; OBC downloads it."),
     c("Temperature control", "exp.cam_pi_point", "Point (x,y)", Kind::Action, "Edit the exact feedback pixel: x=0-31, y=0-23. Set config sends it to EXP."),
-    c("Temperature control", "exp.cam_pi_target", "Target temp", step(0,300,1,"C"), "Draft target for the configured feedback point."),
-    c("Temperature control", "exp.cam_pi_cutoff", "Overtemp", step(1,327,1,"C"), "Full-frame maximum cutoff; must exceed target."),
+    c("Temperature control", "exp.cam_pi_target", "Target temp", step(0,300,1,"°C"), "Draft target for the configured feedback point."),
+    c("Temperature control", "exp.cam_pi_cutoff", "Overtemp", step(1,327,1,"°C"), "Full-frame maximum cutoff; must exceed target."),
     c("Temperature control", "exp.cam_pi_max", "PI max duty", step(1,100,1,"%"), "Maximum automatic duty, within the applied LED limit."),
-    c("Temperature control", "exp.cam_pi_kp", "PI Kp", step(0,1000000,1,"milli"), "1000 means 1.000 percent per degree C."),
-    c("Temperature control", "exp.cam_pi_ki", "PI Ki", step(0,1000000,1,"milli"), "10 means 0.010 percent per degree C per second."),
+    c("Temperature control", "exp.cam_pi_kp", "PI Kp", step(0,1000000,1,"milli"), "1000 means 1.000 percent per °C."),
+    c("Temperature control", "exp.cam_pi_ki", "PI Ki", step(0,1000000,1,"milli"), "10 means 0.010 percent per °C per second."),
     c("Temperature control", "exp.cam_pi_set", "Set config", Kind::Action, "Send point and PI draft to EXP; no heating starts. Stop control before changing configuration."),
     c("Temperature control", "exp.cam_pi_start", "Start", Kind::Action, "Start immediately using confirmed EXP config, not the current draft. Enable 12V_EXP and initialize first."),
     c("Temperature control", "exp.cam_pi_stop", "Stop", Kind::Action, "Stop this pair's LED immediately; the other pair and monitor continue."),
@@ -874,32 +878,25 @@ pub static EXP_BURN: &[Control] = &[
         "Configuration and arm apply to this wire.",
     ),
     c(
-        "PWM / timing",
-        "exp.burn_duty",
-        "PWM duty",
-        step(1, 100, 1, "%"),
-        "Persisted duty for the selected wire.",
+        "Power",
+        "exp.motor",
+        "Motor power",
+        Kind::Toggle,
+        "Shared MOTOR 12 V rail for both burn wires and motors. Enable before Burn request; active consumers may refuse OFF.",
     ),
     c(
-        "PWM / timing",
+        "Timing",
         "exp.burn_time",
         "Burn time",
-        step(50, 1000, 10, "ms"),
-        "One PWM firing interval, 50–1000 ms.",
-    ),
-    c(
-        "Current limit",
-        "exp.burn_max_total_current",
-        "Max total current",
-        step(1, 3000, 10, "mA"),
-        "Absolute MOTOR 12 V rail current, including other loads; hard cap 3000 mA.",
+        step(50, 30000, 10, "ms"),
+        "ON duration, 50–30000 ms (default 5000 ms).",
     ),
     c(
         "Configuration",
         "exp.burn_apply",
         "Set config",
         Kind::Action,
-        "Persist duty, burn time and maximum total current through burn_cfg_set.",
+        "Save the selected wire duration on EXP.",
     ),
     c(
         "Operation",
@@ -919,25 +916,25 @@ pub static EXP_BURN: &[Control] = &[
 
 pub static PDU: &[Control] = &[
     c(
-        "Outputs",
-        "pdu.vout_en",
-        "VOUT enable",
-        Kind::Toggle,
-        "Coil 1. Needs a programmed setpoint; enabling also powers TRANS.",
-    ),
-    c(
-        "Outputs",
+        "Power",
         "pdu.trans_en",
-        "TRANS branch",
+        "TRANS VOL",
         Kind::Toggle,
         "Coil 2. Turning TRANS off also turns VOUT off.",
     ),
     c(
-        "Outputs",
+        "Power",
         "pdu.vout_set",
-        "VOUT setpoint",
+        "VOUT target",
         step(800, 20000, 100, "mV"),
         "Holding 40001: 800-20000 mV in 10 mV steps.",
+    ),
+    c(
+        "Power",
+        "pdu.vout_en",
+        "VOUT",
+        Kind::Toggle,
+        "Coil 1. Needs a programmed setpoint; enabling also powers TRANS.",
     ),
     c(
         "Faults",
@@ -946,55 +943,7 @@ pub static PDU: &[Control] = &[
         Kind::Action,
         "FSW writes PDU coil 3. A live eFuse fault must clear first.",
     ),
-    c(
-        "Mode",
-        "pdu.mode",
-        "Mode request",
-        Kind::Choice(&["NORMAL", "MANUAL"]),
-        "Holding 40030: 0 NORMAL, 1 MANUAL.",
-    ),
-    c(
-        "Mode",
-        "pdu.retry",
-        "Immediate retry",
-        Kind::Action,
-        "Holding 40030 = 4. Leaves ERROR mode if the fault is gone.",
-    ),
-    c(
-        "Mode",
-        "pdu.temp_limit",
-        "Temperature limit",
-        step(-40, 125, 5, "C"),
-        "Holding 40031, stored in EEPROM.",
-    ),
-    c(
-        "Heartbeat LED",
-        "pdu.heartbeat",
-        "Heartbeat enable",
-        Kind::Toggle,
-        "Coil 10. Affects the NORMAL pattern only.",
-    ),
-    c(
-        "Heartbeat LED",
-        "pdu.led_on",
-        "LED on period",
-        step(100, 5000, 100, "ms"),
-        "Holding 40020.",
-    ),
-    c(
-        "Heartbeat LED",
-        "pdu.led_off",
-        "LED off period",
-        step(100, 5000, 100, "ms"),
-        "Holding 40022.",
-    ),
-    c(
-        "Bootloader",
-        "pdu.bootloader",
-        "Enter bootloader",
-        Kind::Danger,
-        "Writes 0xB007 to the bootloader register. PDU stops until an image is uploaded.",
-    ),
+    c("Reset", "pdu.reset", "Reset PDU", Kind::Danger, "Restart the PDU application."),
 ];
 
 pub static EXP_PC: &[Control] = &[
@@ -1171,7 +1120,7 @@ pub static EXP_PC: &[Control] = &[
         "exp.pc_map_apply",
         "Apply valve map",
         Kind::Action,
-        "pc_cfg valve map V1 V2 V3 V4; persists on MCU.",
+        "exp_cfg valve map V1 V2 V3 V4; persists on MCU.",
     ),
     c(
         "PC valve mapping",
@@ -1185,7 +1134,7 @@ pub static EXP_PC: &[Control] = &[
         "exp.pc_pulse_apply",
         "Apply pulse",
         Kind::Action,
-        "pc_cfg valve pulse; 1–100 ms.",
+        "exp_cfg valve pulse; 1–100 ms.",
     ),
     c(
         "PC routes",
@@ -1221,7 +1170,7 @@ pub static EXP_PC: &[Control] = &[
         "exp.pc_route_apply",
         "Apply route",
         Kind::Action,
-        "pc_cfg route; stored on MCU for next state transition.",
+        "exp_cfg route; stored on MCU for next state transition.",
     ),
     c(
         "PC flow",
@@ -1235,7 +1184,7 @@ pub static EXP_PC: &[Control] = &[
         "exp.pc_flow_apply",
         "Apply flow sensor",
         Kind::Action,
-        "pc_cfg flow channel 0|1.",
+        "exp_cfg flow channel 0|1.",
     ),
     c(
         "PC flow",
@@ -1249,21 +1198,21 @@ pub static EXP_PC: &[Control] = &[
         "exp.pc_log_ms_apply",
         "Apply interval",
         Kind::Action,
-        "pc_cfg flow interval; affects next run.",
+        "exp_cfg flow interval; affects next run.",
     ),
     c(
         "PC policy",
         "exp.pc_datalog",
         "Datalog next run",
         Kind::Toggle,
-        "pc_cfg datalog on|off; PCLG objects remain on MCU until collected.",
+        "exp_cfg datalog on|off; PCLG objects remain on MCU until collected.",
     ),
     c(
         "PC policy",
         "exp.pc_resume",
         "Auto resume at boot",
         Kind::Toggle,
-        "pc_cfg resume 0|1; takes effect on next boot.",
+        "exp_cfg resume 0|1; takes effect on next boot.",
     ),
     c(
         "PC operation",
@@ -1581,7 +1530,7 @@ pub static EXP_HEATER: &[Control] = &[
         "exp.ht_target",
         "Target",
         step(-10000, 20000, 100, "cC"),
-        "Temperature in centi-degrees Celsius; 3000 = 30 C.",
+        "Temperature in centi-degrees Celsius; 3000 = 30 °C.",
     ),
     c(
         "Heater profile",
@@ -1851,7 +1800,7 @@ pub static OBC_DATA: &[Control] = &[
     c("3. Download", "obc.dat_download", "Download file", Kind::Action, "Read remaining chunks; save only after size and CRC32 verification"),
     c("3. Download", "obc.dat_cancel", "Pause download", Kind::Action, "Stop after any pending chunk; Download resumes"),
     c("4. Mark (optional)", "obc.dat_mark_value", "Mark value", step(0,254,1,""), "0 = unmarked; 1..254 = label; applies only on Mark selected"),
-    c("4. Mark (optional)", "obc.dat_mark", "Mark selected", Kind::Action, "dat_mrk: label the selected OBC file"),
+    c("4. Mark (optional)", "obc.dat_mrk", "Mark selected", Kind::Action, "dat_mrk: label the selected OBC file"),
     c("5. Finish", "obc.dat_deselect", "Deselect file", Kind::Action, "dat_des: release selection; local file is retained"),
     c("6. Delete (optional)", "obc.dat_delete", "Delete selected file", Kind::Danger, "Select and check the target first; deletes the selected file on OBC, then clears selection"),
 ];

@@ -1,52 +1,49 @@
-# DAL OBC flight software documentation
+# DAL OBC documentation
 
-This local site brings together the flight software architecture, host control
-paths, command register, revision 1.0 ICD, and ICD-to-console mapping. The
-[architecture and ICD coverage](flight-software-architecture.md) page compares
-all 43 revision 1.0 command rows with the current dispatcher.
+Operate DALTUI, inspect the flight software, and look up **ICD v1.2** frames
+from one place. The left menu groups documents by task; nested groups expand
+independently. Expand the current page in the left menu to find its main sections.
 
-## Operate the OBC
+## Choose a task
 
-- [Install deployed services](deployment.md) on the OBC.
-- [Use `dal` commands](dal-commands.md) to discover and read OBC housekeeping
-  values. The current command-line client covers the **OBC only**.
-- [Use the flight software](flight-software.md) through the local console or
-  binary RS422 link, including telemetry and file transfer commands.
-- [Xem log flight software](flight-software-logs.md) trên board bằng
-  `journalctl` và chọn mức chi tiết debug.
-- [Run DALTUI](daltui-running.md) with the host simulator, on the OBC, or from
-  an external computer over RS-422.
-- [Find a flight command's RS-422 frame](flight-command-register.md) in the
-  current console-to-binary command register.
-- [Map OBC GUI actions to RS-422](exp-gui-command-map.md), including the EXP
-  device command catalog.
+| Task | Open |
+| --- | --- |
+| Install or restart OBC services | [Deployment and services](deployment.md) |
+| Open DALTUI on OBC, Linux or Raspberry Pi | [Run DALTUI](daltui-running.md) |
+| Run the Windows client | [Windows terminal](daltui-windows.md) |
+| Download OBC files with their original names and folders | [File collection](obc-file-collection.md) |
+| Diagnose missing data or command failures | [Logs and troubleshooting](flight-software-logs.md) |
+| Monitor or configure EXP flow sensors | [Flow sensors](exp-flow-sensors.md) |
+| Find a console command | [Flight command register](flight-command-register.md) |
+| Find a native TC/TM frame | [ICD v1.2 command tables](icd1.2.md#tmtc-summary) |
+| Check implementation limits and remaining work | [Communication checklist](icd-v1p2-communication-checklist.md) |
 
-- [Thu thập file trên OBC](obc-file-collection.md): quy trình DALTUI, console và PC command client; tải về Pi/PC và kiểm tra CRC32.
+## How the documentation is organized
 
-## Hardware references
+- **Operations**: installation, DALTUI clients, file collection and logs.
+- **Flight software**: architecture, interfaces, command tools and verification.
+- **ICD v1.2**: source frame tables, payload definitions, console mapping,
+  supplementary DAL extensions and the dated compliance checklist.
+- **Hardware**: MPU/FPGA references and the separate RS-422 service review.
 
-- [icd1.2](icd1.2.md): source ICD v1.2 tables, 42 TC/TM commands, RS-422 frames and navigation links.
+Native PDF commands and DAL extensions are identified separately. An accepted
+command does not prove that the hardware completed it; inspect status, validity
+and completion results as described by the relevant guide.
 
-- [ICD v1.2 and console command mapping](icd-v1p2-console-mapping.md): native BME/IMU config and status, exact wire fields, and DALTUI operation.
+## Build or preview this site
 
-- [ICD v1.0 → v1.2 changes and migration TODO](icd-revision-changes.md): PDF differences, current implementation findings, and separate FSW/DALTUI checklists.
-
-- [BEE-DAL ICD revision 1.0](icd.md): editable RS-422 frame, command, telemetry,
-  and file transfer tables with noted source discrepancies.
-- [BEE-DAL payload ICD and console mapping](icd-console-mapping.md): every ICD
-  command paired with its current flight console command or marked missing.
-- [MPU and FPGA interface and programming](DAL_OBC_V110_MPU_FPGA_Design_and_Programming.md)
-- [RS-422 service review](RS422_Service_Review.md)
-
-## Build this site
-
-From `service/dal_obc_fsw`:
+Run from `service/dal_obc_fsw`:
 
 ```sh
-python3 -m pip install 'mkdocs>=1.6,<2'
+python3 -m pip install -r requirements-docs.txt
 mkdocs serve -f mkdocs.yml
 ```
 
-Use `mkdocs build -f mkdocs.yml` to generate static HTML in `build-mkdocs/`.
-The site uses MkDocs' Read the Docs theme. The ICD PDF is bundled under
-`docs/assets/icd/`.
+For a checked static build:
+
+```sh
+mkdocs build --strict -f mkdocs.yml
+```
+
+The output is `build-mkdocs/`. The active source reference is the bundled
+[BEE-DAL ICD v1.2 PDF](assets/icd/BEE-DAL_ICDr1p2_EE-TMTC.pdf).

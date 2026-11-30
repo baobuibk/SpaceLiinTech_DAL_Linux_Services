@@ -16,13 +16,29 @@ pub fn draw(f: &mut Frame, st: &State, sub: Sub, area: Rect) {
     );
 }
 
+pub fn draw_dose(f: &mut Frame, st: &State, area: Rect) {
+    draw_filtered(f, st, Sub::Exp, area, "DOSING CONTROL", |_| true, false);
+}
+
+pub fn draw_flow(f: &mut Frame, st: &State, area: Rect) {
+    draw_filtered(
+        f,
+        st,
+        Sub::Exp,
+        area,
+        "FLOW SENSOR CONTROL",
+        |_| true,
+        false,
+    );
+}
+
 pub fn draw_ir(f: &mut Frame, st: &State, area: Rect, channel: usize) {
     draw_filtered(
         f,
         st,
         Sub::Exp,
         area,
-        &format!("IR {channel} CONTROL"),
+        &format!("IR {channel} CONTROL · ICD {}",channel+1),
         |c| crate::controls::ir_field(c.id).is_some_and(|(i, _)| i == channel),
         false,
     );
@@ -54,7 +70,7 @@ pub fn draw_heater_manual(f: &mut Frame, st: &State, area: Rect) {
         st,
         Sub::Exp,
         area,
-        "HEATER MANUAL",
+        &format!("HEATER MANUAL · ICD {}",st.sim.exp.ht_sel+1),
         |c| c.group == "Heater manual",
         false,
     );
@@ -274,7 +290,9 @@ fn draw_filtered_channel(
             channel,
         );
         let camera = channel.unwrap_or(st.sim.exp.cam_sel);
-        if camera_buffer_redundant(c.id, st.sim.exp.camera[camera].buffer_enabled) {
+        if camera_buffer_redundant(c.id, st.sim.exp.camera[camera].buffer_enabled)
+            || st.sim.exp.flows.control_redundant(c.id)
+        {
             for span in &mut line.spans {
                 span.style = span.style.fg(Color::DarkGray);
             }
@@ -336,9 +354,7 @@ fn channel_value(st: &State, id: &str, channel: Option<usize>) -> Val {
     };
     let burn = st.sim.exp.burn_setup[i];
     match id {
-        "exp.burn_duty" => return Val::Num(burn.duty),
         "exp.burn_time" => return Val::Num(burn.burn_time_ms),
-        "exp.burn_max_total_current" => return Val::Num(burn.max_total_current_ma),
         _ => {}
     }
     let c = &st.sim.exp.camera[i];
@@ -380,6 +396,29 @@ fn row_value(
         _ if inactive => vec![txt("[ mode ]", Color::DarkGray)],
         _ if c.id == "exp.pc_name" && st.sim.exp.pc_target != 0 => {
             vec![txt("[ n/a ]", Color::DarkGray)]
+        }
+        _ if c.id == "exp.dose_all" => vec![txt("[ RUN ]", Color::Green)],
+        _ if matches!(c.id, "exp.dose_b1" | "exp.dose_b2" | "exp.dose_b3") => {
+            let index = c.id.as_bytes()[c.id.len() - 1] as usize - b'1' as usize;
+            let state = st
+                .sim
+                .exp
+                .dose
+                .status
+                .as_ref()
+                .map(|s| s.steps[index].as_str())
+                .unwrap_or("UNKNOWN");
+            let color = match state {
+                "DONE" => Color::LightBlue,
+                "ERROR" => Color::Red,
+                "RUNNING" => Color::Green,
+                "STOPPED" => Color::Yellow,
+                _ => Color::Magenta,
+            };
+            vec![
+                txt(format!("{state} "), color),
+                txt("[ RUN ]", Color::Green),
+            ]
         }
         (Kind::Toggle, Val::Bool(b)) => {
             vec![if b {
@@ -527,6 +566,46 @@ mod camera_interval_tests {
                 assert!(
                     matches!(channel_value(&st,"exp.cam_monitor_interval",Some(camera)), Val::Num(v) if v==expected)
                 );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod flow_dim_tests {
+    use super::*;
+    #[test]
+    fn redundant_flow_action_is_gray_and_both_rows_stay_visible() {
+        for applied in [Some(true), Some(false), None] {
+            let mut st = State::new();
+            st.tab = Tab::Exp;
+            st.page[Sub::Exp.idx()] = 11;
+            st.sim.exp.flows.channels[0].applied = applied;
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 35)).unwrap();
+            terminal.draw(|f| draw_flow(f, &st, f.area())).unwrap();
+            let buffer = terminal.backend().buffer();
+            for (label, redundant) in [
+                ("Enable sensor", applied == Some(true)),
+                ("Disable sensor", applied == Some(false)),
+            ] {
+                let row = buffer
+                    .content()
+                    .chunks(80)
+                    .find(|r| {
+                        r.iter()
+                            .map(|c| c.symbol())
+                            .collect::<String>()
+                            .contains(label)
+                    })
+                    .expect("action row stays visible");
+                let text = row.iter().map(|c| c.symbol()).collect::<String>();
+                let index = text.chars().position(|c| c == 'E' || c == 'D').unwrap();
+                let expected = if redundant {
+                    Color::DarkGray
+                } else {
+                    Color::White
+                };
+                assert_eq!(row[index].fg, expected, "{label} applied={applied:?}");
             }
         }
     }

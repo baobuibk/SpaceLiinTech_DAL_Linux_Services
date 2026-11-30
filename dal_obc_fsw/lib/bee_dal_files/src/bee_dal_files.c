@@ -232,7 +232,7 @@ static bool daily_csv_name(const char *name, const char *day)
 {
     size_t len = strlen(name);
     return len == 16 &&
-           (!memcmp(name, "HK0_", 4) || !memcmp(name, "HK1_", 4)) &&
+           (!memcmp(name, "HK0_", 4) || !memcmp(name, "HK1_", 4) || !memcmp(name, "HK2_", 4)) &&
            !memcmp(name + 4, day, 8) && !memcmp(name + 12, ".csv", 4);
 }
 

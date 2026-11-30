@@ -1,0 +1,51 @@
+./build-host/dal_obc_fsw --help >/dev/null
+./build-host/dal_flight_console --help >/dev/null
+./build-host/test_obc_reboot
+[OBC-REBOOT] accepted; reboot scheduled in 1000 ms
+[OBC-REBOOT] reboot submitted to systemd
+[OBC-REBOOT] accepted; reboot scheduled in 1000 ms
+[OBC-REBOOT] accepted; reboot scheduled in 1000 ms
+[OBC-REBOOT] request failed: No such file or directory; operator may retry
+[OBC-REBOOT] accepted; reboot scheduled in 1000 ms
+[OBC-REBOOT] reboot submitted to systemd
+[OBC-REBOOT] accepted; reboot scheduled in 1000 ms (simulation)
+[OBC-REBOOT] simulated reboot; no system command executed
+OBC reboot: privilege, ACK grace, argv, deduplication, cancellation, retry and simulation OK
+./build-host/test_obc_hk_wire
+OBC HK wire payload: OK
+./build-host/test_obc_snapshot
+OBC RAM snapshot parsing and age: OK
+./build-host/test_hk_csv_files
+[FILES] marks loaded: 0 entries
+[FILES] backend init: data_dir=/tmp/dal-obc-files-NFERIR max_hk=65536
+Three-category file listing and chunk read: OK
+./build-host/test_port_config
+port config OK
+./build-host/test_sensor_cfg
+sensor_cfg tests passed
+./build-host/test_tm_payload
+tm_get v1.2: offsets, scaling, signed values, sentinels and bounds OK
+./build-host/test_power_stat_v12
+power_stat v1.2 selectors, bounds, signed values and validity: OK
+python3 tests/test_exp_uart.py
+EXP UART command and chunked telemetry: OK
+python3 tests/test_flight_console.py
+Flight console socket, text/JSON, shell, and dispatch: OK
+python3 tests/test_exp_csp.py
+CSP worker, schema-6 snapshot, and nonblocking dispatch passed
+python3 tests/test_exp_csp_failover.py
+CSP CAN/RS485 failover and recovery: OK
+python3 tests/test_exp_uart_fallback.py
+CSP/UART fallback, offline state, and CAN recovery: OK
+python3 tests/test_exp_data.py
+...
+----------------------------------------------------------------------
+Ran 3 tests in 13.077s
+
+OK
+python3 tests/test_obc_collector.py
+OBC collector snapshot and HK0 CSV: OK
+python3 tests/test_rs422_socket.py
+RS-422 Unix socket framing, routing, and concurrent serial: OK
+python3 tests/test_quiet_housekeeping.py
+Verbose housekeeping filter and default trace: OK

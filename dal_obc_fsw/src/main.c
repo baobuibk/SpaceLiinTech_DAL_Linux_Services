@@ -208,27 +208,6 @@ static void watchdog_kick(uint32_t loop_tick)
         sd_notify(0, "WATCHDOG=1");
 }
 
-static void trigger_debug_getty(void)
-{
-    pid_t pid = fork();
-    if (pid < 0) {
-        fprintf(stderr, "[MAIN] fork() failed for systemctl start %s: %s\n",
-                DAL_OBC_DEBUG_GETTY_UNIT, strerror(errno));
-        return;
-    }
-    if (pid == 0) {
-        execlp("systemctl", "systemctl", "start", DAL_OBC_DEBUG_GETTY_UNIT, (char *)NULL);
-        _exit(127); /* only reached if execlp itself failed */
-    }
-
-    int status = 0;
-    waitpid(pid, &status, 0); /* reap it -- avoid a zombie during our own brief remaining lifetime */
-    if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
-        fprintf(stderr, "[MAIN] 'systemctl start %s' exited %d -- port handoff may not have happened\n",
-                DAL_OBC_DEBUG_GETTY_UNIT, WEXITSTATUS(status));
-    }
-}
-
 static bool run_main_loop(void)
 {
     uint32_t tick = 0;
@@ -238,13 +217,6 @@ static bool run_main_loop(void)
         tick++;
 
         watchdog_kick(tick);
-
-        if (bee_dal_tmtc_service_debug_handoff_requested()) {
-            printf("[MAIN] Debug handoff requested -- starting %s and exiting cleanly \n",
-                   DAL_OBC_DEBUG_GETTY_UNIT);
-            trigger_debug_getty();
-            return true;
-        }
 
         if (!bee_dal_tmtc_service_is_running()) {
             fprintf(stderr, "[MAIN] BEE-DAL TMTC service died "

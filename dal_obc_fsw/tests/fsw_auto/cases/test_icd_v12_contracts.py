@@ -56,6 +56,7 @@ class IcdV12Contracts(FswTestCase):
         self.link.txrx(1, 3, struct.pack('<H', 1)).expect_ack(1, 3, 2)
         self.link.txrx(1, 3, b'\x03').expect_err(0)
         self.link.txrx(1, 3, bytes(6)).expect_err(0)
+        self.link.txrx(1, 0x32, bytes([3])).expect_err(3)
         self.link.txrx(1, 3, bytes(2)).expect_err(1)
 
     def test_icd12_all_sensor_selectors_and_invalid_sentinels(self):
@@ -75,56 +76,66 @@ class IcdV12Contracts(FswTestCase):
         self.link.txrx(1, 0x10, b'\x02').expect_err(0)
         self.link.txrx(1, 0x12, bytes(5)).expect_err(0)
         request_id = 78120
-        self.ack_uptime(1, 0x11, control(2, 1, request_id))
+        self.ack_uptime(1, 0x11, struct.pack('<BBBBI', 1, 2, 0, 1, request_id))
         deadline = time.monotonic() + 3
         while True:
             p = self.link.txrx(1, 0x12).expect_ack(1, 0x12, 6)
-            states, errors, known = struct.unpack('<HHH', p)
+            states, mipi, ir = struct.unpack('<HHH', p)
             if (states >> 4) & 15 == 3:
                 break
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.02)
-        self.assertEqual(errors, 0)
-        self.assertTrue(known & 2)
+        self.assertEqual(mipi, 0)
+        self.assertEqual(ir, 0x8080)  # Both MCU buffer outputs are known low.
         self.assertTrue((self.fsw.tmp / f'uvc/USB1_{request_id:08}.jpg').exists())
-        detail = self.link.txrx(1, 0x31, struct.pack('<BI', 2, request_id)).expect_ack(1, 0x31, 8)
-        self.assertEqual(detail[1], 3)
+        self.link.txrx(1, 0x31, struct.pack("<BI", 2, request_id)).expect_err(3)
 
     def test_icd12_fluid_motor_and_experiment_ack_are_uptime(self):
-        self.ack_uptime(1, 0x17, bytes([0, 0, 0, 5, 0, 0, 0, 0]))
-        self.ack_uptime(1, 0x1a, control(1, 2))
-        self.ack_uptime(1, 0x1a, control(6, 2))
+        self.ack_uptime(1, 0x17, bytes([1, 1, 1, 5, 0, 0, 0, 0]))
+        self.ack_uptime(1, 0x1a, bytes.fromhex("a101010000000000"))
+        self.ack_uptime(1, 0x1a, bytes.fromhex("a101060000000000"))
         self.ack_uptime(2, 2, control(1))
         self.link.txrx(1, 0x1a, control(8, 2, 100)).expect_err(1)
 
-    def test_icd12_profile_native_get_and_selected_extension(self):
+    def test_icd12_profile_native_get_rejects_selected_extension(self):
         p = self.link.txrx(2, 3).expect_ack(2, 3, 32)
         self.assertEqual(p[:3], b'\0\0\0')
         self.link.txrx(2, 3, bytes(32)).expect_err(1)
-        p = self.link.txrx(2, 0x10, bytes([0, 0, 2]) + bytes(29)).expect_ack(2, 0x10, 32)
-        self.assertEqual(p[:3], b'\0\0\2')
+        self.link.txrx(2, 0x10, bytes([0, 0, 2]) + bytes(29)).expect_err(3)
         self.link.txrx(2, 4).expect_ack(2, 4, 1)
 
     def test_icd12_console_native_and_extension_routes(self):
         for command, ty, addr, length in [
             ('pwr_en get', 1, 3, 2),
-            ('pwr_en OBC get', 1, 0x32, 7),
+            ('pwr_en OBC get', 1, 3, 2),
             ('uvc_cfg get', 1, 0x10, 32),
-            ('uvc_cfg 2 get', 1, 0x30, 32),
+            ('uvc_cfg 1 get', 1, 0x10, 32),
             ('uvc_stat', 1, 0x12, 6),
             ('thp_cfg get', 2, 3, 32),
-            ('thp_cfg heater get 2', 2, 0x10, 32),
+            ('thp_cfg heater get 0', 2, 3, 32),
             ('rba_ctl init', 1, 0x1a, 4),
-            ('rba_job init', 1, 0x33, 4),
         ]:
             with self.subTest(command=command):
                 reply = json.loads(self.fsw.console.run('--json', *command.split()))
                 self.assertTrue(reply['ok'], reply)
                 self.assertEqual((reply['type'], reply['address'], reply['length']), (ty, addr, length))
 
+    def test_icd12_retired_commands_are_rejected_on_both_transports(self):
+        for ty, addresses, error in [(1, (7, 0x1c, 0x1d, 0x1e, 0x30, 0x31, 0x32, 0x36, 0x37, 0x38), 3),
+                                     (2, (*range(10, 17), 0x12), 3),
+                                     (4, (2,), 0), (255, (0, 1), 0)]:
+            for address in addresses:
+                with self.subTest(ty=ty, address=address):
+                    self.link.txrx(ty, address).expect_err(error)
+        for command in ("exp_run help", "exp_csp_snapshot 2", "tm_obc_get", "gui_state",
+                        "port_cfg get", "sys_reboot", "shell echo", "uvc_cfg 2 get",
+                        "thp_cfg heater get 2", "exp_cfg get 1", "fld_cfg get 1"):
+            with self.subTest(command=command):
+                self.assertFalse(json.loads(self.fsw.console.run("--json", *command.split()))["ok"])
+
     def test_icd12_rejects_non_pdf_lengths_for_every_native_handler(self):
         addresses = {0: [0], 1: [0, 1, 2, 3, 4, 5, 6, 0x10, 0x11, 0x12,
-                                 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x1a, 0x1b],
+                                 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b],
                      2: list(range(5)), 3: list(range(6)), 4: [0]}
         # No native TC in these PDF tables has LENGTH 3.
         for ty, commands in addresses.items():

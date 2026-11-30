@@ -28,7 +28,7 @@ class SourceDrift(FswTestCase):
 
     def test_inv_02_help_lists_every_console_command(self):
         text = self.fsw.console.run("help")
-        # `help` does not list itself, and pwr_adj_cfg is an undocumented alias of pdu_vout.
-        names = (set(IMPLEMENTED.values()) | set(CONSOLE_ONLY) | {"sen_bme_cfg", "sen_imu_cfg"}) - {"help"}
+        # Wire-only operations have no console name.
+        names = (set(IMPLEMENTED.values()) | set(CONSOLE_ONLY)) - {"help", None}
         missing = sorted(n for n in names if not re.search(rf"\b{re.escape(n)}\b", text))
         self.assertEqual(missing, [], "commands implemented but absent from `help`")

@@ -42,7 +42,7 @@ class PduPowerStatus(FswTestCase):
         self.assertIsNotNone(fields)
         self.assertIsNone(fields["vout_on"])
         self.assertEqual(fields["board_temp_c"],25.1)
-        reply=json.loads(self.fsw.console.run("--json","pdu_vout","get"))
+        reply=json.loads(self.fsw.console.run("--json","pwr_adj_cfg","get"))
         self.assertTrue(reply["ok"])
         self.assertNotIn("flight error",reply["text"])
 

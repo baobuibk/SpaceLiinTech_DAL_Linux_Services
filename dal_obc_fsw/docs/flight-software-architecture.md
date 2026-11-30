@@ -1,6 +1,6 @@
 # Flight software architecture and ICD implementation
 
-This page describes the current `service/dal_obc_fsw` source, compared with the revision 1.0 command register in `docs/icd.md`. “Implemented” below means that `dispatch()` routes the TYPE/ADDRESS to a handler; it does **not** mean the attached EXP, PDU, camera, or board hardware was verified. The wire contract is the **current source**, which sometimes differs from the printed ICD. See `docs/flight-command-register.md` for payload layouts and console syntax.
+This page describes the FSW runtime and control paths. The protocol reference is [ICD v1.2](icd1.2.md); [payload contracts](icd-v1p2-payload-contracts.md) distinguish native commands from DAL extensions. Handler availability does not establish that connected hardware has been qualified.
 
 ## Runtime architecture
 
@@ -35,68 +35,29 @@ the RS-422 operator. PDU Modbus and EXP CSP RS-485 must use separate devices.
 | ICD read | Source and update | Stale or missing sample |
 | --- | --- | --- |
 | `01/00 sys_info` | PDU identity registers 40100–40109 are polled every 60 s. EXP firmware and hardware versions come from cached RPARAM table 0; build ID comes from cached table 12. OBC identity is local. | EXP is offline until table 0 succeeds and a fresh table 12 sample has the same boot ID. |
-| `01/02 pdu_vout get`, `01/03 pwr_en PDU get`, `01/04 pwr_stat PDU`, `01/07 sen_stat PDU` | `gui_state.c` reads PDU Modbus inputs and coils every 5 s and caches one sample. | Read fails or reports unavailable after 15 s. `pwr_stat` retains per-source validity flags. |
+| `01/02 pwr_adj_cfg get`, `01/03 pwr_en PDU get`, `01/04 pwr_stat PDU`, `01/06 sen_stat temperature` | `gui_state.c` reads PDU Modbus inputs and coils every 5 s and caches one sample. | Read fails or reports unavailable after 15 s. `pwr_stat` retains per-source validity flags. |
 | `01/03 pwr_en EXP get`, `01/04 pwr_stat EXP` rail bits | CAN/CSP RPARAM table 2 `rail_enabled[3]`, polled about once per second. PAC measurements also use the table 2 snapshot. | Rail bits are unavailable when the latest poll failed or the sample is older than 3 s. |
-| `01/15 thm_stat`, `01/18 fld_stat`, `02/00 pc_stat` | CAN/CSP RPARAM table 12 supplies these compact status groups. | Returns `FF/03` if the group is missing or stale. |
+| `01/15 thm_stat`, `01/18 fld_stat`, `02/00 exp_stat` | CAN/CSP RPARAM table 12 supplies these compact status groups. | Returns `FF/03` if the group is missing or stale. |
 | `01/1B rba_stat` | Uses fresh table 12 motor status when available; otherwise reads `rba_wire_stat` over EXP UART for this request. | Returns `FF/03` if the UART request fails. |
 
-The EXP firmware also publishes read-only RPARAM table 3 (`Temperature control`) once per second. The FSW worker reads it over CSP CAN or CSP RS-485, then uses `param_show 3` over EXP UART when both CSP transports fail. `exp_csp_snapshot 3` (console or RS-422 `02/0F` payload `03`) returns all four profile states, faults, NTC measurements, setpoints, requested/applied duty, limits and sample ages from the in-memory cache. A failed poll or sample older than three seconds yields `fresh=false`; the last data stays available for diagnosis. DALTUI shows stale status as unavailable. Automatic status updates no longer send `thp_ctl ... status` over UART. Start/stop/resume commands still use `thp_ctl` and must be confirmed by a subsequent table 3 sample.
+The EXP firmware also publishes read-only RPARAM table 3 (`Temperature control`) once per second. The FSW worker reads it over CSP CAN or CSP RS-485, then uses `param_show 3` over EXP UART when both CSP transports fail. `exp_csp_snapshot 3` (console or RS-422 `02/0F` payload `03`) returns all four profile states, faults, NTC measurements, setpoints, requested/applied duty, limits and sample ages from the in-memory cache. A failed poll or sample older than three seconds yields `fresh=false`; the last data stays available for diagnosis. DALTUI shows stale status as unavailable. Automatic status updates no longer send `thp_en ... status` over UART. Start/stop/resume commands still use `thp_en` and must be confirmed by a subsequent table 3 sample.
 
 The EXP firmware publishes read-only RPARAM table 12 (`ICD compact status`) with the exact 6/16/16/1-byte THM/FLD/RBA/PC status payloads, group validity/timestamps, and build ID. The CSP worker reads `getall 11 12` alongside tables 2 and 6, validates schema 6 and layout 1, and caches the full result. A group is usable only when the latest poll succeeded, the received sequence is no older than three seconds, its validity bit is set, and its MCU sample age is at most three seconds. `rba_stat` reads `rba_wire_stat` over EXP UART once when this cache is unavailable; other status commands return an error for a missing group with CSP enabled. With `DAL_EXP_CSP_ENABLE=0`, the legacy cached UART path remains available for those other commands, but `sys_info` has no EXP identity. No background UART `version` command runs. `DAL_EXP_UART_POLL=1` separately enables GUI JSON polling.
 
-`pdu_vout set` and `pwr_en PDU` still send Modbus writes and read back the hardware state; the PDU cache is refreshed immediately after the write. EXP control commands still use the existing UART path, and the table 12 cache catches up on its next CSP cycle. An ACK for a control command is not a substitute for checking its returned state and a subsequent status sample. Device I/O is serialized by the corresponding worker or I/O mutex.
+`pwr_adj_cfg set` and `pwr_en PDU` still send Modbus writes and read back the hardware state; the PDU cache is refreshed immediately after the write. EXP control commands still use the existing UART path, and the table 12 cache catches up on its next CSP cycle. An ACK for a control command is not a substitute for checking its returned state and a subsequent status sample. Device I/O is serialized by the corresponding worker or I/O mutex.
 
-## Revision 1.0 ICD coverage
+## ICD v1.2 coverage
 
-The comparison covers **all 43 command rows** in `docs/icd.md` / the printed PDF: **30 routed, 13 not routed**. “Routed” can still produce a data or unknown error if a device is unavailable or a payload is invalid. No `0x05` SFU command is defined as an individual row in the PDF register; the dispatcher rejects the entire family.
+The [communication checklist](icd-v1p2-communication-checklist.md#all-42-native-commands)
+contains the 42-command matrix and dated evidence: 31 native commands have
+handlers, while 11 remain unavailable. It separates envelope checks, missing
+telemetry, PDF clarifications and hardware acceptance work.
 
-| TYPE/ADDR | ICD command | Current implementation |
-| --- | --- | --- |
-| `00/00` | `ping` | Routed; U32 uptime reply. |
-| `01/00` | `sys_info` | Routed for zero-length read from cached identity; **one-byte self-test request is not implemented**. Current reply is 96 bytes. |
-| `01/01` | `sys_rtc_cfg` | Routed; read or set Linux clock. |
-| `01/02` | `pwr_adj_cfg` | Routed as PDU VOUT get/set; current set payload is U16 mV, not the PDF's opaque 8 bytes. |
-| `01/03` | `pwr_en` | Routed; OBC, EXP, and PDU rails. |
-| `01/04` | `pwr_stat` | Routed; current request is board U8 plus source mask U16. |
-| `01/05` | `sen_bme_cfg` | **Not routed** at this address. EXP BME configuration is available via `02/0C` text gateway. |
-| `01/06` | `sen_imu_cfg` | **Not routed** at this address. EXP IMU configuration is available via `02/0C`. |
-| `01/07` | `sen_stat` | Routed; current four-byte selector and paged records differ from PDF. |
-| `01/10` | `uvc_cfg` | Routed; per-camera USB profile, including CAMERA_LED PWM duty, via external `usb_cam` tool. |
-| `01/11` | `uvc_ctl` | Routed; apply the saved PWM duty, queue a JPEG capture, then turn the LED off. |
-| `01/12` | `uvc_stat` | Routed; poll capture state. |
-| `01/13` | `thm_cfg` | Routed to EXP UART CLI. |
-| `01/14` | `thm_ctl` | Routed to EXP UART CLI. |
-| `01/15` | `thm_stat` | Routed to cached EXP table 12 status. |
-| `01/16` | `fld_cfg` | Routed to EXP UART CLI. |
-| `01/17` | `fld_ctl` | Routed to EXP UART CLI. |
-| `01/18` | `fld_stat` | Routed to cached EXP table 12 status. |
-| `01/19` | `rba_cfg` | **Not routed**; reserved. |
-| `01/1A` | `rba_ctl` | Routed to EXP UART CLI. |
-| `01/1B` | `rba_stat` | Routed to cached EXP table 12 status. |
-| `01/20` | `lev_calib` | **Not routed**. |
-| `01/21` | `lev_cfg` | **Not routed**. |
-| `01/22` | `lev_ctl` | **Not routed**. |
-| `01/23` | `lev_stat` | **Not routed**. |
-| `02/00` | `pc_stat` | Routed to cached EXP table 12 status. |
-| `02/01` | `pc_cfg` | Routed to EXP UART CLI; shares fluidic configuration handler. |
-| `02/02` | `pc_ctl` | Routed to EXP UART CLI. |
-| `02/03` | `thp_cfg` | Routed to EXP UART CLI. |
-| `02/04` | `thp_ctl` | Routed to EXP UART CLI. |
-| `02/05` | `mon_cfg` | **Not routed**. |
-| `02/06` | `mon_en` | **Not routed**. |
-| `02/07` | `rsv_op1` | **Not routed**. |
-| `02/08` | `rsv_op2` | **Not routed**. |
-| `02/09` | `rsv_op3` | **Not routed**. |
-| `03/00` | `dat_lst` | Routed; list counts and establish a file snapshot. |
-| `03/01` | `dat_sel` | Routed; select file and return size, CRC32, chunk count. |
-| `03/02` | `dat_get` | Routed; return selected file chunk. |
-| `03/03` | `dat_des` | Routed; release selection. |
-| `03/04` | `dat_del` | Routed; current request uses a U32 index (five bytes). |
-| `03/05` | `dat_mrk` | Routed as `dat_mark`; marks selected file. |
-| `04/00` | `tm_get` | Routed; 29-byte legacy telemetry, requires fresh OBC snapshot. |
-| `04/01` | `tm_cfg` | **Not routed**; explicit unknown-command reply. |
-
-The implementation additionally accepts `02/0A exp_ping`, `02/0B exp_tlm`, `02/0C exp_run`, `02/0D exp_csp_submit`, `02/0E exp_csp_result`, `02/0F exp_csp_snapshot`, `04/02 tm_obc_get`, and debug extensions `FF/00` and `FF/01`; these are **outside** the revision 1.0 PDF register. `FF/00` needs the exact handoff token and stops flight software; `FF/01` executes a shell command. A `raw` console command can send any address, but cannot make an unrouted ICD command work.
+The [native command tables](icd1.2.md#tmtc-summary) give TC/TM lengths and field
+offsets. The [console register](flight-command-register.md) gives the actual
+console syntax. [DAL extensions](dal-extensions.md) cover richer jobs, targeted
+reads, full file paths and other supplementary interfaces. Sending `raw` does
+not implement an unavailable command.
 
 ## How host software controls the system
 
@@ -127,7 +88,7 @@ python3 -m pip install -r service/dal_obc_fsw/tool/pc_client/requirements.txt
 python3 service/dal_obc_fsw/tool/pc_client/bee_dal_repl.py /dev/ttyUSB0
 ```
 
-At `bee-dal>`, use `ping`, `tm_obc_get`, `pwr_stat OBC get`, `pwr_en OBC AI_power on`, `pdu_vout get`, `exp_tlm sensors`, or `exp_run pc_status`. The REPL also exposes `raw <type> <addr> [bytes...]` for an implemented address without a named REPL command. The flight dispatcher supports PC, thermal, fluidic, and motor ICD commands (`02/00`–`02/04`, `01/13`–`01/18`, `01/1A`–`01/1B`), but this PC REPL has **no named commands** for those families; a host application must encode their current payloads or use `raw` with the command register. `exp_run` sends EXP CLI text through the `02/0C` gateway.
+At `bee-dal>`, use `ping`, `tm_obc_get`, `pwr_stat OBC get`, `pwr_en OBC AI_power on`, `pwr_adj_cfg get`, `exp_tlm sensors`, or `exp_run pc_status`. The REPL also exposes `raw <type> <addr> [bytes...]` for an implemented address without a named REPL command. The flight dispatcher supports PC, thermal, fluidic, and motor ICD commands (`02/00`–`02/04`, `01/13`–`01/18`, `01/1A`–`01/1B`), but this PC REPL has **no named commands** for those families; a host application must encode their current payloads or use `raw` with the command register. `exp_run` sends EXP CLI text through the `02/0C` gateway.
 
 **Host-client gap:** `tool/pc_client/bee_dal_client/protocol.py` still defines `SYS_INFO_FMT = "<BB"`, and its `do_sys_info()` expects two bytes. The flight handler sends 96 bytes, so that REPL command currently reports an unexpected length; the OBC local console or an updated host decoder is needed for `sys_info`. This is a client decoding issue, not a missing flight handler.
 
@@ -154,7 +115,7 @@ other settings. Read the live log with
 dal_flight_console --json ping
 dal_flight_console --json tm_obc_get
 dal_flight_console pwr_en OBC AI_power on
-dal_flight_console pdu_vout set 5000
+dal_flight_console pwr_adj_cfg set 5000
 dal_flight_console exp_tlm sensors
 dal_flight_console exp_run pc_status
 dal_flight_console dat_lst 0xFF
@@ -167,4 +128,4 @@ An application can connect to that Unix socket directly, send one newline-termin
 
 ## Source and verification notes
 
-The coverage table was checked against `src/services/bee_dal_tmtc_service.c:dispatch()`, `lib/bee_dal_proto/include/bee_dal_proto.h`, and the revision 1.0 register in `docs/icd.md`. Console behavior was checked in `src/services/flight_console_service.c`; host REPL behavior in `tool/pc_client/bee_dal_client/repl.py` and `protocol.py`. This audit is static; run `make check` and `make fsw-sim-test` for host tests, then verify device-dependent paths on the OBC/EXP/PDU hardware.
+The coverage table was checked against `src/services/bee_dal_tmtc_service.c:dispatch()`, `lib/bee_dal_proto/include/bee_dal_proto.h`, and the ICD v1.2 detailed tables in `docs/icd1.2.md`. Console behavior was checked in `src/services/flight_console_service.c`; host REPL behavior in `tool/pc_client/bee_dal_client/repl.py` and `protocol.py`. This audit is static; run `make check` and `make fsw-sim-test` for host tests, then verify device-dependent paths on the OBC/EXP/PDU hardware.

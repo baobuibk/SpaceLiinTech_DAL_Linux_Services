@@ -19,7 +19,8 @@ RS-422, EXP-UART and PDU ports on PTYs. A **stub `systemctl`** is first on `PATH
 implementation of the framing/CRC; do not import `tool/pc_client` or `lib/bee_dal_proto`.
 
 ## Safety rules for new cases
-- Never send `01/01 sys_rtc` with a 4-byte payload: it sets the host clock.
+- All fixtures set `DAL_OBC_REBOOT_SIMULATE=1`. Never send the valid `01/01` OBC reboot object/action outside that guarded fixture on a development host. `test_reboot.py` verifies acceptance, strict keys and deduplication without invoking systemctl.
+- RTC SET tests (4-byte epoch or 8-byte OBC_RTC SET) must enable `DAL_OBC_RTC_SIMULATE=1`.
 - The file backend is redirected with `DAL_DATA_DIR` (production default stays
   `/home/bee/data`). The framework uses `$FSW_DATA_DIR`, default `/tmp/DAL_DATA_TEST_DIR`, and
   empties it at start and stop; it refuses any directory whose name does not start with
@@ -32,12 +33,13 @@ implementation of the framing/CRC; do not import `tool/pc_client` or `lib/bee_da
 ## Layout
 | File | Cases |
 | --- | --- |
+| `cases/test_flow.py` | EXP Flow Service CLI over native gateway, signed values, flags and console/RS-422 parity |
 | `cases/test_framing.py` | T-FRM-01…13 |
 | `cases/test_telemetry.py` | T-PING, T-TM (reference model of the 64-byte payload in `fixtures.py`) |
 | `cases/test_negative.py` | T-NEG: unimplemented sweep, length rules, seeded fuzz |
 | `cases/test_data_xfer.py` | T-DAT: list, select, chunk download, marks, delete, length rules |
 | `cases/test_system_power.py` | T-SYS, T-RTC, T-VOUT, T-PEN, T-PST, `gui_state` (needs `FakePdu`, `ExpModel`, LED files) |
-| `cases/test_pc.py` | `pc_stat` / `pc_cfg` / `pc_ctl` |
+| `cases/test_pc.py` | `pc_stat` / `exp_cfg` / `pc_ctl` |
 | `cases/test_actuators.py` | manual thermal (`thm_*`), fluidic (`fld_*`) and motor (`rba_*`) commands against `fake_actuators.py` |
 | `cases/test_mipi.py` | MIPI path: the real `capture_ar2020.sh` and `--gui-hw mipi-*` against stub `media-ctl`/`v4l2-ctl`/`uname`, fake LED and sysfs files |
 | `cases/test_thp.py` | `thp_cfg` heater/IR PID profiles and `thp_ctl` start/stop/status, wire and console parser |
@@ -45,5 +47,8 @@ implementation of the framing/CRC; do not import `tool/pc_client` or `lib/bee_da
 | `cases/test_debug.py` | T-SHL, T-DBG (handoff with stubbed systemctl) |
 | `cases/test_console.py` | T-CON: JSON schema, parity with wire, limits, load |
 | `cases/test_inventory.py` | drift detection: dispatcher source and `help` vs `inventory.py` |
+| `cases/test_icd_v12_audit.py` | Independent 42-row PDF v1.2 inventory, native envelopes, missing handlers, transfer offsets/CRC, UART settings and known-limit characterization; see `docs/icd-v1p2-communication-checklist.md` |
 
-Not yet written: `sen_stat` (needs an EXP snapshot writer), EXP gateway, thermal/fluid/RBA, UVC, tiers B and C.
+Sensor configuration and status are covered in `cases/test_sensor_v12.py`.
+
+Not yet written: EXP gateway, thermal/fluid/RBA, UVC, tiers B and C.

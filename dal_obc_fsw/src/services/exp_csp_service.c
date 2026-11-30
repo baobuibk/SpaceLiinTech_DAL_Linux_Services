@@ -6,6 +6,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -73,6 +74,8 @@ static char identity_cache[256];
 static struct timespec identity_received;
 static bool identity_valid, identity_refresh_needed;
 static time_t identity_retry_at;
+static uint8_t flow_summary[2];
+static uint32_t flow_sample_age[2];
 static uint8_t rail_cache[3];
 
 static void cache_snapshot(unsigned table, const char *json)
@@ -108,9 +111,29 @@ static void append(char *out, size_t cap, size_t *used, const char *fmt, ...)
     else *used += (size_t)n;
 }
 
+/* RPARAM table 2 groups 8/9 are the two flow channels. Invalid samples
+ * retain diagnostic metadata but never become plausible numeric readings. */
+static bool flow_valid(const HkExpSensors *data, unsigned channel)
+{
+    unsigned group = 8 + channel;
+    return data && channel < 2 && (data->supported & (1u << group)) &&
+        (data->valid & (1u << group)) && data->status[group] == 2 &&
+        data->desired[group] && data->applied[group] && data->age_ms[group] <= 3000 &&
+        isfinite(data->flow_ul_min[channel]) && isfinite(data->flow_temp_c[channel]);
+}
+
 static void publish(const HkExpSensors *data)
 {
     pthread_mutex_lock(&lock);
+    for (unsigned i=0;i<2;i++) {
+        unsigned g=8+i;
+        flow_summary[i]=0;
+        if (data && (data->supported & (1u<<g)) && data->status[g]<=5) {
+            flow_summary[i]=0x80 | data->status[g]<<3 | flow_valid(data,i)<<2 |
+                (data->applied[g]!=0)<<1 | (data->desired[g]!=0);
+            flow_sample_age[i]=data->age_ms[g];
+        }
+    }
     if (data) memcpy(rail_cache, data->rail_enabled, sizeof(rail_cache));
     pthread_mutex_unlock(&lock);
     char json[4096];
@@ -166,6 +189,24 @@ static void publish(const HkExpSensors *data)
                data->pwr_mw[0], data->pwr_mw[1], data->pwr_mw[2], data->pwr_mw[3],
                data->rail_enabled[0], data->rail_enabled[1], data->rail_enabled[2]);
     }
+    if (data) {
+        append(json, sizeof(json), &used, ",\"flow_channels\":[");
+        for (unsigned i = 0; i < 2; ++i) {
+            unsigned group = 8 + i;
+            bool valid = flow_valid(data, i);
+            append(json, sizeof(json), &used,
+                   "%s{\"sensor\":%u,\"valid\":%s,\"status\":%u,\"age_ms\":%u,"
+                   "\"sequence\":%u,\"error\":%u,\"desired\":%u,\"applied\":%u,"
+                   "\"flow_ul_min\":",
+                   i ? "," : "", i, valid ? "true" : "false", data->status[group],
+                   data->age_ms[group], data->sample_seq[group], data->last_error[group],
+                   data->desired[group], data->applied[group]);
+            if (valid) append(json, sizeof(json), &used, "%.3f,\"temp_c\":%.3f}",
+                              data->flow_ul_min[i], data->flow_temp_c[i]);
+            else append(json, sizeof(json), &used, "null,\"temp_c\":null}");
+        }
+        append(json, sizeof(json), &used, "]");
+    }
     append(json, sizeof(json), &used, "}\n");
     if (used >= sizeof(json)) return;
     cache_snapshot(2, data ? json : NULL);
@@ -185,6 +226,21 @@ static void publish(const HkExpSensors *data)
     int ok = written == used && fsync(fd) == 0;
     close(fd);
     if (!ok || rename(tmp, snapshot_path) != 0) unlink(tmp);
+}
+
+bool exp_csp_flow_summary(uint8_t out[2])
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC,&now);
+    pthread_mutex_lock(&lock);
+    int64_t age=(int64_t)(now.tv_sec-sensor_received.tv_sec)*1000+(now.tv_nsec-sensor_received.tv_nsec)/1000000;
+    bool fresh=sensor_poll_ok && sensor_received.tv_sec && age>=0 && age<=3000;
+    if (fresh) for (unsigned i=0;i<2;i++) {
+        out[i]=flow_summary[i];
+        if (flow_sample_age[i]>3000-age) out[i]&=~4u;
+    }
+    pthread_mutex_unlock(&lock);
+    return fresh;
 }
 
 int exp_csp_rail_state(uint16_t *known, uint16_t *on)
@@ -465,6 +521,29 @@ static void append_csv(HkCsv *csv, const HkExpSensors *data, time_t now)
     hk_csv_append(csv, EXP_CSV_HEADER, now, row);
 }
 
+/* A separate HK2 schema avoids appending flow columns beneath an existing
+ * HK1 header on an OBC upgraded in the middle of a day. */
+static void append_flow_csv(HkCsv *csv, const HkExpSensors *data, time_t now)
+{
+    static const char *header = "obc_timestamp,online,"
+        "flow0_valid,flow0_ul_min,flow0_temp_c,flow0_seq,flow0_age_ms,flow0_status,flow0_error,flow0_desired,flow0_applied,"
+        "flow1_valid,flow1_ul_min,flow1_temp_c,flow1_seq,flow1_age_ms,flow1_status,flow1_error,flow1_desired,flow1_applied";
+    char row[512]; size_t used = 0;
+    append(row, sizeof(row), &used, "%u", data != NULL);
+    for (unsigned i = 0; i < 2; ++i) {
+        if (!data) { append(row, sizeof(row), &used, ",0,,,,,,,,"); continue; }
+        unsigned group = 8 + i;
+        bool valid = flow_valid(data, i);
+        append(row, sizeof(row), &used, ",%u,", valid);
+        if (valid) append(row, sizeof(row), &used, "%.3f,%.3f", data->flow_ul_min[i], data->flow_temp_c[i]);
+        else append(row, sizeof(row), &used, ",");
+        append(row, sizeof(row), &used, ",%u,%u,%u,%u,%u,%u", data->sample_seq[group],
+               data->age_ms[group], data->status[group], data->last_error[group],
+               data->desired[group], data->applied[group]);
+    }
+    if (used < sizeof(row)) hk_csv_append(csv, header, now, row);
+}
+
 static void process_request(const request_t *req)
 {
     char output[RESULT_TEXT] = {0};
@@ -501,12 +580,14 @@ static void process_request(const request_t *req)
 static void *thread_main(void *unused)
 {
     (void)unused;
-    HkCsv csv;
+    HkCsv csv, flow_csv;
     char csv_dir[512];
     if (snprintf(csv_dir, sizeof(csv_dir), "%s/logs/hk",
                  setting("DAL_DATA_DIR", "/home/bee/data")) >= (int)sizeof(csv_dir))
         return NULL;
     hk_csv_init(&csv, csv_dir, "HK1", 60);
+    hk_csv_init(&flow_csv, csv_dir, "HK2", 5);
+    printf("[EXP-FLOW] collecting cached flow samples to %s/HK2_YYYYMMDD.csv every 5 s\n", csv_dir);
     struct timespec next_poll = {0};
     time_t last_csv = 0;
     while (true) {
@@ -514,7 +595,7 @@ static void *thread_main(void *unused)
         bool have_request = false;
         pthread_mutex_lock(&lock);
         for (;;) {
-            if (!running) { pthread_mutex_unlock(&lock); hk_csv_close(&csv); return NULL; }
+            if (!running) { pthread_mutex_unlock(&lock); hk_csv_close(&csv); hk_csv_close(&flow_csv); return NULL; }
             if (queue_count) {
                 req = queue[queue_head];
                 queue_head = (queue_head + 1U) % QUEUE_SIZE;
@@ -620,6 +701,7 @@ static void *thread_main(void *unused)
         time_t wall = time(NULL);
         if (wall - last_csv >= 5) {
             append_csv(&csv, sensors_valid ? &sensors : NULL, wall);
+            append_flow_csv(&flow_csv, sensors_valid ? &sensors : NULL, wall);
             last_csv = wall;
         }
         struct timespec finished;

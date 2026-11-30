@@ -54,13 +54,6 @@ static int image_path(uint8_t camera, uint32_t id, char *path, size_t capacity)
     return n > 0 && (size_t)n < capacity ? 0 : -1;
 }
 
-static void encode(uint8_t camera, uint8_t state, uint8_t error, uint32_t id, uint8_t out[8])
-{
-    out[0] = camera; out[1] = state; out[2] = error; out[3] = 0;
-    out[4] = (uint8_t)id; out[5] = (uint8_t)(id >> 8);
-    out[6] = (uint8_t)(id >> 16); out[7] = (uint8_t)(id >> 24);
-}
-
 static job_state_t *find_job(uint8_t camera, uint32_t id)
 {
     for (unsigned i = 0; i < UVC_HISTORY; ++i)
@@ -106,7 +99,7 @@ static void *capture_worker(void *opaque)
     return NULL;
 }
 
-int uvc_capture_queue(uint8_t camera, uint32_t request_id, uint8_t reply[8])
+int uvc_capture_queue(uint8_t camera, uint32_t request_id)
 {
     if (camera < 1 || camera > 4 || !request_id) return -2;
     char directory[512], path[512];
@@ -138,24 +131,7 @@ int uvc_capture_queue(uint8_t camera, uint32_t request_id, uint8_t reply[8])
         pthread_mutex_unlock(&lock); free(job); return -1;
     }
     pthread_detach(thread);
-    encode(camera, 1, 0, request_id, reply);
     pthread_mutex_unlock(&lock);
-    return 0;
-}
-
-int uvc_capture_status(uint8_t camera, uint32_t request_id, uint8_t reply[8])
-{
-    if (camera < 1 || camera > 4 || !request_id) return -2;
-    pthread_mutex_lock(&lock);
-    job_state_t *entry = find_job(camera, request_id);
-    uint8_t state = entry ? entry->state : 0, error = entry ? entry->error : 0;
-    pthread_mutex_unlock(&lock);
-    if (!entry) {
-        char path[512]; struct stat st;
-        if (!image_path(camera, request_id, path, sizeof(path)) && stat(path, &st) == 0 &&
-            S_ISREG(st.st_mode) && st.st_size > 0) state = 3;
-    }
-    encode(camera, state, error, request_id, reply);
     return 0;
 }
 

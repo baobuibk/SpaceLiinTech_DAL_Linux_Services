@@ -23,7 +23,7 @@ pub fn draw(f: &mut Frame, st: &State, sub: Sub, area: Rect) {
         Sub::Obc if page == 2 => (
             vec![p(
                 "DATA TRANSFER STATUS",
-                st.sim.transfer.lines().into_iter().map(Line::raw).collect(),
+                transfer_status_lines(&st.sim.transfer, area.width.saturating_sub(2) as usize),
             )],
             vec![],
         ),
@@ -41,6 +41,69 @@ pub fn draw(f: &mut Frame, st: &State, sub: Sub, area: Rect) {
         let mut all = a;
         all.extend(b);
         column(f, area, all, color);
+    }
+}
+
+fn transfer_status_lines(
+    transfer: &crate::data_transfer::Transfer,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let mut result = Vec::new();
+    for text in transfer.lines() {
+        if width == 0
+            || !(text.starts_with("File: ")
+                || text.starts_with("Local file: ")
+                || text.starts_with("Source: "))
+        {
+            result.push(Line::raw(text));
+            continue;
+        }
+        let mut row = String::new();
+        for c in text.chars() {
+            let mut next = row.clone();
+            next.push(c);
+            if !row.is_empty() && Line::raw(next.clone()).width() > width {
+                result.push(Line::raw(std::mem::take(&mut row)));
+            }
+            row.push(c);
+        }
+        result.push(Line::raw(row));
+    }
+    result
+}
+
+#[cfg(test)]
+mod transfer_layout_tests {
+    use super::*;
+
+    #[test]
+    fn long_file_name_wraps_without_losing_characters() {
+        let name = "EXP_C1_B00000078_O00000028_E2.bin";
+        let mut transfer = crate::data_transfer::Transfer::default();
+        transfer.selected = Some(crate::data_transfer::Metadata {
+            kind: 1,
+            index: 0,
+            chunk: 4096,
+            name: name.into(),
+            size: 3072,
+            crc: 0,
+            chunks: 1,
+        });
+        let lines = transfer_status_lines(&transfer, 22);
+        let file_start = lines
+            .iter()
+            .position(|l| l.to_string().starts_with("File: "))
+            .unwrap();
+        let mut full = String::new();
+        for line in &lines[file_start..] {
+            let text = line.to_string();
+            if text.starts_with("Size: ") {
+                break;
+            }
+            assert!(line.width() <= 22);
+            full.push_str(&text);
+        }
+        assert_eq!(full, format!("File: {name}"));
     }
 }
 
@@ -159,9 +222,10 @@ fn obc(s: &Sim, rail_line: RailFn) -> (Vec<Panel>, Vec<Panel>) {
         kv1("Pressure", 10, pa(o.bme_p_pa), Color::White),
         kv1("Humidity", 10, format!("{:.1} %RH", o.bme_rh), Color::White),
         kv1(
-            "Gas",
+            "Gas resist",
             10,
-            format!("{:.1} kΩ", o.bme_gas as f32 / 1000.0),
+            o.bme_gas
+                .map_or("n/a".into(), |value| format!("{value} Ohm")),
             Color::White,
         ),
     ];
@@ -434,7 +498,7 @@ fn exp_camera(s: &Sim, content_width: usize) -> (Vec<Panel>, Vec<Panel>) {
         let peak = last_sample.map(|m| (m.max_centi, m.x, m.y)).or(c.peak);
         let mean = last_sample.map(|m| m.mean_centi).or(c.frame_mean_centi);
         let pi = c.pi_status.as_ref();
-        let confirmed = pi.filter(|p| p.configured);
+        let confirmed = pi.filter(|p| p.configured && p.point_feedback);
         let actual_point = last_sample.and_then(|m| m.point);
         let point = confirmed
             .map(|p| (p.x, p.y))
@@ -445,6 +509,7 @@ fn exp_camera(s: &Sim, content_width: usize) -> (Vec<Panel>, Vec<Panel>) {
             .or_else(|| confirmed.and_then(|p| p.reference));
         let (pi_text, pi_color) = match pi {
             Some(p) if p.phase == 4 => (format!("FAULT {}", p.reason), Color::Red),
+            Some(p) if s.live.mode != crate::link::Mode::Sim => (format!("{} / reason {}", ["STOP", "START", "WAIT", "RUN", "FAULT"][p.phase.min(4) as usize], p.reason), Color::White),
             _ if monitor_color == Color::Red => (monitor_status.clone(), Color::Red),
             Some(p) if p.configured && !p.point_feedback => ("UPDATE EXP FW".into(), Color::Yellow),
             Some(p) if p.configured => (
@@ -486,7 +551,9 @@ fn exp_camera(s: &Sim, content_width: usize) -> (Vec<Panel>, Vec<Panel>) {
         } else {
             c.image_result.clone().unwrap_or("n/a".into())
         };
-        let image_color = if c.saved_file.is_some() {
+        let image_color = if c.image_result.as_deref() == Some("failed") {
+            Color::Red
+        } else if c.saved_file.is_some() || c.image_result.as_deref() == Some("saved on OBC") {
             Color::Green
         } else if c
             .image_result
@@ -595,7 +662,10 @@ fn exp_camera(s: &Sim, content_width: usize) -> (Vec<Panel>, Vec<Panel>) {
                 "Target/duty",
                 14,
                 confirmed.map_or("n/a".into(), |p| {
-                    format!("{:.1} C / {}%", p.target_centi as f64 / 100.0, p.applied)
+                    let duty = if s.live.mode == crate::link::Mode::Sim { Some(p.applied as i32) }
+                        else { s.exp.ir_status_seen[i].then_some(s.exp.ir_actual_duty[i]) };
+                    format!("{:.1} °C / {}", p.target_centi as f64 / 100.0,
+                        duty.map_or("n/a".into(), |v| format!("{v}%")))
                 }),
                 Color::White,
             ),
@@ -604,7 +674,7 @@ fn exp_camera(s: &Sim, content_width: usize) -> (Vec<Panel>, Vec<Panel>) {
                 "Min/avg/max",
                 14,
                 format!(
-                    "{}/{}/{} C",
+                    "{}/{}/{} °C",
                     last_sample
                         .and_then(|m| m.minimum)
                         .map_or("n/a".into(), |(t, _, _)| format!("{:.1}", t as f32 / 100.0)),
@@ -639,7 +709,9 @@ fn exp_camera(s: &Sim, content_width: usize) -> (Vec<Panel>, Vec<Panel>) {
             transfer.push(Line::from(txt(
                 format!(
                     "C{i}: {}",
-                    if s.exp.camera[i].object_id > 0 {
+                    if let Some(label @ ("capturing" | "captured on EXP" | "saved on OBC" | "failed")) = s.exp.camera[i].image_result.as_deref() {
+                        label.into()
+                    } else if s.exp.camera[i].object_id > 0 {
                         format!(
                             "#{} {}",
                             s.exp.camera[i].object_id,
@@ -772,7 +844,6 @@ fn exp_burn(s: &Sim) -> (Vec<Panel>, Vec<Panel>) {
     ];
     let mut wires = Vec::new();
     for selected in 0..2 {
-        let c = e.burn_setup[selected];
         let config = vec![
             kv1(
                 "Status",
@@ -790,17 +861,10 @@ fn exp_burn(s: &Sim) -> (Vec<Panel>, Vec<Panel>) {
                     Color::Yellow
                 },
             ),
-            kv1("PWM duty", 12, format!("{}%", c.duty), Color::White),
             kv1(
                 "Burn time",
                 12,
-                format!("{} ms", c.burn_time_ms),
-                Color::White,
-            ),
-            kv1(
-                "Max total I",
-                12,
-                format!("{} mA", c.max_total_current_ma),
+                if e.burn_status_seen[selected] { format!("{} ms", e.burn_applied_ms[selected]) } else { "—".into() },
                 Color::White,
             ),
             kv1(
@@ -913,7 +977,7 @@ fn exp_u15(s: &Sim) -> (Vec<Panel>, Vec<Panel>) {
         .map(|i| {
             let sel = i == u.ch;
             kv(
-                &format!("{} Ch {i}", if sel { "▶" } else { " " }),
+                &format!("{} °Ch {i}", if sel { "▶" } else { " " }),
                 7,
                 vec![
                     txt(
@@ -966,7 +1030,6 @@ fn exp_motors(s: &Sim) -> (Vec<Panel>, Vec<Panel>) {
     let d = &e.drv;
     let driver = vec![
         rail_state(e.motor, "MOTOR rail"),
-        kv("Detected", 12, vec![yn(d.detected)]),
         kv("Initialized", 12, vec![yn(d.inited)]),
         kv(
             "Fault",
@@ -1471,7 +1534,7 @@ fn exp_sensors(s: &Sim) -> (Vec<Panel>, Vec<Panel>) {
             for (j, value) in values.iter().enumerate() {
                 let text = match value {
                     None => "unavailable".into(),
-                    Some(v) if j == 0 => format!("{:.2} C", *v as f32 / 100.0),
+                    Some(v) if j == 0 => format!("{:.2} °C", *v as f32 / 100.0),
                     Some(v) if i == 0 && j == 1 => format!("{} Pa", *v as i32 * 10),
                     Some(v) if i == 0 => format!("{:.2} %", *v as f32 / 100.0),
                     Some(v) => format!("{v} {}", if j < 4 { "mg" } else { "dps" }),

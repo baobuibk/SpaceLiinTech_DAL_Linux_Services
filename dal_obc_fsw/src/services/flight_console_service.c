@@ -1,7 +1,10 @@
+#include "services/dose_wire.h"
+#include "thermal_wire.h"
 #include "services/flight_console_service.h"
 #include "services/bee_dal_tmtc_service.h"
 #include "services/gui_state.h"
 #include "services/sys_info_wire.h"
+#include "services/fluid_wire.h"
 #include "services/exp_csp_service.h"
 #include "services/port_config.h"
 #include "dal_obc_config.h"
@@ -84,11 +87,8 @@ static void send_logged(int fd, const char *request, const char *response,
 
 static bool routine_console_read(uint8_t type, uint8_t addr)
 {
-    if (type == BEE_DAL_TYPE_TELEMETRY)
-        return addr == BEE_DAL_TM_GET || addr == BEE_DAL_TM_OBC_GET;
-    if (type == BEE_DAL_TYPE_SYS_CFG) return addr == 0x04 || addr == 0x07;
-    return type == BEE_DAL_TYPE_EXP_CTRL &&
-           (addr == BEE_DAL_EXP_TLM || addr == BEE_DAL_EXP_CSP_SNAPSHOT);
+    return (type == BEE_DAL_TYPE_TELEMETRY && addr == BEE_DAL_TM_GET) ||
+           (type == BEE_DAL_TYPE_SYS_CFG && (addr == 0x04 || addr == 0x06));
 }
 
 static void append(char *out, size_t cap, size_t *used, const char *fmt, ...)
@@ -114,77 +114,6 @@ static void put_json_string(char *out, size_t cap, size_t *used, const char *s)
     }
     append(out, cap, used, "\"");
 }
-static void handle_gui_shell(int fd, const char *request, const char *logged_request)
-{
-    char *end;
-    errno=0;
-    unsigned long seconds=strtoul(request,&end,10);
-    if (errno || end==request || *end!=' ' || seconds<1 || seconds>120 || !end[1] || strlen(end+1)>2048) {
-        const char *error="{\"ok\":false,\"error\":\"use gui_shell <timeout 1..120> <command>\"}\n";
-        send_logged(fd,logged_request,error,strlen(error),false,false);return;
-    }
-    const char *command=end+1;
-    int pipes[2];if (pipe(pipes)!=0) {
-        const char *error="{\"ok\":false,\"error\":\"pipe failed\"}\n";
-        send_logged(fd,logged_request,error,strlen(error),false,false);return;
-    }
-    pid_t pid=fork();
-    if (pid<0) {
-        close(pipes[0]);close(pipes[1]);
-        const char *error="{\"ok\":false,\"error\":\"fork failed\"}\n";
-        send_logged(fd,logged_request,error,strlen(error),false,false);return;
-    }
-    if (!pid) {
-        setpgid(0,0);
-        close(pipes[0]);dup2(pipes[1],STDOUT_FILENO);dup2(pipes[1],STDERR_FILENO);close(pipes[1]);
-        execl("/bin/sh","sh","-c",command,(char *)NULL);_exit(127);
-    }
-    setpgid(pid,pid);
-    close(pipes[1]);
-    int flags=fcntl(pipes[0],F_GETFL);fcntl(pipes[0],F_SETFL,flags|O_NONBLOCK);
-    char capture[20001];size_t used=0;
-    time_t deadline=time(NULL)+(time_t)seconds;
-    int status=0;bool done=false,timed_out=false,eof=false;
-    while (!done || !eof) {
-        struct pollfd p={.fd=pipes[0],.events=POLLIN|POLLHUP};
-        poll(&p,1,100);
-        char buf[512];ssize_t n;
-        while ((n=read(pipes[0],buf,sizeof(buf)))>0) {
-            size_t take=(size_t)n<sizeof(capture)-1-used?(size_t)n:sizeof(capture)-1-used;
-            if (take) memcpy(capture+used,buf,take),used+=take;
-        }
-        if (n==0) eof=true;
-        if (!done && waitpid(pid,&status,WNOHANG)==pid) done=true;
-        if (!done && time(NULL)>=deadline) {
-            timed_out=true;kill(-pid,SIGKILL);kill(pid,SIGKILL);
-            waitpid(pid,&status,0);done=true;
-        }
-        if (done && time(NULL)>deadline+1) {kill(-pid,SIGKILL);break;}
-    }
-    close(pipes[0]);capture[used]=0;
-    char response[130000];size_t length=0;response[0]=0;
-    int code=WIFEXITED(status)?WEXITSTATUS(status):128;
-    append(response,sizeof(response),&length,"{\"ok\":%s,\"exit\":%d,\"timeout\":%s,\"text\":",
-           !timed_out && code==0?"true":"false",code,timed_out?"true":"false");
-    put_json_string(response,sizeof(response),&length,capture);
-    append(response,sizeof(response),&length,"}\n");
-    send_logged(fd,logged_request,response,length,false,!timed_out && code==0);
-}
-
-struct gui_shell_job {
-    int fd;
-    char request[REQUEST_MAX + 1];
-    char logged_request[REQUEST_MAX + 1];
-};
-static void *gui_shell_worker(void *argument)
-{
-    struct gui_shell_job *job=argument;
-    handle_gui_shell(job->fd,job->request,job->logged_request);
-    close(job->fd);
-    free(job);
-    return NULL;
-}
-
 static int number(const char *s, uint32_t max, uint32_t *value)
 {
     if (!s || !*s || *s == '-') return -1;
@@ -287,38 +216,6 @@ static int imu_scale_code(const char *name, bool gyro)
     return -1;
 }
 
-static const char *sensor_source_name(uint8_t board,uint8_t id)
-{
-    static const char *const obc[]={"all","board_temp","ntc","bme","pac_u6",
-        "pac_u2","mipi1","mipi2"};
-    static const char *const exp[]={"all","board_temp","ntc","bme","imu",
-        "flow1","flow2","pac","camera1","camera2","limits"};
-    static const char *const pdu[]={"all","board_temp","pac"};
-    const char *const *names=board==3 ? obc : board==4 ? exp : pdu;
-    size_t count=board==3 ? sizeof(obc)/sizeof(*obc) :
-        board==4 ? sizeof(exp)/sizeof(*exp) : sizeof(pdu)/sizeof(*pdu);
-    return id<count ? names[id] : "unknown";
-}
-
-static int sensor_source_id(uint8_t board,const char *name)
-{
-    if (!name) return -1;
-    unsigned limit=board==3 ? 7U : board==4 ? 10U : 2U;
-    for (unsigned i=0;i<=limit;i++)
-        if (!strcasecmp(name,sensor_source_name(board,(uint8_t)i))) return (int)i;
-    return -1;
-}
-
-static int sensor_group_id(const char *name)
-{
-    static const char *const groups[]={"all","temperature","bme","imu","flow",
-        "power","camera","limits"};
-    if (!name) return -1;
-    for (size_t i=0;i<sizeof(groups)/sizeof(*groups);i++)
-        if (!strcasecmp(name,groups[i])) return (int)i;
-    return -1;
-}
-
 static int power_line_bit(uint8_t addr, const char *name)
 {
     static const char *const obc[]={"AI_power","FPGA_power","USB1_power",
@@ -349,17 +246,35 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
             payload[0] = 1; *length = 1;
         }
     }
-    else if (!strcmp(cmd, "sys_rtc") || !strcmp(cmd, "sys_rtc_cfg")) {
+    else if (!strcmp(cmd, "sys_rtc_cfg")) {
         char *arg = token(&save);
         *type = 1; *addr = 1;
-        if (arg) {
-            if (!strcmp(arg, "now")) a = (uint32_t)time(NULL);
-            else if (number(arg, UINT32_MAX, &a)) return -1;
-            *length = 4;
-            bee_dal_put_u32(payload, &(size_t){0}, a);
+        if (arg && !strcmp(arg,"rtc")) {
+            char *action=token(&save);
+            if (!action) return -1;
+            *length=8; memset(payload,0,8); payload[0]=1;
+            if (!strcmp(action,"set")) {
+                if (number(token(&save),UINT32_MAX,&a)) return -1;
+                payload[1]=1;
+                bee_dal_put_u32(payload,&(size_t){4},a);
+            } else if (strcmp(action,"get")) return -1;
+        } else if (arg && (!strcmp(arg,"obc") || !strcmp(arg,"exp") || !strcmp(arg,"pdu"))) {
+            char *action=token(&save);
+            if (!action) return -1;
+            *length=8; memset(payload,0,8);
+            payload[0]=!strcmp(arg,"obc") ? 2 : !strcmp(arg,"exp") ? 3 : 4;
+            if (!strcmp(action,payload[0]==2?"reboot":"reset")) payload[1]=1;
+            else if (payload[0]==4 && !strcmp(action,"bootloader")) payload[1]=2;
+            else return -1;
+        } else if (arg) {
+            if (!strcmp(arg,"now")) a=(uint32_t)time(NULL);
+            else if (number(arg,UINT32_MAX,&a)) return -1;
+            *length=4;
+            bee_dal_put_u32(payload,&(size_t){0},a);
         }
+        if (token(&save)) return -1;
     }
-    else if (!strcmp(cmd, "pdu_vout") || !strcmp(cmd, "pwr_adj_cfg")) {
+    else if (!strcmp(cmd, "pwr_adj_cfg")) {
         char *action = token(&save);
         *type = 1; *addr = 2;
         if (!action) return -1;
@@ -370,38 +285,6 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
             memset(payload, 0, 8);
             bee_dal_put_u16(payload, &(size_t){0}, (uint16_t)a);
         } else return -1;
-    }
-    else if (!strcmp(cmd, "pdu_fault_clear")) {
-        *type = 1; *addr = 0x1c;
-    }
-    else if (!strcmp(cmd, "pdu_heartbeat")) {
-        char *action=token(&save);
-        *type=1; *addr=0x1d;
-        if (!action) return -1;
-        if (!strcmp(action,"get")) { /* zero-byte read */ }
-        else {
-            uint8_t op;
-            if (!strcmp(action,"enable")) {
-                char *state=token(&save);
-                if (!state) return -1;
-                if (!strcmp(state,"on")) a=1;
-                else if (!strcmp(state,"off")) a=0;
-                else return -1;
-                op=1;
-            } else if (!strcmp(action,"on") || !strcmp(action,"off")) {
-                op=!strcmp(action,"on") ? 2 : 3;
-                if (number(token(&save),60000,&a) || a<1) return -1;
-            } else return -1;
-            size_t off=0;
-            bee_dal_put_u8(payload,&off,op);
-            bee_dal_put_u32(payload,&off,a);
-            *length=(uint16_t)off;
-        }
-    }
-    else if (!strcmp(cmd, "pdu_bootloader")) {
-        char *action=token(&save);
-        if (!action || strcmp(action,"enter")) return -1;
-        *type=1; *addr=0x1e;
     }
     else if (!strcmp(cmd,"pwr_en")) {
         char *board_name=token(&save);
@@ -423,44 +306,28 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
                       board_name && !strcasecmp(board_name,"EXP") ? 4 :
                       board_name && !strcasecmp(board_name,"PDU") ? 5 : 0;
         char *action=token(&save);
-        *type=1; *addr=0x32;
         if (!board || !action) return -1;
-        payload[0]=board; *length=1;
-        if (!strcasecmp(action,"get")) { /* board-only read */ }
-        else if (!strcmp(action,"set")) {
-            if (number(token(&save),UINT16_MAX,&a) || !a ||
-                number(token(&save),UINT16_MAX,&b)) return -1;
-            char *option=token(&save);
-            uint8_t flags=0;
-            if (option) {
-                if (board!=4 || strcmp(option,"force")) return -1;
-                flags=1;
-            }
-            size_t off=1;
-            bee_dal_put_u16(payload,&off,(uint16_t)a);
-            bee_dal_put_u16(payload,&off,(uint16_t)b);
-            bee_dal_put_u8(payload,&off,flags);
-            *length=(uint16_t)off;
+        *type=1; *addr=3;
+        if (!strcasecmp(action,"get")) return token(&save) ? -1 : 0;
+        unsigned shift=board==3 ? 0 : board==4 ? 8 : 11;
+        uint16_t allowed=board==3 ? 0xff : board==4 ? 7 : 3;
+        if (!strcasecmp(action,"set")) {
+            if (number(token(&save),allowed,&a) || !a || number(token(&save),allowed,&b) ||
+                (b && b!=a)) return -1;
         } else {
             int bit=power_line_bit(board,action);
             char *state=token(&save);
             if (bit<0 || !state) return -1;
-            bool enabled;
-            if (!strcasecmp(state,"on")) enabled=true;
-            else if (!strcasecmp(state,"off")) enabled=false;
+            a=1u<<bit;
+            if (!strcasecmp(state,"on")) b=a;
+            else if (!strcasecmp(state,"off")) b=0;
             else return -1;
-            char *option=token(&save);
-            uint8_t flags=0;
-            if (option) {
-                if (board!=4 || enabled || strcasecmp(option,"force")) return -1;
-                flags=1;
-            }
-            size_t off=1;
-            bee_dal_put_u16(payload,&off,(uint16_t)(1U<<bit));
-            bee_dal_put_u16(payload,&off,enabled ? (uint16_t)(1U<<bit) : 0U);
-            bee_dal_put_u8(payload,&off,flags);
-            *length=(uint16_t)off;
         }
+        char *option=token(&save);
+        if (option && (strcasecmp(option,"force") || board!=4 || b)) return -1;
+        uint16_t word=(uint16_t)((a<<shift) | (b ? 0x2000 : 0) | (option ? 0x4000 : 0));
+        *length=2;
+        bee_dal_put_u16(payload,&(size_t){0},word);
     }
     else if (!strcmp(cmd,"pwr_stat")) {
         char *report=token(&save);
@@ -508,42 +375,22 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
             *type=1;*addr=6;*length=1;payload[0]=(uint8_t)report;
             return 0;
         }
-        uint8_t board=board_name && !strcasecmp(board_name,"OBC") ? 3 :
-                      board_name && !strcasecmp(board_name,"EXP") ? 4 :
-                      board_name && !strcasecmp(board_name,"PDU") ? 5 : 0;
-        char *action=token(&save);
-        if (!board || !action || strcasecmp(action,"get")) return -1;
-        char *group_name=token(&save);
-        int group=sensor_group_id(group_name);
-        if (group<0) return -1;
-        char *next=token(&save);int source=0;uint32_t cursor=0;
-        if (next && strcasecmp(next,"cursor")) {
-            source=sensor_source_id(board,next);
-            if (source<0) return -1;
-            next=token(&save);
-        }
-        if (next) {
-            if (strcasecmp(next,"cursor") || number(token(&save),254,&cursor)) return -1;
-        }
-        if (token(&save)) return -1;
-        *type=1;*addr=7;*length=4;
-        payload[0]=board;payload[1]=(uint8_t)group;
-        payload[2]=(uint8_t)source;payload[3]=(uint8_t)cursor;
+        return -1;
     }
     else if (!strcmp(cmd,"thm_ctl")) {
         char *kind=token(&save),*channel=token(&save),*action=token(&save);
         if (!kind || !channel || !action) return -1;
         unsigned board=!strcasecmp(kind,"heater") ? 0u : !strcasecmp(kind,"ir") ? 1u : 2u;
-        if (board>1u || number(channel,board?1:3,&a)) return -1;
+        if (board>1u || number(channel,board?2:4,&a) || !a) return -1;
         *type=1;*addr=0x14;*length=8;
-        memset(payload,0,8);payload[0]=(uint8_t)board;payload[1]=(uint8_t)a;
+        memset(payload,0,8);payload[0]=(uint8_t)(board+1);payload[1]=(uint8_t)a;
         if (!strcasecmp(action,"off")) {
             if (token(&save)) return -1;
-        } else if (board==1u && !strcasecmp(action,"feedback_start")) {
+        } else if (board==1u && (!strcasecmp(action,"feedback_start") || !strcasecmp(action,"on"))) {
             if (token(&save)) return -1;
-            payload[2]=2;
+            payload[2]=!strcasecmp(action,"on") ? 3 : 2;
         } else if (!strcasecmp(action,"set")) {
-            if (number(token(&save),board?25:100,&b) || !b) return -1;
+            if (number(token(&save),100,&b) || !b) return -1;
             payload[2]=1;payload[3]=(uint8_t)b;
             if (board==0u) {
                 if (number(token(&save),600000,&c) || !c) return -1;
@@ -558,18 +405,54 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         if (action && strcasecmp(action,"get")) return -1;
         if (token(&save)) return -1;
     }
-    else if (!strcmp(cmd,"rba_ctl") || !strcmp(cmd,"rba_job")) {
+    else if (!strcmp(cmd,"rba_cfg")) {
+        char *action = token(&save);
+        *type = 1; *addr = 0x19; *length = 0;
+        if (action && !strcasecmp(action, "set")) {
+            if (number(token(&save), 1, &a)) return -1;
+            const char *key = token(&save);
+            if (!key || number(token(&save), UINT16_MAX, &b)) return -1;
+            memset(payload, 0, 32);
+            payload[0] = 1; payload[1] = a+1;
+            if (!strcmp(key, "burn_time_ms")) {
+                if (b < 50 || b > 30000) return -1;
+                payload[0] = 2; payload[2] = 1;
+            } else if (!strcmp(key, "max_speed_sps")) payload[2] = 1;
+            else if (!strcmp(key, "drive_pct")) payload[2] = 2;
+            else if (!strcmp(key, "pwm_freq_hz")) payload[2] = 3;
+            else if (!strcmp(key, "mode")) payload[2] = 4;
+            else return -1;
+            bee_dal_put_u16(payload, &(size_t){3}, b);
+            *length = 32;
+        } else if (action && strcasecmp(action, "get")) return -1;
+        if (token(&save)) return -1;
+    }
+    else if (!strcmp(cmd,"rba_ctl")) {
         char *action=token(&save), *motor=NULL, *argument=NULL, *speed=NULL;
         int32_t signed_value=0;
         uint32_t value=0;
-        *type=1;*addr=!strcmp(cmd,"rba_job") ? 0x33 : 0x1a;*length=8;
+        *type=1;*addr=0x1a;*length=8;
         memset(payload,0,8);
         if (!action) return -1;
+        if (!strcasecmp(action, "burn_arm") || !strcasecmp(action, "burn_fire") ||
+            !strcasecmp(action, "burn_abort")) {
+            if (!strcasecmp(action, "burn_abort")) {
+                payload[0] = 0xA2; payload[1] = 1; payload[2] = 6;
+            } else {
+                if (number(token(&save), 1, &value)) return -1;
+                payload[0] = 2; payload[1] = value + 1;
+                payload[2] = !strcasecmp(action, "burn_arm") ? 1 : 2;
+            }
+            return token(&save) ? -1 : 0;
+        }
+        if (!strcasecmp(action, "clear_faults")) {
+            payload[0] = 0xA1;
+            payload[1] = 1;
+            payload[2] = 8;
+            return token(&save) ? -1 : 0;
+        }
         if (!strcasecmp(action,"init") || !strcasecmp(action,"disable")) {
             payload[0]=!strcasecmp(action,"init")?1:7;payload[1]=2;
-        } else if (!strcasecmp(action,"result")) {
-            if (number(token(&save),UINT32_MAX,&value) || !value) return -1;
-            payload[0]=8;payload[1]=2;
         } else if (!strcasecmp(action,"stop") || !strcasecmp(action,"stop_hold")) {
             motor=token(&save);
             if (!motor) return -1;
@@ -582,11 +465,11 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
             if (number(motor,1,&value)) return -1;
             payload[1]=(uint8_t)value;value=0;
             if (!strcasecmp(action,"home")) payload[0]=5;
-            else if (!strcasecmp(action,"move") || !strcasecmp(action,"goto")) {
-                payload[0]=!strcasecmp(action,"move")?2:3;
+            else if (!strcasecmp(action,"move") || !strcasecmp(action,"move_limits") || !strcasecmp(action,"goto")) {
+                payload[0]=!strcasecmp(action,"move_limits")?10:!strcasecmp(action,"move")?2:3;
                 argument=token(&save);
                 if (signed_number(argument,&signed_value) ||
-                    (payload[0]==2 && (!signed_value || signed_value==INT32_MIN))) return -1;
+                    (payload[0]!=3 && (!signed_value || signed_value==INT32_MIN))) return -1;
                 value=(uint32_t)signed_value;
             } else if (!strcasecmp(action,"jog")) {
                 payload[0]=4;argument=token(&save);
@@ -602,6 +485,11 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
             }
         }
         if (token(&save)) return -1;
+        uint8_t action_code = payload[0], motor_index = payload[1], rate = payload[2];
+        payload[0] = motor_index == 2 ? 0xA1 : 1;
+        payload[1] = motor_index == 2 ? 1 : motor_index+1;
+        payload[2] = action_code;
+        payload[3] = rate;
         for (unsigned i=0;i<4;i++) payload[4+i]=(uint8_t)(value>>(8*i));
     }
     else if (!strcmp(cmd,"rba_stat")) {
@@ -615,40 +503,50 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         if (action && strcasecmp(action,"get")) return -1;
         if (token(&save)) return -1;
     }
-    else if (!strcmp(cmd,"fld_ctl") || !strcmp(cmd,"fld_job")) {
+    else if (!strcmp(cmd,"fld_ctl")) {
         char *device=token(&save), *action=token(&save), *arg;
-        *type=1;*addr=!strcmp(cmd,"fld_job") ? 0x34 : 0x17;*length=8;
+        *type=1;*addr=0x17;*length=8;
         memset(payload,0,8);
         if (!device || !action) return -1;
-        if (!strcasecmp(device,"valve")) {
+        if (!strcasecmp(device,"flow")) {
+            if (number(action,1,&a)) return -1;
+            arg=token(&save);
+            if (!arg || token(&save)) return -1;
+            static const char *const ops[]={"disable","enable","init","sample"};
+            unsigned op=0;
+            while (op<4 && strcasecmp(arg,ops[op])) ++op;
+            if (op==4) return -1;
+            payload[0]=4; payload[1]=a+1; payload[2]=op;
+        } else if (!strcasecmp(device,"valve")) {
             if (strcasecmp(action,"mask") || number(token(&save),15,&a) || token(&save)) return -1;
-            payload[0]=0;payload[1]=0;payload[3]=(uint8_t)a;
+            payload[0]=1;payload[1]=1;payload[2]=1;payload[3]=(uint8_t)a;
         } else if (!strcasecmp(device,"pump")) {
             arg=token(&save);
             if (!arg) return -1;
             a=0;
-            if (!strcasecmp(action,"u11")) payload[0]=1;
-            else if (!strcasecmp(action,"u15")) payload[0]=2;
+            if (!strcasecmp(action,"u11")) payload[0]=2;
+            else if (!strcasecmp(action,"u15")) payload[0]=3;
             else return -1;
-            if (!strcasecmp(arg,"off")) payload[1]=0;
-            else if (!strcasecmp(arg,"on")) payload[1]=1;
+            payload[1]=1;
+            if (!strcasecmp(arg,"off")) payload[2]=0;
+            else if (!strcasecmp(arg,"on")) payload[2]=1;
             else if (!strcasecmp(arg,"frequency")) {
-                if (number(token(&save),payload[0]==1?1992:800,&a) ||
-                    a<(payload[0]==1?8:50)) return -1;
-                payload[1]=2;
+                if (number(token(&save),payload[0]==2?1992:800,&a) ||
+                    a<(payload[0]==2?8:50)) return -1;
+                payload[2]=2;
             } else if (!strcasecmp(arg,"voltage")) {
-                if (payload[0]==2) {
+                if (payload[0]==3) {
                     if (number(token(&save),3,&b)) return -1;
-                    payload[2]=(uint8_t)b;
+                    payload[1]=(uint8_t)b+1;
                 }
-                if (number(token(&save),payload[0]==1?150:250,&a)) return -1;
-                payload[1]=3;
+                if (number(token(&save),payload[0]==2?150:250,&a)) return -1;
+                payload[2]=3;
             } else return -1;
             if (token(&save)) return -1;
             for (unsigned i=0;i<4;i++) payload[4+i]=(uint8_t)(a>>(8*i));
         } else return -1;
     }
-    else if (!strcmp(cmd,"pc_stat") || !strcmp(cmd,"exp_stat")) {
+    else if (!strcmp(cmd,"exp_stat")) {
         char *action=token(&save);
         if ((action && strcasecmp(action,"get")) || token(&save)) return -1;
         *type=2;*addr=0x00;
@@ -664,7 +562,10 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         if (!strcasecmp(kind,"heater")) payload[1]=0;
         else if (!strcasecmp(kind,"ir")) payload[1]=1;
         else return -1;
-        if (!strcasecmp(action,"get")) {payload[0]=0;*addr=0x10;}
+        if (!strcasecmp(action,"get")) {
+            if (payload[1] || number(token(&save),0,&profile) || token(&save)) return -1;
+            *length=0; return 0;
+        }
         else if (!strcasecmp(action,"set")) payload[0]=1;
         else return -1;
         if (number(token(&save),payload[1]?1:3,&profile)) return -1;
@@ -688,7 +589,7 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
                 thp_gain_arg(&save,payload,28) || token(&save)) return -1;
         }
     }
-    else if (!strcmp(cmd,"thp_ctl") || !strcmp(cmd,"thp_en")) {
+    else if (!strcmp(cmd,"thp_en")) {
         char *kind=token(&save),*index=token(&save),*action=token(&save);
         if (kind && !strcmp(kind,"get") && !index && !action) {
             *type=2;*addr=4;return 0;
@@ -709,51 +610,83 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         else return -1;
         payload[0]=(uint8_t)(channel|(kind_code<<2)|(action_code<<3));
     }
-    else if (!strcmp(cmd,"pc_ctl") || !strcmp(cmd,"exp_ctl")) {
+    else if (!strcmp(cmd,"exp_ctl")) {
         char *action=token(&save), *selection=NULL;
         if (!action) return -1;
         *type=2;*addr=0x02;*length=8;
         memset(payload,0,8);
-        if (!strcasecmp(action,"activate")) payload[0]=1;
-        else if (!strcasecmp(action,"deactivate")) payload[0]=2;
-        else if (!strcasecmp(action,"test")) payload[0]=3;
-        else if (!strcasecmp(action,"replace")) payload[0]=4;
-        else if (!strcasecmp(action,"circulation")) payload[0]=5;
-        else if (!strcasecmp(action,"ground")) payload[0]=6;
-        else if (!strcasecmp(action,"standby")) payload[0]=7;
-        else if (!strcasecmp(action,"stop")) payload[0]=8;
-        else if (!strcasecmp(action,"reset_error")) payload[0]=9;
+        if (!strcasecmp(action,"dosing")) {
+            action=token(&save);
+            if (!action) return -1;
+            payload[0]=1; payload[1]=1;
+            if (!strcasecmp(action,"stop")) payload[2]=2;
+            else if (!strcasecmp(action,"start")) {
+                selection=token(&save);
+                if (!selection) return -1;
+                payload[2]=1;
+                if (strcasecmp(selection,"all")) {
+                    if (number(selection,3,&a) || !a) return -1;
+                    payload[3]=a;
+                }
+            } else return -1;
+            return token(&save) ? -1 : 0;
+        }
+        if (!strcasecmp(action,"pc")) action=token(&save);
+        if (!action) return -1;
+        payload[0]=2; payload[1]=1;
+        if (!strcasecmp(action,"activate")) payload[2]=1;
+        else if (!strcasecmp(action,"deactivate")) payload[2]=2;
+        else if (!strcasecmp(action,"test")) payload[2]=3;
+        else if (!strcasecmp(action,"replace")) payload[2]=4;
+        else if (!strcasecmp(action,"circulation")) payload[2]=5;
+        else if (!strcasecmp(action,"ground")) payload[2]=6;
+        else if (!strcasecmp(action,"standby")) payload[2]=7;
+        else if (!strcasecmp(action,"stop")) payload[2]=8;
+        else if (!strcasecmp(action,"reset_error")) payload[2]=9;
         else return -1;
-        if (payload[0]>=3 && payload[0]<=6) {
+        if (payload[2]>=3 && payload[2]<=6) {
             selection=token(&save);
-            if (payload[0]==6) {
+            if (payload[2]==6) {
                 static const char *const routes[]={"protein_a","protein_b","precip_respol","precip_rsvb"};
                 unsigned i;
                 for (i=0;i<4;i++) if (selection && !strcasecmp(selection,routes[i])) break;
                 if (i==4) return -1;
-                payload[1]=(uint8_t)i;
-            } else if (!selection || !strcasecmp(selection,"both")) payload[1]=0;
-            else if (!strcasecmp(selection,"a")) payload[1]=1;
-            else if (!strcasecmp(selection,"b")) payload[1]=2;
+                payload[3]=(uint8_t)i;
+            } else if (!selection || !strcasecmp(selection,"both")) payload[3]=0;
+            else if (!strcasecmp(selection,"a")) payload[3]=1;
+            else if (!strcasecmp(selection,"b")) payload[3]=2;
             else return -1;
         }
         if (token(&save)) return -1;
     }
-    else if (!strcmp(cmd,"fld_cfg") || !strcmp(cmd,"pc_cfg") || !strcmp(cmd,"exp_cfg")) {
+    else if (!strcmp(cmd,"fld_cfg") || !strcmp(cmd,"exp_cfg")) {
         char *group=token(&save),*name;
         bool pc=strcmp(cmd,"fld_cfg")!=0;
         *type=pc?2:1;*addr=pc?0x01:0x16;
+        if (pc && group && !strcasecmp(group,"pc")) group=token(&save);
+        else if (pc && group && !strcasecmp(group,"dosing")) {
+            name=token(&save);
+            if (!name) return -1;
+            *length=32; memset(payload,0,32); payload[0]=1; payload[1]=1;
+            if (!strcasecmp(name,"get")) payload[2]=2;
+            else if (!strcasecmp(name,"status")) payload[2]=3;
+            else if (!strcasecmp(name,"set")) {
+                uint32_t v[12];
+                for (unsigned i=0;i<12;++i) {
+                    uint32_t max=i<5 || i==6 ? UINT8_MAX : i==5 ? UINT16_MAX : UINT32_MAX;
+                    if (number(token(&save),max,&v[i])) return -1;
+                }
+                payload[2]=1; dose_pack_config(payload,v);
+            } else return -1;
+            return token(&save) ? -1 : 0;
+        }
         if (group && !strcasecmp(group,"get")) {
-            char *page=token(&save);
-            if (page) {
-                if (number(page,219,&a) || token(&save)) return -1;
-                memset(payload,0,32);payload[1]=(uint8_t)a;*length=32;
-                *addr=pc?0x12:0x36;
-            }
+            if (token(&save)) return -1;
             return 0;
         }
         if (!group) return -1;
-        memset(payload,0,32);payload[0]=1;*length=32;
+        memset(payload,0,32);payload[0]=pc ? 2 : 1;*length=32;
+        if (pc && !strcasecmp(group,"status")) { payload[1]=1; payload[2]=12; return token(&save) ? -1 : 0; }
         if (!strcasecmp(group,"valve")) {
             name=token(&save);
             if (!name) return -1;
@@ -771,6 +704,20 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         } else if (!strcasecmp(group,"flow")) {
             name=token(&save);
             if (!name) return -1;
+            if (!pc && !number(name,1,&a)) {
+                const char *op=token(&save);
+                if (!op) return -1;
+                payload[0]=4; payload[1]=a+1;
+                if (!strcasecmp(op,"mode")) {
+                    const char *mode=token(&save);
+                    if (!mode || (strcasecmp(mode,"water") && strcasecmp(mode,"ipa"))) return -1;
+                    payload[2]=3; payload[3]=!strcasecmp(mode,"ipa");
+                } else if (!strcasecmp(op,"status")) payload[2]=4;
+                else if (!strcasecmp(op,"get")) payload[2]=5;
+                else if (!strcasecmp(op,"id")) payload[2]=6;
+                else return -1;
+                return token(&save) ? -1 : 0;
+            }
             if (!strcasecmp(name,"channel")) {
                 if (number(token(&save),1,&a)) return -1;
                 payload[1]=3;
@@ -871,6 +818,14 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
             payload[4]=(uint8_t)a;
         } else return -1;
         if (token(&save)) return -1;
+        if (!pc) {
+            uint8_t wire[32];
+            if (!fluid_cfg_encode(payload, wire)) return -1;
+            memcpy(payload, wire, 32);
+        } else {
+            memmove(payload+2,payload+1,30);
+            payload[1]=1;
+        }
     }
     else if (!strcmp(cmd,"thm_cfg")) {
         char *kind=token(&save);
@@ -879,38 +834,35 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         if (!kind) return -1;
         char *index=token(&save),*action=token(&save);
         if (!action || strcasecmp(action,"set")) return -1;
-        memset(payload,0,32);payload[0]=1;*length=32;
-        if (!strcasecmp(kind,"heater")) {
-            if (number(index,3,&a)) return -1;
-            unsigned o=2+4*a;payload[1]=(uint8_t)(1u<<a);
-            char *name=token(&save);
-            if (!name || strcasecmp(name,"max_duty") || number(token(&save),100,&b)) return -1;
-            payload[o]=(uint8_t)b;
-            name=token(&save);
-            if (!name || strcasecmp(name,"slew") || number(token(&save),100,&b)) return -1;
-            payload[o+1]=(uint8_t)b;
-            name=token(&save);
-            if (!name || strcasecmp(name,"max_on_ms") || number(token(&save),600000,&b) ||
-                !b || b%10 || token(&save)) return -1;
-            b/=10;payload[o+2]=(uint8_t)b;payload[o+3]=(uint8_t)(b>>8);
-        } else if (!strcasecmp(kind,"ir")) {
-            if (number(index,1,&a)) return -1;
-            unsigned o=18+7*a;payload[1]=(uint8_t)(1u<<(a+4));
-            char *name=token(&save);
-            if (!name || strcasecmp(name,"max_duty") || number(token(&save),25,&b)) return -1;
-            payload[o]=(uint8_t)b;
-            name=token(&save);
-            if (!name || (strcasecmp(name,"max_on_ms") && strcasecmp(name,"max_pulse_ms")) ||
-                number(token(&save),100,&b) || !b) return -1;
-            payload[o+1]=(uint8_t)b;
-            name=token(&save);
-            if (!name || strcasecmp(name,"pwm_hz") || number(token(&save),100000,&b) || b<100) return -1;
-            for (unsigned i=0;i<4;i++) payload[o+2+i]=(uint8_t)(b>>(8*i));
-            name=token(&save);
-            if (!name || strcasecmp(name,"min_off_ms") || number(token(&save),25500,&b) ||
-                b%100 || token(&save)) return -1;
-            payload[o+6]=(uint8_t)(b/100);
-        } else return -1;
+        bool heater=!strcasecmp(kind,"heater");
+        if ((!heater && strcasecmp(kind,"ir")) || number(index,heater?4:2,&a) || !a) return -1;
+        static const char *const fields[]={"","max_duty","slew","max_on_ms","duty","pwm_hz","on_ms"};
+        uint32_t values[7]={0};
+        unsigned mask=0, field=0, count=0;
+        char *name;
+        while ((name=token(&save))) {
+            for (field=1;field<=6;field++) if (!strcasecmp(name,fields[field])) break;
+            if (field>6 || (mask & (1u<<field)) || number(token(&save),UINT32_MAX,&values[field])) return -1;
+            mask|=1u<<field;
+            count++;
+        }
+        memset(payload,0,32);
+        payload[1]=a;
+        *length=32;
+        if (count==1) {
+            payload[0]=heater?1:2;
+            payload[2]=field;
+            for (unsigned i=0;i<4;i++) payload[3+i]=values[field]>>(8*i);
+        } else {
+            if (mask!=(heater?0x0eu:0x72u) || values[1]>100 || values[heater?2:4]>100 || values[6]>5000)
+                return -1;
+            payload[0]=heater?0xa1:0xa2;
+            payload[2]=values[1];
+            payload[3]=values[heater?2:4];
+            for (unsigned i=0;i<4;i++) payload[4+i]=values[heater?3:5]>>(8*i);
+            payload[8]=values[6]; payload[9]=values[6]>>8;
+        }
+        if (!thermal_set_valid(payload)) return -1;
     }
     else if (!strcmp(cmd,"uvc_cfg")) {
         char *camera = token(&save);
@@ -918,22 +870,50 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
             if (token(&save)) return -1;
             *type=1;*addr=0x10;return 0;
         }
+        if (camera && !strcmp(camera,"mipi")) {
+            if (number(token(&save),2,&a) || !a || number(token(&save),3,&b)) return -1;
+            char *op=token(&save);
+            if (!op || strcmp(op,"route") || number(token(&save),UINT32_MAX,&c) || !c || token(&save)) return -1;
+            *type=1; *addr=0x10; *length=32;
+            memset(payload,0,32); payload[0]=2; payload[1]=a; payload[2]=b; payload[3]=1;
+            size_t off=4; bee_dal_put_u32(payload,&off,c); return 0;
+        }
+        if (camera && !strcmp(camera,"ir")) {
+            if (number(token(&save),1,&a)) return -1;
+            char *op=token(&save), *model=token(&save);
+            if (!op || strcmp(op,"set") || !model ||
+                (strcmp(model,"mlx90640") && strcmp(model,"mlx90642"))) return -1;
+            if (number(token(&save),0x77,&b) || b<8) return -1;
+            char *fmt=token(&save);
+            if (!fmt || (strcmp(fmt,"int16") && strcmp(fmt,"float32")) ||
+                number(token(&save),16,&c)) return -1;
+            unsigned hz=c;
+            if (number(token(&save),1000,&c) || token(&save)) return -1;
+            *type=1; *addr=0x10; *length=32;
+            memset(payload,0,32); payload[0]=3; payload[1]=a; payload[3]=1;
+            payload[4]=!strcmp(model,"mlx90640")?1:2; payload[5]=b;
+            payload[6]=!strcmp(fmt,"int16")?1:2; payload[7]=hz;
+            payload[8]=c; payload[9]=c>>8;
+            return 0;
+        }
+        if (camera && !strcmp(camera,"usb")) camera=token(&save);
         if (number(camera,4,&a) || a<1) return -1;
         char *action=token(&save);
         if (!action) return -1;
         *type=1;*addr=0x10;payload[0]=(uint8_t)a;
         if (!strcasecmp(action,"get")) {
             if (token(&save)) return -1;
-            *length=1;*addr=0x30;
+            if (a!=1) return -1;
+            *length=0;
         } else if (!strcasecmp(action,"set")) {
-            memset(payload+1,0,31);payload[1]=1;*length=32;
+            memset(payload,0,32);payload[0]=1;payload[1]=a;payload[3]=1;*length=32;
             char *name;uint16_t mask=0;
             while ((name=token(&save))) {
                 char *value=token(&save);if (!value) return -1;
                 int bit=-1,offset=0,size=0;uint32_t v=0;
                 if (!strcasecmp(name,"format")) {
                     if (strcasecmp(value,"MJPG")) return -1;
-                    memcpy(payload+4,"MJPG",4);bit=0;
+                    payload[6]=1;bit=0;
                 } else if (!strcasecmp(name,"resolution")) {
                     unsigned w,h;char tail;
                     if (sscanf(value,"%ux%u%c",&w,&h,&tail)!=2 || !w || !h || w>65535 || h>65535) return -1;
@@ -977,175 +957,41 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
                 mask|=(uint16_t)(1U<<bit);
             }
             if (!mask) return -1;
-            payload[2]=mask;payload[3]=mask>>8;
+            payload[4]=mask;payload[5]=mask>>8;
         } else return -1;
     }
-    else if (!strcmp(cmd,"uvc_ctl") || !strcmp(cmd,"uvc_job") || !strcmp(cmd,"uvc_stat")) {
-        bool capture=strcmp(cmd,"uvc_stat")!=0;
-        char *camera = token(&save);
-        if (!capture && !camera) {*type=1;*addr=0x12;return 0;}
-        if (number(camera,4,&a) || a<1) return -1;
+    else if (!strcmp(cmd,"uvc_stat")) {
+        *type=1; *addr=0x12;
+    }
+    else if (!strcmp(cmd,"uvc_ctl")) {
+        char *target=token(&save);
+        unsigned kind=1, sensor=0;
+        if (target && !strcmp(target,"mipi")) {
+            kind=2;
+            if (number(token(&save),2,&a) || !a || number(token(&save),3,&c)) return -1;
+            sensor=c;
+        } else if (target && !strcmp(target,"ir")) {
+            kind=3;
+            if (number(token(&save),1,&a)) return -1;
+        } else {
+            if (target && !strcmp(target,"usb")) target=token(&save);
+            if (number(target,4,&a) || !a) return -1;
+        }
         char *action=token(&save);
-        if (!action || strcasecmp(action,capture?"capture":"get") ||
-            number(token(&save),UINT32_MAX,&b) || !b || token(&save)) return -1;
-        *type=1;*addr=capture?(!strcmp(cmd,"uvc_job")?0x35:0x11):0x31;*length=capture?8:5;
-        payload[0]=(uint8_t)a;
-        if (capture) {payload[1]=1;payload[2]=0;payload[3]=0;}
-        size_t off=capture?4:1;
+        if (!action) return -1;
+        unsigned op;
+        if (!strcmp(action,"capture")) op=1;
+        else if (kind==3 && !strcmp(action,"init")) op=2;
+        else if (kind==3 && !strcmp(action,"buffer_on")) op=3;
+        else if (kind==3 && !strcmp(action,"buffer_off")) op=4;
+        else return -1;
+        if (number(token(&save),UINT32_MAX,&b) || !b) return -1;
+        *type=1; *addr=0x11; *length=8;
+        payload[0]=kind; payload[1]=a; payload[2]=sensor; payload[3]=op;
+        size_t off=4;
         bee_dal_put_u32(payload,&off,b);
     }
     else if (!strcmp(cmd, "tm_get")) { *type = 4; *addr = 0; }
-    else if (!strcmp(cmd, "tm_obc_get")) { *type = 4; *addr = 2; }
-    else if (!strcmp(cmd, "exp_ping")) { *type = 2; *addr = BEE_DAL_EXP_PING; }
-    else if (!strcmp(cmd, "sen_bme_cfg")) {
-        char *board = token(&save);
-        char *action = token(&save);
-        char exp_command[96];
-        if (!board || strcasecmp(board, "EXP") || !action) return -1;
-        if (!strcasecmp(action, "get")) {
-            if (token(&save)) return -1;
-            snprintf(exp_command, sizeof(exp_command), "bme688_cfg_get");
-        } else if (!strcasecmp(action, "set")) {
-            int temp = bme_os_code(token(&save));
-            int press = bme_os_code(token(&save));
-            int hum = bme_os_code(token(&save));
-            int filter = bme_filter_code(token(&save));
-            if (temp < 0 || press < 0 || hum < 0 || filter < 0 || token(&save)) return -1;
-            snprintf(exp_command, sizeof(exp_command),
-                     "bme688_cfg_set %d %d %d %d 0 0 0", temp, press, hum, filter);
-        } else if (!strcasecmp(action, "result")) {
-            uint32_t id;
-            if (number(token(&save), UINT32_MAX, &id) || id == 0 || token(&save)) return -1;
-            snprintf(exp_command, sizeof(exp_command), "bme688_result %" PRIu32, id);
-        } else return -1;
-        *type = 2; *addr = BEE_DAL_EXP_RUN;
-        *length = (uint16_t)strlen(exp_command);
-        memcpy(payload, exp_command, *length);
-    }
-    else if (!strcmp(cmd, "sen_imu_cfg")) {
-        char *board = token(&save);
-        char *action = token(&save);
-        char exp_command[96];
-        if (!board || strcasecmp(board, "EXP") || !action) return -1;
-        if (!strcasecmp(action, "get")) {
-            if (token(&save)) return -1;
-            snprintf(exp_command, sizeof(exp_command), "lsm6d_conf_get");
-        } else if (!strcasecmp(action, "reset")) {
-            if (token(&save)) return -1;
-            snprintf(exp_command, sizeof(exp_command), "lsm6d_init");
-        } else if (!strcasecmp(action, "result")) {
-            uint32_t id;
-            if (number(token(&save), UINT32_MAX, &id) || id == 0 || token(&save)) return -1;
-            snprintf(exp_command, sizeof(exp_command), "lsm6d_result %" PRIu32, id);
-        } else if (!strcasecmp(action, "set")) {
-            char *channel = token(&save);
-            if (!channel) return -1;
-            if (!strcasecmp(channel, "accel") || !strcasecmp(channel, "gyro")) {
-                bool gyro = !strcasecmp(channel, "gyro");
-                int odr = imu_odr_code(token(&save));
-                int scale = imu_scale_code(token(&save), gyro);
-                if (odr < 0 || scale < 0 || token(&save)) return -1;
-                snprintf(exp_command, sizeof(exp_command), "lsm6d_conf_%s %d %d",
-                         gyro ? "gyro" : "accel", odr, scale);
-            } else if (!strcasecmp(channel, "freefall") || !strcasecmp(channel, "wakeup")) {
-                bool freefall = !strcasecmp(channel, "freefall");
-                uint32_t threshold, duration;
-                if (number(token(&save), freefall ? 7U : 63U, &threshold) ||
-                    number(token(&save), freefall ? 63U : 3U, &duration) ||
-                    token(&save)) return -1;
-                snprintf(exp_command, sizeof(exp_command), "lsm6d_conf_%s %" PRIu32 " %" PRIu32,
-                         freefall ? "ff" : "wu", threshold, duration);
-            } else return -1;
-        } else return -1;
-        *type = 2; *addr = BEE_DAL_EXP_RUN;
-        *length = (uint16_t)strlen(exp_command);
-        memcpy(payload, exp_command, *length);
-    }
-    else if (!strcmp(cmd, "exp_tlm")) {
-        char *arg = token(&save);
-        if (!arg || strlen(arg) >= 20) return -1;
-        *type = 2; *addr = BEE_DAL_EXP_TLM;
-        *length = (uint16_t)strlen(arg);
-        memcpy(payload, arg, *length);
-    }
-    else if (!strcmp(cmd, "burn_cfg_set")) {
-        uint32_t wire, value;
-        char *wire_text = token(&save);
-        char *key = token(&save);
-        char *value_text = token(&save);
-        if (number(wire_text, 1, &wire) || !key ||
-            number(value_text, 3000, &value) || token(&save)) return -1;
-        if ((!strcmp(key, "duty_pct") && (value < 1 || value > 100)) ||
-            (!strcmp(key, "burn_time_ms") && (value < 50 || value > 1000)) ||
-            (!strcmp(key, "max_total_current_ma") && value < 1)) return -1;
-        if (strcmp(key, "duty_pct") && strcmp(key, "burn_time_ms") &&
-            strcmp(key, "max_total_current_ma")) return -1;
-        int n = snprintf((char *)payload, 96, "burn_cfg_set %" PRIu32 " %s %" PRIu32,
-                         wire, key, value);
-        if (n <= 0 || n > 95) return -1;
-        *type = 2; *addr = BEE_DAL_EXP_RUN; *length = (uint16_t)n;
-        return 0;
-    }
-    else if (!strcmp(cmd, "exp_camera_monitor_period")) {
-        uint32_t camera, seconds;
-        if (number(token(&save), 1, &camera) || number(token(&save), 3600, &seconds) ||
-            seconds<1 || token(&save)) return -1;
-        int n=snprintf((char *)payload,96,"camera_monitor_period %" PRIu32 " %" PRIu32,camera,seconds);
-        if (n<=0 || n>95) return -1;
-        *type=2; *addr=BEE_DAL_EXP_RUN; *length=(uint16_t)n;
-        return 0;
-    }
-    else if (!strcmp(cmd, "exp_run")) {
-        if (!save) return -1;
-        while (*save == ' ' || *save == '\t') ++save;
-        size_t n = strlen(save);
-        if (!n || n > 95 || strchr(save, '\n')) return -1;
-        *type = 2; *addr = BEE_DAL_EXP_RUN; *length = (uint16_t)n;
-        memcpy(payload, save, n);
-        return 0;
-    }
-    else if (!strcmp(cmd, "exp_csp_get") || !strcmp(cmd, "exp_csp_set")) {
-        bool set = !strcmp(cmd, "exp_csp_set");
-        char *field = NULL, *value = NULL;
-        if (number(token(&save), 12, &a) || !(field = token(&save)) ||
-            (set && (!save || !*save))) return -1;
-        if (set) {
-            while (*save == ' ' || *save == '\t') ++save;
-            value = save;
-            if (!*value) return -1;
-        } else if (token(&save)) return -1;
-        int n = set ? snprintf((char *)payload, 231, "set %u %s %s", a, field, value)
-                    : snprintf((char *)payload, 231, "get %u %s", a, field);
-        if (n < 5 || n > 230) return -1;
-        *type = 2; *addr = BEE_DAL_EXP_CSP_SUBMIT; *length = (uint16_t)n;
-        return 0;
-    }
-    else if (!strcmp(cmd, "exp_csp_run")) {
-        if (!save) return -1;
-        while (*save == ' ' || *save == '\t') ++save;
-        int n = snprintf((char *)payload, 231, "run %s", save);
-        if (n < 5 || n > 230) return -1;
-        *type = 2; *addr = BEE_DAL_EXP_CSP_SUBMIT; *length = (uint16_t)n;
-        return 0;
-    }
-    else if (!strcmp(cmd, "exp_csp_refresh")) {
-        char *table = token(&save);
-        if (strcmp(table ? table : "", "0") || token(&save)) return -1;
-        *type = 2; *addr = BEE_DAL_EXP_CSP_SUBMIT;
-        *length = (uint16_t)strlen("refresh 0");
-        memcpy(payload, "refresh 0", *length);
-        return 0;
-    }
-    else if (!strcmp(cmd, "exp_csp_result")) {
-        if (number(token(&save), UINT32_MAX, &a) || a == 0) return -1;
-        *type = 2; *addr = BEE_DAL_EXP_CSP_RESULT; *length = 4;
-        bee_dal_put_u32(payload, &(size_t){0}, a);
-    }
-    else if (!strcmp(cmd, "exp_csp_snapshot")) {
-        if (number(token(&save), 12, &a) || (a != 0 && a != 2 && a != 3 && a != 6 && a != 12)) return -1;
-        *type = 2; *addr = BEE_DAL_EXP_CSP_SNAPSHOT; *length = 1;
-        payload[0] = (uint8_t)a;
-    }
     else if (!strcmp(cmd, "dat_lst")) {
         *type = 3; *addr = 0;
         if (number(token(&save), 255, &a)) return -1;
@@ -1172,24 +1018,9 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         size_t off = 0;
         bee_dal_put_u8(payload, &off, a); bee_dal_put_u32(payload, &off, b);
     }
-    else if ((!strcmp(cmd, "dat_mark") || !strcmp(cmd, "dat_mrk"))) {
+    else if (!strcmp(cmd, "dat_mrk")) {
         if (number(token(&save), 254, &a)) return -1;
         *type = 3; *addr = 5; *length = 1; payload[0] = a;
-    }
-    else if (!strcmp(cmd, "shell")) {
-        while (*save == ' ' || *save == '\t') ++save;
-        size_t n = strlen(save);
-        if (!n || n > 2048) return -1;
-        *type = 0xff; *addr = 1; *length = (uint16_t)n;
-        memcpy(payload, save, n);
-        return 0;
-    }
-    else if (!strcmp(cmd, "debug_handoff")) {
-        char *arg = token(&save);
-        if (!arg || strcmp(arg, "yes")) return -1;
-        const char magic[] = "DEBUG_HANDOFF_OK";
-        *type = 0xff; *addr = 0; *length = sizeof(magic) - 1;
-        memcpy(payload, magic, *length);
     }
     else if (!strcmp(cmd, "raw")) {
         if (number(token(&save), 255, &a) || number(token(&save), 255, &b)) return -1;
@@ -1201,10 +1032,7 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         }
     }
     else return -1;
-    if (*length == 32 && payload[0] == 0 && strcmp(cmd, "raw")) {
-        if (*type == 1 && *addr == 0x16) *addr = 0x36;
-        else if (*type == 2 && *addr == 0x01) *addr = 0x12;
-    }
+    if (*length == 32 && ((*type == 1 && *addr == 0x16) || (*type == 2 && *addr == 1)) && payload[0] == 0) return -1;
     return token(&save) ? -1 : 0;
 }
 
@@ -1217,41 +1045,6 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
     info[0] = 0;
     bool ok = reply->ack_err != BEE_DAL_ACK_ERR_MARK;
     if (!ok) append(info, sizeof(info), &used, "error code=0x%02X", reply->addr_errcode);
-    else if (type == 2 && addr == BEE_DAL_EXP_CSP_SUBMIT && reply->length == 4) {
-        size_t off = 0;
-        append(info, sizeof(info), &used, "CSP ticket=%" PRIu32,
-               bee_dal_get_u32(reply->payload, &off));
-    }
-    else if (type == 2 && addr == BEE_DAL_EXP_CSP_RESULT && reply->length >= 3) {
-        uint16_t n = (uint16_t)(reply->payload[1] | (reply->payload[2] << 8));
-        if (n > reply->length - 3) n = reply->length - 3;
-        ok = reply->payload[0] != EXP_CSP_FAILED;
-        append(info, sizeof(info), &used, "CSP state=%u\n", reply->payload[0]);
-        for (uint16_t i = 0; i < n; i++)
-            append(info, sizeof(info), &used, "%c", reply->payload[3 + i]);
-    }
-    else if (type == 2 && addr == BEE_DAL_EXP_CSP_SNAPSHOT && reply->length) {
-        for (uint16_t i = 0; i < reply->length; ++i)
-            append(info, sizeof(info), &used, "%c", reply->payload[i]);
-    }
-    else if (type == 2 && addr >= BEE_DAL_EXP_PING && addr <= BEE_DAL_EXP_RUN &&
-             reply->length >= 3) {
-        uint16_t n = (uint16_t)(reply->payload[1] | (reply->payload[2] << 8));
-        if (n > reply->length - 3) n = reply->length - 3;
-        ok = reply->payload[0] == 0;
-        append(info, sizeof(info), &used, "EXP status=%u\n", reply->payload[0]);
-        for (uint16_t i = 0; i < n; ++i)
-            append(info, sizeof(info), &used, "%c", reply->payload[3 + i]);
-    }
-    else if (type == 0xff && addr == 1 && reply->length >= 7) {
-        size_t off = 3;
-        uint32_t n = bee_dal_get_u32(reply->payload, &off);
-        if (n > (uint32_t)(reply->length - 7)) n = reply->length - 7;
-        append(info, sizeof(info), &used, "shell status=%u exit=%u truncated=%u\n",
-               reply->payload[0], reply->payload[1], reply->payload[2]);
-        for (uint32_t i = 0; i < n; ++i)
-            append(info, sizeof(info), &used, "%c", reply->payload[7 + i]);
-    }
     else if ((type == 0 || (type == 3 && (addr == 3 || addr == 5)) ||
               (type == 1 && (addr == 0x11 || addr == 0x17 || addr == 0x1a)) ||
               (type == 2 && addr == 2)) && reply->length == 4) {
@@ -1307,41 +1100,24 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
     else if (type == 1 && addr == 0x12 && reply->length == 6) {
         size_t off = 0;
         uint16_t states = bee_dal_get_u16(reply->payload, &off);
-        uint16_t errors = bee_dal_get_u16(reply->payload, &off);
         uint16_t known = bee_dal_get_u16(reply->payload, &off);
-        static const char *const names[] = {"unknown", "queued", "capturing", "saved", "failed"};
-        for (unsigned i = 0; i < 4; ++i) {
-            unsigned state = (states >> (4 * i)) & 15;
-            append(info,sizeof(info),&used,"%scamera%u known=%u state=%s error=%u",
-                   i ? "\n" : "", i + 1, !!(known & (1u << i)),
-                   state < 5 ? names[state] : "invalid", (errors >> (4 * i)) & 15);
+        static const char *const names[] = {"unknown","queued","capturing","saved","capture_failed","file_missing"};
+        for (unsigned i=0;i<4;++i) {
+            unsigned state=(states>>(4*i))&15;
+            append(info,sizeof(info),&used,"%scamera%u known=%u state=%s error=%u",i?"\n":"",
+                   i+1,state!=0,state<6?names[state]:"invalid",state>=4?state-3:0);
         }
-    }
-    else if (type == 1 && addr == 0x32 && reply->length == 7) {
-        size_t off=1;
-        uint16_t on=bee_dal_get_u16(reply->payload,&off);
-        uint16_t known=bee_dal_get_u16(reply->payload,&off);
-        uint16_t failed=bee_dal_get_u16(reply->payload,&off);
-        append(info,sizeof(info),&used,"board=%u on=0x%04X known=0x%04X failed=0x%04X",
-               reply->payload[0],on,known,failed);
-        if (failed) ok=false;
-    }
-    else if (type == 1 && addr == 0x1c && reply->length == 1) {
-        append(info, sizeof(info), &used, "PDU fault latch %s",
-               reply->payload[0] == 0 ? "cleared" : "still active");
-        if (reply->payload[0] != 0) ok = false;
-    }
-    else if (type==1 && addr==0x1d && reply->length==9) {
-        size_t off=1;
-        uint32_t on_ms=bee_dal_get_u32(reply->payload,&off);
-        uint32_t off_ms=bee_dal_get_u32(reply->payload,&off);
-        append(info,sizeof(info),&used,"enabled=%s on=%" PRIu32 " ms off=%" PRIu32 " ms",
-               reply->payload[0] ? "yes" : "no",on_ms,off_ms);
-    }
-    else if (type==1 && addr==0x1e && reply->length==1) {
-        append(info,sizeof(info),&used,"PDU bootloader request %s",
-               reply->payload[0]==1 ? "accepted" : "rejected");
-        if (reply->payload[0]!=1) ok=false;
+        static const char *const ir_states[]={"idle","capturing","captured_on_exp","saved_on_obc","failed","initializing","initialized","unconfirmed"};
+        for (unsigned i = 0; i < 2; ++i) {
+            uint8_t state = reply->payload[4 + i];
+            const char *buffer = !(state & 0x80) ? "unknown" : state & 0x40 ? "on" : "off";
+            append(info, sizeof(info), &used, "\nir%u state=%s buffer=%s", i, ir_states[state & 7], buffer);
+        }
+        static const char *const phases[]={"idle","running","done","failed"};
+        unsigned phase=(known>>4)&3;
+        append(info,sizeof(info),&used,"\nmipi state=%s",phases[phase]);
+        if (phase) append(info,sizeof(info),&used," board=%u sensor=%u operation=%s tag=%u",
+                          1+((known>>7)&1),(known>>8)&3,known&64?"capture":"route",known>>10);
     }
     else if (type==1 && addr==4 && reply->length>=6 && reply->length<=200 &&
              reply->payload[1]==2 && reply->length==22U+6U*reply->payload[2] && reply->payload[3]==0) {
@@ -1368,19 +1144,7 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
 
     }
 
-    else if (type==1 && (addr==0x35 || addr==0x31) && reply->length==8) {
-        const uint8_t *p=reply->payload;
-        uint32_t id=(uint32_t)p[4]|((uint32_t)p[5]<<8)|((uint32_t)p[6]<<16)|((uint32_t)p[7]<<24);
-        const char *states[]={"unknown","queued","capturing","saved","failed"};
-        append(info,sizeof(info),&used,"camera=%u request_id=%" PRIu32 " state=%s error=%u",
-               p[0],id,p[1]<5?states[p[1]]:"invalid",p[2]);
-        if (p[1]==3) {
-            const char *root=getenv("DAL_UVC_DATA_DIR");
-            if (!root || !*root) root=BEEIF_DATA_DIR "/images/usb";
-            append(info,sizeof(info),&used," path=%s/USB%u_%08" PRIu32 ".jpg",root,p[0]-1,id);
-        }
-    }
-    else if (type==1 && (addr==0x10 || addr==0x30) && reply->length==32) {
+    else if (type==1 && addr==0x10 && reply->length==32) {
         const uint8_t *p=reply->payload;
         uint16_t mask=(uint16_t)p[2]|((uint16_t)p[3]<<8);
         append(info,sizeof(info),&used,"camera=%u mask=0x%03x",p[0],mask);
@@ -1430,39 +1194,6 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
             }
         }
     }
-    else if (type==1 && addr==7 && reply->length>=10 &&
-             reply->length==10U+12U*reply->payload[4]) {
-        uint8_t board=reply->payload[0],count=reply->payload[4],next=reply->payload[5];
-        size_t off=6;uint32_t epoch=bee_dal_get_u32(reply->payload,&off);
-        append(info,sizeof(info),&used,"board=%s status=%s epoch=%" PRIu32 " records=%u next_cursor=",
-               board==3 ? "OBC" : board==4 ? "EXP" : "PDU",
-               reply->payload[3] ? "offline" : "online",epoch,count);
-        if (next==255) append(info,sizeof(info),&used,"end");
-        else append(info,sizeof(info),&used,"%u",next);
-        for (unsigned i=0;i<count;i++) {
-            uint8_t source=bee_dal_get_u8(reply->payload,&off);
-            uint8_t channel=bee_dal_get_u8(reply->payload,&off);
-            uint8_t flags=bee_dal_get_u8(reply->payload,&off);
-            uint8_t unit=bee_dal_get_u8(reply->payload,&off);
-            uint32_t age=bee_dal_get_u32(reply->payload,&off);
-            int32_t value=(int32_t)bee_dal_get_u32(reply->payload,&off);
-            append(info,sizeof(info),&used,"\n%s[%u] flags=0x%02X value=",
-                   sensor_source_name(board,source),channel,flags);
-            if (!(flags&1)) append(info,sizeof(info),&used,"%s",
-                flags&0x20 ? "unsupported" : flags&0x10 ? "error" :
-                flags&0x08 ? "disabled" : flags&0x02 ? "stale" : "unavailable");
-            else if (unit==1) append(info,sizeof(info),&used,"%.2f C",value/100.0);
-            else if (unit==2) append(info,sizeof(info),&used,"%" PRId32 " Pa",value);
-            else if (unit==3) append(info,sizeof(info),&used,"%.2f %%RH",value/100.0);
-            else if (unit==4) append(info,sizeof(info),&used,"%" PRId32 " ohm",value);
-            else if (unit==5) append(info,sizeof(info),&used,"%" PRId32 " mg",value);
-            else if (unit==6) append(info,sizeof(info),&used,"%.3f dps",value/1000.0);
-            else if (unit==7) append(info,sizeof(info),&used,"%.2f uL/min",value/100.0);
-            else if (unit==8) append(info,sizeof(info),&used,"%s",value ? "yes" : "no");
-            else append(info,sizeof(info),&used,"%" PRId32,value);
-            if (age!=UINT32_MAX) append(info,sizeof(info),&used," age=%" PRIu32 " ms",age);
-        }
-    }
     else if (type == 3 && (addr == 0 || addr == 4) && reply->length >= 12) {
         size_t off = 0;
         uint32_t hk = bee_dal_get_u32(reply->payload, &off);
@@ -1482,36 +1213,6 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
         append(info, sizeof(info), &used, "type=%u index=%" PRIu32 " chunk_size=%" PRIu32
                " name=%s size=%" PRIu32 " crc32=%08" PRIX32 " chunks=%" PRIu32,
                dt, index, chunk, name, size, crc, count);
-    }
-    else if (type == 4 && addr == 2 && reply->length == 64) {
-        size_t off = 0;
-        uint16_t valid = bee_dal_get_u16(reply->payload, &off);
-        uint32_t epoch = bee_dal_get_u32(reply->payload, &off);
-        uint32_t boot = bee_dal_get_u32(reply->payload, &off);
-        append(info, sizeof(info), &used, "epoch=%" PRIu32 " bootcount=%" PRIu32
-               " valid_mask=0x%04X\n", epoch, boot, valid);
-        append(info, sizeof(info), &used, "onboard_temp=%.2f C\n",
-               (int16_t)bee_dal_get_u16(reply->payload, &off) / 100.0);
-        for (int i = 0; i < 4; ++i)
-            append(info, sizeof(info), &used, "ntc%d=%.2f C%s\n", i + 1,
-                   (int16_t)bee_dal_get_u16(reply->payload, &off) / 100.0,
-                   valid & (1U << (i + 1)) ? "" : " (invalid)");
-        double bme_temp = (int16_t)bee_dal_get_u16(reply->payload, &off) / 100.0;
-        uint32_t pressure = bee_dal_get_u32(reply->payload, &off);
-        double humidity = bee_dal_get_u16(reply->payload, &off) / 100.0;
-        uint32_t gas = bee_dal_get_u32(reply->payload, &off);
-        append(info, sizeof(info), &used, "bme_temp=%.2f C pressure=%" PRIu32
-               " Pa humidity=%.2f %% gas=%" PRIu32 " ohm%s\n",
-               bme_temp, pressure, humidity, gas,
-               valid & (1U << 6) ? "" : " (gas invalid)");
-        for (int i = 0; i < 8; ++i) {
-            size_t v_off = off + 2 * i;
-            size_t a_off = off + 16 + 2 * i;
-            append(info, sizeof(info), &used, "pac%d_ch%d=%.3f V %.3f A%s\n", i / 4 + 1,
-                   i % 4 + 1, bee_dal_get_u16(reply->payload, &v_off) / 1000.0,
-                   (int16_t)bee_dal_get_u16(reply->payload, &a_off) / 1000.0,
-                   valid & (1U << (i / 4 + 7)) ? "" : " (invalid)");
-        }
     }
     else if (type == 4 && addr == 0 && reply->length == 57) {
         size_t off = 0;
@@ -1541,7 +1242,7 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
         for (unsigned i=0;i<6;i++) {
             uint8_t value=reply->payload[i];
             append(info,sizeof(info),&used,"%s%s%u %s duty=%u%%",
-                   i?"\n":"",i<4?"heater":"ir",i<4?i:i-4,
+                   i?"\n":"",i<4?"heater":"ir",i<4?i+1:i-3,
                    value&0x80u ? "running" : "stopped",value&0x7fu);
         }
     }
@@ -1549,11 +1250,11 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
         static const char *const states[]={"standby","test","replace","circulation",
             "stopping","error","onground"};
         uint8_t p=reply->payload[0];
-        append(info,sizeof(info),&used,"state=%s activated=%s error=%s case=%s circulation_pump_on=%s settling=%s",
-            (p&7u)<7?states[p&7u]:"invalid",p&8u?"yes":"no",p&16u?"yes":"no",
-            p&32u?"B":"A",p&64u?"yes":"no",p&128u?"yes":"no");
+        static const char *const dose[]={"idle","B1","B2","B3","done","fault","busy","unknown"};
+        append(info,sizeof(info),&used,"PC=%s activated=%u error=%u Dosing=%s",
+            (p&7)<7?states[p&7]:"unknown",(p>>3)&1,(p>>4)&1,dose[p>>5]);
     }
-    else if (type==2 && (addr==0x03 || addr==0x10) && reply->length==32) {
+    else if (type==2 && addr==0x03 && reply->length==32) {
         const uint8_t *p=reply->payload;
         if (p[1]==0) {
             append(info,sizeof(info),&used,"heater profile=%u main_ntc=%u sec_ntc=%u target_cC=%d delta_cC=%d cutoff_cC=%d timeout_ms=%u resume=%u slew_up=%u slew_down=%u",
@@ -1576,7 +1277,7 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
     }
     else if (type==2 && addr==0x04 && reply->length==1) {
         uint8_t value=reply->payload[0];
-        bool ir=strstr(command,"thp_ctl ir ")!=NULL;
+        bool ir=strstr(command,"thp_en ir ")!=NULL;
         static const char *const heater_states[]={"disabled","soak","error"};
         static const char *const ir_states[]={"idle","starting","wait_sample","running","fault"};
         static const char *const heater_reasons[]={"none","config","sensor","over_temp","ntc_delta","power","restored","manual_timeout"};
@@ -1587,8 +1288,42 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
             ir?"ir":"heater",phase<(ir?5u:3u)?(ir?ir_states[phase]:heater_states[phase]):"invalid",
             ir?ir_reasons[reason]:heater_reasons[reason],value&0x40u?"yes":"no",value&0x80u?"yes":"no");
     }
-    else if (((type==1 && (addr==0x16 || addr==0x36)) || (type==2 && (addr==0x01 || addr==0x12))) && reply->length==32) {
-        if (reply->payload[0]==1 && reply->payload[1]==9) {
+    else if (((type==1 && addr==0x16) || (type==2 && addr==0x01)) && reply->length==32) {
+        if (type==2 && !strncmp(command,"exp_cfg dosing ",15)) {
+            const uint8_t *p=reply->payload;
+            if (p[2]==3) {
+                size_t off=13;
+                unsigned id=bee_dal_get_u32(p,&off), elapsed=bee_dal_get_u32(p,&off);
+                append(info,sizeof(info),&used,"Dosing id=%u phase=%u error=%u busy=%u step=%u next=%u B1=%u B2=%u B3=%u elapsed_ms=%u",
+                    id,p[3],p[4],p[5]&1,p[6],p[7],p[9],p[10],p[11],elapsed);
+            } else {
+                size_t off=8;
+                unsigned hz=bee_dal_get_u16(p,&off);
+                off=11;
+                uint32_t values[5];
+                for (unsigned i=0;i<5;++i) values[i]=bee_dal_get_u32(p,&off);
+                append(info,sizeof(info),&used,"Dosing v1=%u v2=%u P1=%u P2=%u flow=%u Hz=%u Vpp=%u prime_uL=%u drop_uL=%u delivery_ms=%u timeout_ms=%u delay_ms=%u",
+                    p[3],p[4],p[5],p[6],p[7],hz,p[10],values[0],values[1],values[2],values[3],values[4]);
+            }
+        } else if (type==2 && (!strcmp(command,"exp_cfg pc status") || !strcmp(command,"exp_cfg status"))) {
+            append(info,sizeof(info),&used,"PC status=0x%02X",reply->payload[3]);
+        } else if (type==1 && !strncmp(command,"fld_cfg flow ",13) && reply->payload[0]==4 && reply->payload[2]>=3) {
+            const uint8_t *p=reply->payload;
+            size_t off=3;
+            if (p[2]==5) {
+                uint32_t bits=bee_dal_get_u32(p,&off); float flow,temp;
+                memcpy(&flow,&bits,4); bits=bee_dal_get_u32(p,&off); memcpy(&temp,&bits,4);
+                unsigned flags=bee_dal_get_u16(p,&off);
+                unsigned seq=bee_dal_get_u32(p,&off), age=bee_dal_get_u32(p,&off);
+                append(info,sizeof(info),&used,"flow%u flow=%.3f uL/min temp=%.2f C flags=0x%04x sequence=%u age_ms=%u medium=%u", p[1]-1,flow,temp,flags,seq,age,p[21]);
+            } else if (p[2]==6) {
+                append(info,sizeof(info),&used,"flow%u product=0x%08x",p[1]-1,bee_dal_get_u32(p,&off));
+            } else {
+                off=9;
+                append(info,sizeof(info),&used,"flow%u desired=%u applied=%u state=%u mode=%s desired_mode=%s configured=%u error=%u product=0x%08x",
+                    p[1]-1,p[3]&1,(p[3]>>1)&1,p[4],p[5]?"ipa":"water",p[6]?"ipa":"water",p[7],p[8],bee_dal_get_u32(p,&off));
+            }
+        } else if (type==1 && strstr(command,"pump ") && (reply->payload[0]==8 || ((reply->payload[0]==2 || reply->payload[0]==3) && reply->payload[2]==2))) {
             static const char *const states[]={"queued","accepted","done","refused",
                 "io_error","power_lost","cancelled","busy","interlocked",
                 "not_ready","invalid","unknown"};
@@ -1599,12 +1334,11 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
             uint32_t error=(uint32_t)p[9]|((uint32_t)p[10]<<8)|
                 ((uint32_t)p[11]<<16)|((uint32_t)p[12]<<24);
             append(info,sizeof(info),&used,"pump %s target=%s state=%s request_id=%" PRIu32 " driver_error=%" PRIu32,
-                p[2]?"result":"detect",p[3]==0?"u11":p[3]==1?"u15":"unspecified",
+                p[0]==8?"result":"detect",p[0]==2?"u11":p[0]==3?"u15":"unspecified",
                 p[8]<12?states[p[8]]:"invalid",id,error);
         } else if (strncmp(command,"fld_cfg get",11)!=0 &&
-            strncmp(command,"pc_cfg get",10)!=0 && reply->payload[0]==1 &&
-            reply->payload[1]>=1 && reply->payload[1]<=11)
-            append(info,sizeof(info),&used,"configuration accepted; group=%u",reply->payload[1]);
+            strncmp(command,"exp_cfg get",11)!=0 && strncmp(command,"exp_cfg pc get",14)!=0)
+            append(info,sizeof(info),&used,"configuration accepted");
         else {
             unsigned total=reply->payload[0]|((unsigned)reply->payload[1]<<8);
             unsigned offset=reply->payload[2]|((unsigned)reply->payload[3]<<8);
@@ -1613,28 +1347,25 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
                 append(info,sizeof(info),&used,"%c",reply->payload[4+i]);
         }
     }
-    else if (type==1 && addr==0x34 && reply->length==4) {
-        uint32_t id=(uint32_t)reply->payload[0]|((uint32_t)reply->payload[1]<<8)|
-            ((uint32_t)reply->payload[2]<<16)|((uint32_t)reply->payload[3]<<24);
-        append(info,sizeof(info),&used,"pump request queued id=%" PRIu32 "; check fld_cfg pump result %" PRIu32,
-               id,id);
-    }
-    else if (type==1 && addr==0x33 && reply->length==4) {
-        uint32_t id=(uint32_t)reply->payload[0]|((uint32_t)reply->payload[1]<<8)|
-            ((uint32_t)reply->payload[2]<<16)|((uint32_t)reply->payload[3]<<24);
-        append(info,sizeof(info),&used,"motor request id=%" PRIu32 "; check rba_job result %" PRIu32,id,id);
-    }
-    else if (type==1 && addr==0x33 && reply->length==12) {
-        static const char *const states[]={"queued","accepted","done","invalid","busy",
-            "not_ready","refused","not_homed","limit_reached","fault","power_lost",
-            "cancelled","storage_error","not_found","limit_invalid","power_off",
-            "spi_error","wrong_device"};
-        const uint8_t *p=reply->payload;
-        uint32_t id=(uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);
-        int32_t position=(int32_t)((uint32_t)p[8]|((uint32_t)p[9]<<8)|
-            ((uint32_t)p[10]<<16)|((uint32_t)p[11]<<24));
-        append(info,sizeof(info),&used,"motor request id=%" PRIu32 " state=%s position=%" PRId32,
-            id,p[4]<sizeof(states)/sizeof(*states)?states[p[4]]:"unknown",position);
+    else if (type == 1 && addr == 0x19 && reply->length == 32) {
+        size_t off = 0;
+        for (unsigned motor = 0; motor < 2; motor++) {
+            unsigned speed = bee_dal_get_u16(reply->payload, &off);
+            unsigned duty = bee_dal_get_u16(reply->payload, &off);
+            unsigned hz = bee_dal_get_u16(reply->payload, &off);
+            append(info, sizeof(info), &used, "%sMotor %u max_speed_sps=%u drive_pct=%u pwm_freq_hz=%u",
+                   motor ? "\n" : "", motor, speed, duty, hz);
+            const uint8_t *detail = reply->payload + 12 + 4*motor;
+            append(info, sizeof(info), &used, " mode=%s home=0x%02x min=0x%02x max=0x%02x",
+                detail[0]==1?"MANUAL":detail[0]==2?"OPERATION":"UNKNOWN",detail[1],detail[2],detail[3]);
+        }
+        off = 20;
+        for (unsigned i = 0; i < 2; ++i) {
+            unsigned ms = bee_dal_get_u16(reply->payload, &off);
+            unsigned attempts = bee_dal_get_u16(reply->payload, &off);
+            unsigned peak = bee_dal_get_u16(reply->payload, &off);
+            if (ms) append(info, sizeof(info), &used, "\nwire%u burn_time_ms=%u attempts=%u peak_delta_ma=%u", i, ms, attempts, peak);
+        }
     }
     else if (type==1 && addr==0x1b && reply->length==16) {
         static const char *const states[]={"stopped","moving","jogging","homing","holding","error"};
@@ -1650,6 +1381,11 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
                 i,p[4+i]<6?states[p[4+i]]:"invalid",position,
                 p[3]&(1u<<i)?"valid":"invalid",p[3]&(1u<<(i+2))?"reverse":"forward",p[14+i]);
         }
+        if (p[3] & 0x80) {
+            static const char *const phases[] = {"IDLE","ARMED","FIRING","POST_MONITOR"};
+            append(info,sizeof(info),&used,"\nburn state=%s active_wire=%d result0=%u result1=%u",
+                phases[(p[3]>>4)&3], (p[3]&0x30) ? (int)((p[3]>>6)&1) : -1, p[1]>>4, p[2]>>4);
+        }
         for (unsigned i=0;i<4;i++)
             append(info,sizeof(info),&used,"\nlimit%u=%s",i,
                 !(p[2]&(1u<<i))?"invalid":p[1]&(1u<<i)?"active":"inactive");
@@ -1663,19 +1399,29 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
                p[3],p[2]&1?"on":"off",p[2]&2?"yes":"no",p[2]&4?"yes":"no",p[2]&128?"yes":"no",
                p[4]|((unsigned)p[5]<<8),p[6],p[2]&8?"yes":"no",p[2]&16?"yes":"no",
                p[7]|((unsigned)p[8]<<8),p[9],p[10],p[11],p[12]);
+        for (unsigned i=0;i<2;i++) {
+            unsigned v=p[13+i];
+            if (v&0x80) append(info,sizeof(info),&used,"\nflow%u desired=%u applied=%u valid=%u health=%u",i,v&1,(v>>1)&1,(v>>2)&1,(v>>3)&7);
+            else append(info,sizeof(info),&used,"\nflow%u unavailable",i);
+        }
     }
-    else if (type==1 && addr==0x13 && reply->length==32 && reply->payload[0]==1) {
+    else if (type==1 && addr==0x13 && reply->length==32 && (reply->payload[0]==1 || reply->payload[0]==2)) {
         const uint8_t *p=reply->payload;
         for (unsigned i=0;i<4;i++) {
             unsigned o=2+4*i;
             unsigned on=p[o+2]|((unsigned)p[o+3]<<8);
             append(info,sizeof(info),&used,"%sheater%u max_duty=%u%% slew=%u pct/s max_on_ms=%u",
-                   i?"\n":"",i,p[o],p[o+1],on*10);
+                   i?"\n":"",i+1,p[o],p[o+1],on*10);
         }
         for (unsigned i=0;i<2;i++) {
             unsigned o=18+7*i;
             uint32_t hz=(uint32_t)p[o+2]|((uint32_t)p[o+3]<<8)|
                 ((uint32_t)p[o+4]<<16)|((uint32_t)p[o+5]<<24);
+            if (p[0]==2) {
+                append(info,sizeof(info),&used,"\nir%u max_duty=%u%% duty=%u%% pwm_hz=%u on_ms=%u",
+                       i+1,p[o],p[o+1],(unsigned)(hz&0xffffffu),p[o+5]|((unsigned)p[o+6]<<8));
+                continue;
+            }
             append(info,sizeof(info),&used,"\nir%u max_duty=%u%% max_on_ms=%u pwm_hz=%" PRIu32 " min_off_ms=%u",
                    i,p[o],p[o+1],hz,p[o+6]*100);
         }
@@ -1695,9 +1441,7 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
         append(out, cap, &used, "\"}\n");
     } else {
         append(out, cap, &used, "%s %s: %s\n", ok ? "OK" : "ERROR", command, info);
-        if (reply->length && !(type == 0xff && addr == 1) &&
-            !(type == 2 && (addr == BEE_DAL_EXP_CSP_SNAPSHOT ||
-                            (addr >= BEE_DAL_EXP_PING && addr <= BEE_DAL_EXP_RUN)))) {
+        if (reply->length) {
             append(out, cap, &used, "payload: ");
             for (uint16_t i = 0; i < reply->length; ++i) append(out, cap, &used, "%02x", reply->payload[i]);
             append(out, cap, &used, "\n");
@@ -1728,58 +1472,49 @@ static void handle_client(int fd)
     char command[REQUEST_MAX + 1];
     snprintf(command, sizeof(command), "%s", cmd);
     if (!strcmp(cmd, "help")) {
-        const char *help = "ping | sys_info [self_test] | sys_rtc [epoch|now] | pdu_vout get|set <mV> | pdu_fault_clear\n"
-                           "pdu_heartbeat get|enable on|off|on <ms>|off <ms> | pdu_bootloader enter\n"
+        const char *help = "ping | sys_info [self_test] | sys_rtc_cfg [epoch|now|rtc get|rtc set <epoch>|obc reboot|exp reset|pdu reset|pdu bootloader] | pwr_adj_cfg get|set <mV>\n"
                            "pwr_en get|on <global_mask>|off <global_mask> [force] (ICD 01/03)\n"
-                           "pwr_en <OBC|EXP|PDU> get | <output> on|off (DAL extension 01/32)\n"
+                           "pwr_en <OBC|EXP|PDU> get | <output> on|off (ICD 01/03)\n"
                            "OBC outputs: AI_power FPGA_power USB1_power USB2_power USB3_power USB4_power MIPI1_power MIPI2_power\n"
                            "EXP outputs: EXP12V SLN_HD MOTOR (force for off)\n"
                            "PDU outputs: VOUT TRANS\n"
-                           "For multiple outputs: pwr_en <board> set <select_mask> <on_mask> [force for EXP off]\n"
+                           "For multiple outputs: pwr_en <board> set <select_mask> <0 or select_mask> [force for EXP off]\n"
                            "pwr_stat all|monitor|enable|error\n"
                            "sen_cfg get | sen_cfg set bme <temp_os> <press_os> <hum_os> <filter>\n"
                            "sen_cfg set imu accel|gyro <odr> <scale> | sen_cfg set imu freefall|wakeup <threshold> <duration>\n"
                            "sen_stat all|temperature|bme|imu|flow (ICD v1.2)\n"
-                           "sen_stat <OBC|EXP|PDU> get <all|temperature|bme|imu|flow|power|camera|limits> [source] [cursor n]\n"
-                           "uvc_cfg <1|2|3|4> get|set <setting> <value> [setting value ...]\n"
-                           "uvc_ctl <1|2|3|4> capture <request_id> | uvc_stat <1|2|3|4> get <request_id>\n"
-                           "thm_cfg get | thm_cfg heater <0-3> set max_duty <0-100> slew <0-100> max_on_ms <10-600000>\n"
-                           "thm_cfg ir <0-1> set max_duty <0-25> max_on_ms <1-100> pwm_hz <100-100000> min_off_ms <0-25500>\n"
-                           "thm_ctl heater <0-3> set <duty_pct> <duration_ms>|off\n"
-                           "thm_ctl ir <0-1> set <duty_pct>|off|feedback_start\n"
+                           "uvc_cfg usb <1-4> set <setting> <value> | uvc_cfg mipi <1-2> <0-3> route <id> | uvc_cfg ir <0-1> set <model> <addr> <format> <hz> <emissivity_milli>\n"
+                           "uvc_ctl <1|2|3|4> capture <request_id> | uvc_ctl mipi <1-2> <0-3> capture <id> | uvc_ctl ir <0-1> capture|init|buffer_on|buffer_off <id> | uvc_stat\n"
+                           "thm_cfg get | thm_cfg heater <1-4> set <field value ...> (max_duty, slew, max_on_ms: one or all)\n"
+                           "thm_cfg ir <1-2> set <field value ...> (max_duty, duty, pwm_hz, on_ms: one or all)\n"
+                           "thm_ctl heater <1-4> set <duty_pct> <duration_ms>|off\n"
+                           "thm_ctl ir <1-2> on|off|set <1-100>|feedback_start\n"
                            "thm_stat [get] (all four heaters and both IR LEDs)\n"
-                           "fld_cfg get [page] | valve map <v1> <v2> <v3> <v4> | valve pulse <ms>\n"
+                           "fld_cfg flow <0|1> mode water|ipa | status | get | id\n"
+                           "fld_ctl flow <0|1> disable|enable|init|sample\n"
+                           "fld_cfg get | valve map <v1> <v2> <v3> <v4> | valve pulse <ms>\n"
                            "fld_cfg flow channel <0|1> | flow interval <ms> | route <standby|test|replace|circulation|ground> [case|preset] <v1> <v2> <v3> <v4>\n"
                            "fld_cfg profile <global|test|replace|circulation> <field> <value> | resume <0|1> | pump_type <lowdriver|highdriver>\n"
                            "fld_cfg pump detect <u11|u15> | pump result <request_id>\n"
-                           "pc_cfg get [page] | valve map/pulse ... | flow channel/interval ... | route ... | profile <global|test|replace|circulation> <field> <value> | resume <0|1> | datalog on|off | defaults\n"
-                           "pc_ctl activate|deactivate|test [a|b|both]|replace [a|b|both]|circulation [a|b|both]|ground <preset>|standby|stop|reset_error\n"
-                           "pc_stat [get] (one-byte PC experiment state and flags)\n"
-                           "thp_cfg heater get <0-3>|set <profile> <main_ntc> <sec_ntc> <target_cC> <delta_cC> <cutoff_cC> <timeout_ms> <resume> <slew_up> <slew_down> <kp> <ki> <kd>\n"
-                           "thp_cfg ir get <0-1>|set <led> <camera> <x> <y> <width> <height> <target_cC> <cutoff_cC> <rise_cC> <sample_ms> <timeout_ms> <max_duty> <slew> <kp> <ki> <kd>\n"
-                           "thp_ctl heater <0-3> start|stop|status|resume | thp_ctl ir <0-1> start|stop|status\n"
+                           "exp_cfg dosing get|status|set <v1 v2 p1 p2 flow Hz Vpp prime drop delivery timeout delay> | exp_cfg pc status\n"
+                           "exp_cfg get | valve map/pulse ... | flow channel/interval ... | route ... | profile <global|test|replace|circulation> <field> <value> | resume <0|1> | datalog on|off | defaults\n"
+                           "exp_ctl dosing start <1|2|3|all> | exp_ctl dosing stop\n"
+                           "exp_ctl [pc] activate|deactivate|test [a|b|both]|replace [a|b|both]|circulation [a|b|both]|ground <preset>|standby|stop|reset_error\n"
+                           "exp_stat [get] (one-byte PC experiment state and flags)\n"
+                           "thp_cfg heater set <profile> <main_ntc> <sec_ntc> <target_cC> <delta_cC> <cutoff_cC> <timeout_ms> <resume> <slew_up> <slew_down> <kp> <ki> <kd>\n"
+                           "thp_cfg ir set <led> <camera> <x> <y> <width> <height> <target_cC> <cutoff_cC> <rise_cC> <sample_ms> <timeout_ms> <max_duty> <slew> <kp> <ki> <kd>\n"
+                           "thp_en heater <0-3> start|stop|status|resume | thp_en ir <0-1> start|stop|status\n"
                            "fld_ctl valve mask <0-15> | pump <u11|u15> on|off|frequency <Hz>|voltage [channel] <Vpp>\n"
                            "fld_stat [get] (valves and U11/U15 pump actuator state)\n"
-                           "rba_ctl init|disable|move <0|1> <steps> [speed]|goto <0|1> <position> [speed]|jog <0|1> <cw|ccw> [speed]|home <0|1>|stop <0|1|all>|stop_hold <0|1>|result <id>\n"
-                           "rba_job <same actions as rba_ctl, including result> (DAL 01/33, returns job IDs)\n"
-                           "fld_job pump <same arguments as fld_ctl> (DAL 01/34, returns job IDs)\n"
-                           "uvc_job <camera> capture <request_id> (DAL 01/35, returns job state)\n"
+                           "rba_cfg get | rba_cfg set <0|1> <max_speed_sps|drive_pct|pwm_freq_hz|mode|burn_time_ms> <value>\n"
+                           "rba_ctl burn_arm|burn_fire <0|1> | rba_ctl burn_abort\n"
+                           "rba_ctl init|disable|clear_faults|move|move_limits <0|1> <steps> [speed]|goto <0|1> <position> [speed]|jog <0|1> <cw|ccw> [speed]|home <0|1>|stop <0|1|all>|stop_hold <0|1>\n"
                            "uvc_cfg get | uvc_stat | thp_cfg get | thp_en get (native empty GET)\n"
                            "rba_stat [get] (both motors and four optical limits)\n"
-                           "tm_get | tm_obc_get\n"
-                           "exp_ping | exp_tlm <section> | exp_run <EXP command>\n"
-                           "exp_camera_monitor_period <0|1> <seconds:1-3600>\n"
-                           "burn_cfg_set <0|1> <duty_pct|burn_time_ms|max_total_current_ma> <value> (EXP 02/0C)\n"
-                           "exp_csp_get <table> <field> | exp_csp_set 5 <field> <value...>\n"
-                           "exp_csp_run <EXP command> | exp_csp_refresh 0 | exp_csp_result <ticket>\n"
-                           "exp_csp_snapshot <0|2|3|6|12>\n"
-                           "sen_bme_cfg EXP get|set <temp_os> <press_os> <hum_os> <filter>|result <id>\n"
-                           "sen_imu_cfg EXP get|reset|set accel|gyro <odr> <scale>|set freefall|wakeup <threshold> <duration>|result <id>\n"
+                           "tm_get\n"
                            "dat_lst <mark> | dat_sel <type> <index> <chunk_size> | dat_get <chunk>\n"
-                           "dat_des | dat_del <type> <index> | dat_mrk <mark> (alias dat_mark)\n"
-                           "shell <Linux command> | gui_state | gui_shell <seconds> <command>\n"
-                           "port_cfg get|set <KEY> <value>|restart (local console only)\n"
-                           "raw <type> <address> [byte ...] | debug_handoff yes\n"
+                           "dat_des | dat_del <type> <index> | dat_mrk <mark>\n"
+                           "raw <type> <address> [byte ...]\n"
                            "Values accept decimal or 0x hex.";
         if (json) {
             char out[8192] = "{\"ok\":true,\"help\":";
@@ -1792,74 +1527,6 @@ static void handle_client(int fd)
             int n=snprintf(out,sizeof(out),"%s\nUse --json on the client for JSON replies.\n",help);
             if (n>0 && (size_t)n<sizeof(out)) send_logged(fd,line,out,(size_t)n,false,true);
         }
-        return;
-    }
-    if (!strcmp(cmd,"gui_state")) {
-        char *out=malloc(RESPONSE_MAX);
-        if (!out) {
-            const char *error="{\"ok\":false,\"error\":\"out of memory\"}\n";
-            send_logged(fd,line,error,strlen(error),false,false);return;
-        }
-        size_t count=gui_state_json(out,RESPONSE_MAX);
-        send_logged(fd,line,out,count,true,true);
-        free(out);
-        return;
-    }
-    if (!strncmp(cmd,"port_cfg",8) && (cmd[8] == '\0' || cmd[8] == ' ')) {
-        char result[2048] = "";
-        bool ok = false;
-        if (!strcmp(cmd,"port_cfg get")) {
-            ok = port_config_get(result,sizeof(result)) == 0;
-            if (!ok) snprintf(result,sizeof(result),"cannot read port configuration");
-        } else if (!strncmp(cmd,"port_cfg set ",13)) {
-            char key[128], value[256], extra[2];
-            if (sscanf(cmd+13,"%127s %255s %1s",key,value,extra) == 2) {
-                ok = port_config_set(key,value,result,sizeof(result)) == 0;
-                if (ok) snprintf(result,sizeof(result),"saved; restart flight software to apply");
-            } else snprintf(result,sizeof(result),"use port_cfg set <KEY> <value>");
-        } else if (!strcmp(cmd,"port_cfg restart")) {
-            ok = geteuid() == 0;
-            if (ok) {
-                pid_t child = fork();
-                if (child == 0) {
-                    close(fd);
-                    setsid();
-                    sleep(1);
-                    execlp("systemctl","systemctl","restart","dal_obc_fsw.service",(char *)NULL);
-                    _exit(127);
-                }
-                ok = child > 0;
-            }
-            snprintf(result,sizeof(result),"%s",ok ? "service restart scheduled" : "cannot schedule restart (requires root and process slot)");
-        } else snprintf(result,sizeof(result),"use port_cfg get|set <KEY> <value>|restart");
-        char out[4096] = "";
-        size_t used = 0;
-        append(out,sizeof(out),&used,"{\"ok\":%s,\"text\":",ok ? "true" : "false");
-        put_json_string(out,sizeof(out),&used,result);
-        append(out,sizeof(out),&used,"}\n");
-        send_logged(fd,line,out,strlen(out),false,ok);
-        return;
-    }
-    if (!strncmp(cmd,"gui_shell ",10)) {
-        struct gui_shell_job *job=calloc(1,sizeof(*job));
-        if (!job) {
-            const char *error="{\"ok\":false,\"error\":\"out of memory\"}\n";
-            send_logged(fd,line,error,strlen(error),false,false);return;
-        }
-        job->fd=dup(fd);
-        if (job->fd<0) {
-            free(job);
-            const char *error="{\"ok\":false,\"error\":\"dup failed\"}\n";
-            send_logged(fd,line,error,strlen(error),false,false);return;
-        }
-        snprintf(job->request,sizeof(job->request),"%s",cmd+10);
-        snprintf(job->logged_request,sizeof(job->logged_request),"%s",line);
-        pthread_t worker;
-        if (pthread_create(&worker,NULL,gui_shell_worker,job)!=0) {
-            close(job->fd);free(job);
-            const char *error="{\"ok\":false,\"error\":\"thread failed\"}\n";
-            send_logged(fd,line,error,strlen(error),false,false);
-        } else pthread_detach(worker);
         return;
     }
     uint8_t type, addr, payload[BEE_DAL_MAX_PAYLOAD];

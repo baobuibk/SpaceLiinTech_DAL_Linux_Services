@@ -63,7 +63,7 @@ TERM=xterm-256color "$HOME/daltui-pi-arm64/daltui" \
 
 Thay đường dẫn chương trình và cổng adapter theo Pi thực tế. User chạy DALTUI cần quyền đọc/ghi serial và ghi folder nhận.
 
-Nếu không đặt `DAL_TUI_DOWNLOAD_DIR`, DALTUI lưu vào `./downloads` tính từ thư mục làm việc khi mở chương trình. `--poll` đọc housekeeping định kỳ; các nút tải file vẫn hoạt động trong control-only hoặc `--manual`.
+Nếu không đặt `DAL_TUI_DOWNLOAD_DIR`, DALTUI lưu dưới `./data/` tính từ thư mục làm việc khi mở chương trình và giữ nguyên cấu trúc thư mục OBC: `logs/hk/`, `images/exp/`, `images/usb/`, `images/mipi/`, `logs/lwl/`, `logs/pc/`. Nếu đặt biến này, nó thay thế thư mục gốc `./data/`, các thư mục con vẫn giữ nguyên. `--poll` đọc housekeeping định kỳ; các nút tải file vẫn hoạt động trong control-only hoặc `--manual`.
 
 ### Thao tác OBC → Data transfer
 
@@ -94,10 +94,10 @@ Tên trong metadata tối đa 20 byte nên có thể bị cắt ngắn; nội du
 Trên Pi, kiểm tra folder đã cấu hình:
 
 ```sh
-ls -lt "$HOME/dal-downloads"
+ls -lt "$HOME/dal-downloads/logs/hk" "$HOME/dal-downloads/images/exp"
 ```
 
-DALTUI tạo tên nhận riêng gồm type/index và tên metadata, không ghi đè file nhận đã có. Tải xong không tự xóa file gốc trên OBC. Định dạng vẫn giữ nguyên: ảnh nhiệt `.bin` chưa tự chuyển thành PNG/JPEG.
+DALTUI giữ nguyên tên file nguồn, không thêm type/index, PID, timestamp hay tiền tố/hậu tố khác vào tên hoàn tất. File đã có sẽ báo lỗi, không ghi đè hoặc tự đổi tên. DALTUI đọc tên từ `dat_sel` (03/01), rồi xác định thư mục theo loại file và tiền tố của tên. Tên file mới dài tối đa 19 byte tính cả phần mở rộng. Tải xong không tự xóa file gốc trên OBC. Định dạng vẫn giữ nguyên: ảnh nhiệt `.bin` chưa tự chuyển thành PNG/JPEG.
 
 ## 3. Chạy DALTUI ngay trên OBC
 
@@ -150,7 +150,7 @@ dal_flight_console dat_mrk 1
 dal_flight_console dat_des
 ```
 
-`dat_mark` là alias của `dat_mrk`. Không gửi lệnh List/Select từ console khi DALTUI đang tải file khác: selection của FSW được dùng chung giữa các client.
+Không gửi lệnh List/Select từ console khi DALTUI đang tải file khác: selection của FSW được dùng chung giữa các client.
 
 ## 5. Tải tự động bằng command client qua RS-422 trên Pi/PC
 

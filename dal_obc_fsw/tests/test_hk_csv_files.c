@@ -61,6 +61,18 @@ int main(void)
     assert(bee_dal_files_mark(snap, 1, 0, 7) == XERR_OK);
     assert(bee_dal_files_scan(7, &snap, &logs, &images, &data) == XERR_OK);
     assert(logs == 0 && images == 1 && data == 0);
+    active[2] = '2'; /* Flow housekeeping is a distinct active daily CSV. */
+    snprintf(path, sizeof(path), "%s/logs/hk/%s", root, active); file(path, "flow data\n");
+    assert(bee_dal_files_scan(0xFF, &snap, &logs, &images, &data) == XERR_OK);
+    int found = 0;
+    for (uint32_t i = 0; i < logs; ++i) {
+        assert(bee_dal_files_get_entry(snap, 0, i, &entry) == XERR_OK);
+        if (!strcmp(entry.name, active)) {
+            assert(bee_dal_files_delete(snap, 0, i, &logs, &images, &data) == XERR_STATE);
+            found = 1;
+        }
+    }
+    assert(found);
     snprintf(path, sizeof(path), "rm -rf %s", root);
     assert(system(path) == 0);
     puts("Three-category file listing and chunk read: OK");

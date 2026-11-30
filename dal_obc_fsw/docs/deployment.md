@@ -61,3 +61,30 @@ See [flight software commands and interfaces](flight-software.md) for the
 local console, RS422 ICD, housekeeping payload, and file transfer workflow.
 See [DAL commands and responses](dal-commands.md) for field-level JSON
 queries of the housekeeping snapshot.
+
+## Standalone EXP dosing control
+
+The flight console accepts these aliases through the existing EXP gateway:
+
+```
+dose_config <v1:1-4> <v2:1-4> <pump:0=U11,1-4=U15> <flow:1-2> <Hz> <Vpp> <time|volume> <target_ms|target_uL> <max_ms> [pulse_ms] [settle_ms]
+dose_start
+dose_stop
+dose_status
+```
+
+Example: `dal_flight_console dose_config 1 2 0 1 200 100 time 10000 60000`,
+then `dal_flight_console dose_start`. Optional pulse/settle default to 30/200 ms.
+Call `dose_status` until `busy=0`; a queued run ID is not successful completion.
+Use `--json` for a machine-readable console envelope (EXP status remains text).
+U11 driver type must already be configured on EXP; the real sensor must be enabled.
+Volume means integrated total microlitres. EXP owns validation, actuation, leases,
+limits and completion; OBC does not duplicate the experiment state machine.
+
+DALTUI adds **EXP → Dosing**, with hardware selectors, settings, Apply/readback,
+confirmed Start, Stop and MCU status. Console and RS-422 both use `02/0C` with the
+same `dose_*` UTF-8 command payload (maximum 95 bytes); no new ICD address is used.
+The generic `exp_run dose_*` route remains available. Install the rebuilt
+`dal_obc_fsw`, `dal_flight_console`, and `daltui` from `service/deploy`, and flash
+the matching EXP image separately. Staging binaries does not update a running OBC
+or flash the EXP MCU. Configuration is RAM-only and has no automatic resume.

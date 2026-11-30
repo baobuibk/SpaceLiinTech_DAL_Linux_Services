@@ -3,6 +3,8 @@
 mod camera;
 pub(crate) mod cfg;
 mod controls;
+mod dose;
+mod flow;
 mod heater;
 mod home;
 mod ir;
@@ -210,26 +212,71 @@ pub fn panel(f: &mut Frame, area: Rect, title: &str, _color: Color, lines: Vec<L
     framed_panel(f, area, title, STATUS_COLOR, lines);
 }
 
+/// Read explicit error flags/codes without mistaking a cleared flag for a fault.
+fn status_has_error(text: &str) -> bool {
+    let normalized = text.to_ascii_lowercase().replace("n/a", "na");
+    let words: Vec<_> = normalized
+        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.'))
+        .map(|word| word.trim_matches('.'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.iter().enumerate().any(|(i, word)| {
+        let error_word = matches!(
+            *word,
+            "error"
+                | "errors"
+                | "err"
+                | "fault"
+                | "faults"
+                | "failed"
+                | "failure"
+                | "timeout"
+                | "invalid"
+                | "rejected"
+                | "aborted"
+        ) || word.ends_with("_error")
+            || word.ends_with("_fault");
+        if !error_word || (i > 0 && matches!(words[i - 1], "no" | "not" | "without")) {
+            return false;
+        }
+        // Counters may put the number before the outcome: "0 failed" or
+        // "547 ok  0 failed  1 in flight". Do not read the in-flight count
+        // as the failure count. Singular flags such as "error 0" stay suffix-valued.
+        if matches!(*word, "failed" | "failures" | "errors" | "faults")
+            && i > 0
+            && (i == 1 || matches!(words[i - 2], "ok" | "passed" | "successful"))
+        {
+            if let Ok(count) = words[i - 1].parse::<u64>() {
+                return count != 0;
+            }
+        }
+        let mut next = i + 1;
+        while words
+            .get(next)
+            .is_some_and(|w| matches!(*w, "code" | "flag" | "flags" | "count" | "is"))
+        {
+            next += 1;
+        }
+        match words.get(next).copied() {
+            Some(
+                "none" | "no" | "false" | "off" | "clear" | "cleared" | "ok" | "na" | "unknown",
+            ) => false,
+            Some(value) => {
+                if let Some(hex) = value.strip_prefix("0x") {
+                    return u64::from_str_radix(hex, 16).map_or(true, |n| n != 0);
+                }
+                value.parse::<f64>().map_or(true, |n| n != 0.0)
+            }
+            None => true,
+        }
+    })
+}
+
 /// Semantic status colors; ordinary telemetry remains white.
 pub fn status_value_color(text: &str, original: Option<Color>) -> Color {
     let value = text.trim().to_ascii_lowercase();
     let words: Vec<&str> = value.split(|c: char| !c.is_ascii_alphanumeric()).collect();
-    if original == Some(Color::Red)
-        || words.iter().any(|w| {
-            matches!(
-                *w,
-                "error"
-                    | "failed"
-                    | "failure"
-                    | "fault"
-                    | "err"
-                    | "timeout"
-                    | "invalid"
-                    | "rejected"
-                    | "aborted"
-            )
-        })
-    {
+    if original == Some(Color::Red) || status_has_error(text) {
         Color::Red
     } else if words.iter().any(|w| {
         matches!(
@@ -256,7 +303,17 @@ pub fn status_value_color(text: &str, original: Option<Color>) -> Color {
 pub fn status_lines(mut lines: Vec<Line<'static>>) -> Vec<Line<'static>> {
     for line in &mut lines {
         line.style = line.style.fg(Color::White);
-        for span in &mut line.spans {
+        let labeled = line.spans.len() > 1;
+        for (i, span) in line.spans.iter_mut().enumerate() {
+            if labeled
+                && i == 0
+                && span.style.fg == Some(Color::Cyan)
+                && span.content.starts_with(' ')
+                && span.content.ends_with(' ')
+            {
+                span.style = span.style.fg(Color::White);
+                continue;
+            }
             // Section dividers use the same dim style as control groups.
             if span.style.fg == Some(Color::DarkGray) && span.content.starts_with("─ ") {
                 continue;
@@ -315,11 +372,14 @@ pub fn draw(f: &mut Frame, st: &mut State) {
     draw_status_line(f, st, chunks[3]);
     draw_footer(f, st, chunks[4]);
 
+    if st.power_off_confirmation_visible() {
+        draw_power_off_request(f, area, st.sim.exp.power_off_request.as_ref().unwrap());
+    }
     if let Some(request) = &st.burn_request {
         draw_burn_request(f, area, request, st);
     }
-    if let Some((sub, i)) = st.confirm {
-        draw_confirm(f, area, sub, sub.controls(st.page[sub.idx()])[i].label);
+    if let Some(request) = &st.action_request {
+        draw_action_request(f, area, request, st.sim.live.mode);
     }
     if let Some(value) = &st.rtc_edit {
         draw_rtc_editor(f, area, value);
@@ -341,6 +401,95 @@ pub fn draw(f: &mut Frame, st: &mut State) {
     }
 }
 
+fn confirmation_button(label: &str, selected: bool) -> Span<'static> {
+    Span::styled(
+        format!(" {} {label} ", if selected { "▶" } else { " " }),
+        if selected {
+            control_focus_style()
+        } else {
+            Style::default().fg(Color::White)
+        },
+    )
+}
+
+fn draw_power_off_request(f: &mut Frame, area: Rect, request: &crate::sim::PowerOffRequest) {
+    let width = 64.min(area.width);
+    let height = 10.min(area.height);
+    let rect = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    let rails: Vec<_> = crate::proto::Board::Exp
+        .outputs()
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| request.mask & (1 << i) != 0)
+        .map(|(_, name)| *name)
+        .collect();
+    let lines = vec![
+        Line::raw(format!(" EXP: {}", rails.join(", "))),
+        Line::from(txt(" Power is held by an active owner.", Color::Yellow)),
+        Line::raw(" Force OFF cuts power to all consumers on these rails."),
+        Line::raw(""),
+        Line::from(vec![
+            confirmation_button("CANCEL", !request.confirm_selected),
+            Span::raw("    "),
+            confirmation_button("FORCE OFF", request.confirm_selected),
+        ]),
+        Line::raw(""),
+        Line::raw(" Arrows/Tab: select  Enter: confirm"),
+        Line::raw(" Esc: cancel"),
+    ];
+    f.render_widget(Clear, rect);
+    control_panel(f, rect, "Force power OFF", lines);
+}
+
+fn draw_action_request(
+    f: &mut Frame,
+    area: Rect,
+    request: &crate::app::ActionRequest,
+    mode: crate::link::Mode,
+) {
+    let width = 58.min(area.width);
+    let height = 9.min(area.height);
+    let rect = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    let (title, action, note) = match request.id {
+        "pdu.reset" => ("Reset confirmation", "RESET", " Restart the PDU application."),
+        "obc.reboot" => ("Reset confirmation", "REBOOT", if mode == crate::link::Mode::Sim {
+            " Simulation: restart the OBC model."
+        } else {
+            " Reboot Linux; the link drops until FSW returns."
+        }),
+        "exp.reset" => ("Reset confirmation", "RESET", " Send a software reset to the EXP MCU."),
+        "exp.dose_b1" | "exp.dose_b2" | "exp.dose_b3" | "exp.dose_all" =>
+            ("Dosing confirmation", "START", ""),
+        "obc.dat_delete" => ("Delete confirmation", "DELETE", " Delete the selected file on the OBC."),
+        _ => ("Action confirmation", "CONFIRM", ""),
+    };
+    let lines = vec![
+        Line::raw(format!(" {}: {}", request.sub.name(), request.label)),
+        Line::raw(note),
+        Line::raw(""),
+        Line::from(vec![
+            confirmation_button("CANCEL", !request.confirm_selected),
+            Span::raw("    "),
+            confirmation_button(action, request.confirm_selected),
+        ]),
+        Line::raw(""),
+        Line::raw(" Arrows/Tab: select  Enter: confirm"),
+        Line::raw(" Esc: cancel"),
+    ];
+    f.render_widget(Clear, rect);
+    control_panel(f, rect, title, lines);
+}
+
 fn draw_burn_request(f: &mut Frame, area: Rect, request: &crate::app::BurnRequest, st: &State) {
     let width = 48.min(area.width);
     let height = 9.min(area.height);
@@ -360,16 +509,6 @@ fn draw_burn_request(f: &mut Frame, area: Rect, request: &crate::app::BurnReques
         .exp
         .burn_armed_until
         .is_some_and(|(wire, until)| wire == request.wire && st.sim.t < until);
-    let button = |label: &str, selected: bool| {
-        Span::styled(
-            format!(" {} {label} ", if selected { "▶" } else { " " }),
-            if selected {
-                control_focus_style()
-            } else {
-                Style::default().fg(Color::White)
-            },
-        )
-    };
     let lines = vec![
         Line::raw(format!(" Wire {}  |  Expires in {left}s", request.wire)),
         Line::from(txt(
@@ -386,9 +525,9 @@ fn draw_burn_request(f: &mut Frame, area: Rect, request: &crate::app::BurnReques
         )),
         Line::raw(""),
         Line::from(vec![
-            button("CANCEL", !request.fire_selected),
+            confirmation_button("CANCEL", !request.fire_selected),
             Span::raw("    "),
-            button("FIRE", request.fire_selected),
+            confirmation_button("FIRE", request.fire_selected),
         ]),
         Line::raw(""),
         Line::raw(" Arrows/Tab: select  Enter: confirm"),
@@ -407,6 +546,7 @@ fn draw_number_editor(f: &mut Frame, area: Rect, id: &str, value: &str, replace:
         crate::controls::Kind::Unsigned => (0, u32::MAX as i64, ""),
         _ => return,
     };
+    let unit = if unit == "cC" { "cC (0.01 °C)" } else { unit };
     let w = 52.min(area.width);
     let h = 7.min(area.height);
     let r = Rect {
@@ -595,6 +735,14 @@ fn draw_subsystem(f: &mut Frame, st: &State, sub: Sub, area: Rect) {
     }
     if sub == Sub::Obc && st.page[sub.idx()] == 1 {
         camera::draw(f, st, rows[1]);
+        return;
+    }
+    if sub == Sub::Exp && st.page[sub.idx()] == 11 {
+        flow::draw(f, st, rows[1]);
+        return;
+    }
+    if sub == Sub::Exp && st.page[sub.idx()] == 10 {
+        dose::draw(f, st, rows[1]);
         return;
     }
     if sub == Sub::Exp && st.page[sub.idx()] == 5 {
@@ -905,48 +1053,97 @@ fn draw_footer(f: &mut Frame, st: &State, area: Rect) {
     f.render_widget(Paragraph::new(hint).style(dim()), cols[1]);
 }
 
-fn draw_confirm(f: &mut Frame, area: Rect, sub: Sub, label: &str) {
-    let w = 52.min(area.width);
-    let h = 5.min(area.height);
-    let r = Rect {
-        x: area.x + (area.width - w) / 2,
-        y: area.y + (area.height - h) / 2,
-        width: w,
-        height: h,
-    };
-    f.render_widget(Clear, r);
-    let lines = vec![
-        Line::from(Span::styled(
-            format!("{}: {}", sub.name(), label),
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        )),
-        Line::raw(""),
-        Line::from(vec![
-            txt("Press ", Color::Gray),
-            txt("Y", Color::Red),
-            txt(" to confirm, any other key cancels", Color::Gray),
-        ]),
-    ];
-    let block = Block::bordered()
-        .border_style(Style::default().fg(Color::Red))
-        .title(Span::styled(
-            " CONFIRM ",
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-        ));
-    f.render_widget(
-        Paragraph::new(lines)
-            .alignment(Alignment::Center)
-            .block(block),
-        r,
-    );
-}
-
 #[cfg(test)]
 mod camera_layout_tests {
     use super::*;
     use ratatui::backend::TestBackend;
+
+    #[test]
+    fn obc_mipi_capture_follows_power_in_rendered_panel() {
+        let mut st = State::new();
+        st.tab = Tab::Obc;
+        st.page[Sub::Obc.idx()] = 1;
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|f| draw(f, &mut st)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = (0..40)
+            .map(|y| (60..120).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        let power = rows.iter().position(|row| row.contains("Power (selected)")).unwrap();
+        assert!(rows[power + 1].contains("Capture PNG"));
+        assert!(!rows.iter().any(|row| row.contains("Apply route")));
+    }
+
+    #[test]
+    fn action_dialog_matches_burn_selection_style_without_countdown() {
+        for (sub, tab, page, id, action) in [
+            (Sub::Exp, Tab::Exp, 0, "exp.reset", "RESET"),
+            (Sub::Pdu, Tab::Pdu, 0, "pdu.reset", "RESET"),
+            (Sub::Obc, Tab::Obc, 0, "obc.reboot", "REBOOT"),
+            (Sub::Exp, Tab::Exp, 10, "exp.dose_b1", "START"),
+            (Sub::Exp, Tab::Exp, 10, "exp.dose_b2", "START"),
+            (Sub::Exp, Tab::Exp, 10, "exp.dose_b3", "START"),
+            (Sub::Exp, Tab::Exp, 10, "exp.dose_all", "START"),
+            (Sub::Obc, Tab::Obc, 2, "obc.dat_delete", "DELETE"),
+        ] {
+            let mut st = State::new();
+            st.tab = tab;
+            st.page[sub.idx()] = page;
+            st.sel[sub.idx()][page] = sub.controls(page).iter().position(|c| c.id == id).unwrap();
+            st.on_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Enter,
+                crossterm::event::KeyModifiers::NONE,
+            ));
+            st.on_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('y'),
+                crossterm::event::KeyModifiers::CONTROL,
+            ));
+            let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+            for (code, selected) in [
+                (None, "CANCEL"),
+                (Some(crossterm::event::KeyCode::Right), action),
+            ] {
+                if let Some(code) = code {
+                    st.on_key(crossterm::event::KeyEvent::new(
+                        code,
+                        crossterm::event::KeyModifiers::NONE,
+                    ));
+                }
+                terminal.draw(|f| draw(f, &mut st)).unwrap();
+                let b = terminal.backend().buffer();
+                let rows: Vec<String> = (0..40)
+                    .map(|y| (0..120).map(|x| b[(x, y)].symbol()).collect())
+                    .collect();
+                let text = rows.join("\n");
+                assert!(text.contains("confirmation") && text.contains(action));
+                assert!(!text.contains("Expires in") && !text.contains("Press Y"));
+                let y = rows.iter().position(|row| row.contains("CANCEL")).unwrap();
+                let start = rows[y].find(selected).unwrap();
+                let x = rows[y][..start].chars().count() as u16;
+                assert_eq!(b[(x, y as u16)].fg, Color::Green);
+                assert!(b[(x, y as u16)].modifier.contains(Modifier::BOLD));
+            }
+        }
+    }
+
+    #[test]
+    fn force_off_dialog_names_target_rails_and_defaults_to_cancel_without_countdown() {
+        let mut st = State::new();
+        st.tab = Tab::Exp;
+        st.sim.exp.power_off_request = Some(crate::sim::PowerOffRequest {
+            mask: 4,
+            confirm_selected: false,
+        });
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|f| draw(f, &mut st)).unwrap();
+        let b = terminal.backend().buffer();
+        let text: String = (0..40)
+            .map(|y| (0..120).map(|x| b[(x, y)].symbol()).collect::<String>() + "\n")
+            .collect();
+        assert!(text.contains("Force power OFF") && text.contains("EXP: MOTOR"));
+        assert!(text.contains("▶ CANCEL") && text.contains("FORCE OFF"));
+        assert!(!text.contains("Expires in"));
+    }
 
     #[test]
     fn status_semantics_override_generic_colors() {
@@ -979,6 +1176,66 @@ mod camera_layout_tests {
     }
 
     #[test]
+    fn cleared_error_flags_do_not_trigger_red_and_real_errors_still_do() {
+        for text in [
+            "driver init 0 fault 0 | m0 st0 pos 0 | m1 st0 pos 0",
+            "state 0 activated 0 error 0",
+            "fault=0x0000 error=false",
+            "error code 0",
+            "fault is NONE",
+            "Config / fault none",
+            "no error",
+            "no faults",
+            "error n/a",
+            "last_error=0",
+            "error -0.0",
+            "timeout_ms=30000",
+            "547 ok  0 failed  1 in flight",
+            "0 failed",
+            "0 errors",
+            "0 faults",
+        ] {
+            assert_eq!(
+                status_value_color(text, Some(Color::White)),
+                Color::White,
+                "{text}"
+            );
+        }
+        for text in [
+            "driver init 1 fault 1",
+            "state 5 activated 1 error 1",
+            "error=-30",
+            "fault=0x0020",
+            "error code 7",
+            "last_error=-5",
+            "fault 0 error 1",
+            "error 0 fault 1",
+            "FAULT CAMERA_ERROR",
+            "capture failed",
+            "capture failed.",
+            "sensor timeout",
+            "invalid read reply",
+            "547 ok  2 failed  1 in flight",
+            "1 failed",
+            "3 errors",
+            "error 0 failed 1",
+        ] {
+            assert_eq!(
+                status_value_color(text, Some(Color::White)),
+                Color::Red,
+                "{text}"
+            );
+        }
+        // A failed transaction stays red even if its payload contains clear flags.
+        assert_eq!(status_value_color("error 0", Some(Color::Red)), Color::Red);
+        let lines = status_lines(vec![kv1("Last error", 12, "0", Color::White)]);
+        assert!(lines[0]
+            .spans
+            .iter()
+            .all(|span| span.style.fg == Some(Color::White)));
+    }
+
+    #[test]
     fn heating_pair_actual_status_and_controls_are_visible_independently() {
         let mut st = State::new();
         st.tab = Tab::Exp;
@@ -1007,8 +1264,8 @@ mod camera_layout_tests {
             .map(|y| (0..120).map(|x| b[(x, y)].symbol()).collect::<String>() + "\n")
             .collect();
         for label in [
-            "40.0 C / 10%",
-            "50.0 C / 0%",
+            "40.0 °C / 10%",
+            "50.0 °C / 0%",
             "RUN / MON OFF",
             "FAULT CAMERA_ERROR",
         ] {
@@ -1077,4 +1334,166 @@ mod camera_layout_tests {
             assert_eq!(b[(80, 5)].fg, control_color(channel == 1));
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn dose_page_renders_without_assuming_an_eleventh_old_control_slot() {
+    let mut st = State::new();
+    st.tab = Tab::Exp;
+    st.page[Sub::Exp.idx()] = 10;
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(140, 46)).unwrap();
+    terminal.draw(|f| draw(f, &mut st)).unwrap();
+    let text = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect::<String>();
+    assert!(text.contains("DOSING"));
+    assert!(text.contains("Start B1"));
+    assert!(text.contains("Start B2"));
+    assert!(text.contains("Start B3"));
+    assert!(text.contains("UNKNOWN [ RUN ]"));
+    assert!(text.contains("MCU state: not read"));
+}
+
+#[cfg(test)]
+#[test]
+fn flow_sensor_page_renders_two_verified_channels_and_wired_controls() {
+    let mut st = State::new();
+    st.tab = Tab::Exp;
+    st.page[Sub::Exp.idx()] = 11;
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(140, 46)).unwrap();
+    terminal.draw(|f| draw(f, &mut st)).unwrap();
+    let text = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect::<String>();
+    for expected in [
+        "EXP FLOW SENSOR 0",
+        "EXP FLOW SENSOR 1",
+        "FLOW SENSOR CONTROL",
+        "Initialize sensor",
+        "Set calibration",
+        "Acquire sample",
+    ] {
+        assert!(text.contains(expected), "{expected}");
+    }
+    assert!(matches!(
+        st.sim.value("exp.flow_mode"),
+        crate::sim::Val::Idx(0)
+    ));
+    st.sim.set_idx("exp.flow_channel", 1);
+    st.sim.set_idx("exp.flow_mode", 1);
+    assert_eq!(st.sim.exp.flows.mode_draft, [0, 1]);
+    let mode=crate::live::plan(&mut st.sim, "exp.flow_mode_set", &crate::live::Act::Run).unwrap();
+    assert_eq!(&mode[0].payload[..4], &[4,2,3,1]);
+    let c=crate::live::plan(&mut st.sim, "exp.flow_get", &crate::live::Act::Run).unwrap();
+    assert_eq!((c[0].ty,c[0].addr,&c[0].payload[..4]),(1,0x16,&[4,2,5,0][..]));
+}
+
+#[cfg(test)]
+#[test]
+fn dosing_status_displays_current_step_and_phase() {
+    for (step, measuring, state, expected) in [
+        (1, 0, "RUNNING", "Waiting for water"),
+        (1, 1, "RUNNING", "Measuring Vprime"),
+        (2, 1, "RUNNING", "Measuring Vdrop"),
+        (3, 0, "RUNNING", "Delivery timer - P2 ON"),
+        (3, 0, "OPEN_2", "Closing V2"),
+    ] {
+        let mut st = State::new();
+        st.tab = Tab::Exp;
+        st.page[Sub::Exp.idx()] = 10;
+        let text = crate::dose::TEST_STATUS
+            .replace("step=1", &format!("step={step}"))
+            .replace("measuring=1", &format!("measuring={measuring}"))
+            .replace("state=RUNNING", &format!("state={state}"));
+        let mut payload = vec![0];
+        payload.extend_from_slice(&(text.len() as u16).to_le_bytes());
+        payload.extend_from_slice(text.as_bytes());
+        st.sim
+            .exp
+            .dose
+            .receive("exp_run dose_status", &payload, st.sim.t);
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(140, 46)).unwrap();
+        terminal.draw(|f| draw(f, &mut st)).unwrap();
+        let output = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<String>();
+        assert!(output.contains(&format!("Current step: B{step}")));
+        assert!(output.contains(expected));
+        assert!(output.contains("Timeout (each step): 3000 ms"));
+        assert!(!output.contains("Vgen1"));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn flow_measurement_rows_stay_fixed_and_actions_follow_applied_channel() {
+    let mut st = State::new();
+    st.tab = Tab::Exp;
+    st.page[Sub::Exp.idx()] = 11;
+    let render = |st: &mut State| {
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(140, 46)).unwrap();
+        terminal.draw(|f| draw(f, st)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(140)
+            .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+    };
+    let before = render(&mut st);
+    let row_indices = |lines: &[String], label: &str| {
+        lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| l.contains(label).then_some(i))
+            .collect::<Vec<_>>()
+    };
+    let flows = row_indices(&before, "Flow:");
+    let temps = row_indices(&before, "Temperature:");
+    assert_eq!(flows.len(), 2);
+    assert_eq!(temps.len(), 2);
+    for (flow, temp) in flows.iter().zip(&temps) {
+        assert_eq!(*flow + 1, *temp);
+    }
+    for i in 0..2 {
+        st.sim.exp.flows.channels[i].sample = Some(crate::flow::Sample {
+            flow: -12.345,
+            temp: 24.5,
+            sequence: 5,
+            age_ms: 0,
+            valid: true,
+            seen: st.sim.t,
+        });
+    }
+    let after = render(&mut st);
+    assert_eq!(flows, row_indices(&after, "Flow:"));
+    assert_eq!(temps, row_indices(&after, "Temperature:"));
+    let text = before.join("\n");
+    assert!(text.contains("Enable sensor") && text.contains("Disable sensor"));
+    st.sim.exp.flows.channels[0].applied = Some(true);
+    st.sim.exp.flows.channels[0].desired = Some(false); // A desired draft must not override applied state.
+    let text = render(&mut st).join("\n");
+    assert!(text.contains("Enable sensor") && text.contains("Disable sensor"));
+    assert!(st.sim.exp.flows.control_redundant("exp.flow_enable"));
+    assert!(!st.sim.exp.flows.control_redundant("exp.flow_disable"));
+    st.sim.exp.flows.channels[1].applied = Some(false);
+    st.sim.exp.flows.selected = 1;
+    let text = render(&mut st).join("\n");
+    assert!(text.contains("Enable sensor") && text.contains("Disable sensor"));
+    assert!(!st.sim.exp.flows.control_redundant("exp.flow_enable"));
+    assert!(st.sim.exp.flows.control_redundant("exp.flow_disable"));
 }

@@ -44,29 +44,41 @@ class UvcPwm(unittest.TestCase):
                               "DAL_TEST_PWM_OBSERVED": str(observed),
                               "DAL_USB_CAM_TOOL": str(tool)})
         with fsw:
+            wire = bytearray(32)
+            wire[:6] = bytes((1, 3, 0, 1, 0xb0, 1))
+            wire[16] = 1
+            wire[17:21] = (5000).to_bytes(4, "little")
+            wire[24:26] = (1023).to_bytes(2, "little")
+            manual = json.loads(fsw.console.run("--json", "uvc_cfg", "usb", "3", "set",
+                                "exposure", "manual", "exposure_time", "5000",
+                                "autofocus", "off", "focus", "1023"))
+            self.assertTrue(manual["ok"], manual)
+            self.assertEqual(bytes.fromhex(manual["payload_hex"]), wire)
+            self.assertEqual(fsw.link.txrx(1, 0x10, bytes(wire)).expect_ack(1, 0x10, 32), wire)
             reply = json.loads(fsw.console.run("--json", "uvc_cfg", "2", "set", "led_pwm", "40"))
             self.assertTrue(reply["ok"], reply)
             self.assertEqual(bytes.fromhex(reply["payload_hex"])[31], 40)
             self.assertEqual((profile / "camera2.bin").read_bytes()[31], 40)
-            request = bytes([2, 1, 0, 0, 42, 0, 0, 0])
+            request = bytes([1, 2, 0, 1, 42, 0, 0, 0])
             fsw.link.txrx(1, 0x11, request).expect_ack(1, 0x11, 4)
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
-                status = fsw.link.txrx(1, 0x31, bytes([2, 42, 0, 0, 0])).expect_ack(1, 0x31, 8)
-                if status[1] in (3, 4):
+                status = fsw.link.txrx(1, 0x12).expect_ack(1, 0x12, 6)
+                if (status[0] >> 4) in (3, 4):
                     break
                 time.sleep(0.05)
-            self.assertEqual(status[1], 3, fsw.log_tail())
+            self.assertEqual((status[0] >> 4), 3, fsw.log_tail())
             self.assertEqual(observed.read_text(), "1,400000")
             self.assertEqual((pwm / "enable").read_text(), "0")
             self.assertTrue((fsw.tmp / "uvc/USB1_00000042.jpg").exists())
             (profile / "fail").touch()
-            fsw.link.txrx(1, 0x11, bytes([2, 1, 0, 0, 43, 0, 0, 0])).expect_ack(1, 0x11, 4)
+            fsw.link.txrx(1, 0x11, bytes([1, 2, 0, 1, 43, 0, 0, 0])).expect_ack(1, 0x11, 4)
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
-                status = fsw.link.txrx(1, 0x31, bytes([2, 43, 0, 0, 0])).expect_ack(1, 0x31, 8)
-                if status[1] == 4:
+                status = fsw.link.txrx(1, 0x12).expect_ack(1, 0x12, 6)
+                if (status[0] >> 4) == 4:
                     break
                 time.sleep(0.05)
-            self.assertEqual(status[1], 4, fsw.log_tail())
+            self.assertEqual(status[0] >> 4, 4, fsw.log_tail())
+            self.assertEqual(status[2:], bytes(4))
             self.assertEqual((pwm / "enable").read_text(), "0")

@@ -33,16 +33,16 @@ Nothing is sent anywhere. The simulator enforces the firmware interlocks (rail o
 | `Enter` / `Space` | Edit a number, choose an option, toggle a switch, or run an action |
 | `f` | Inject a fault on the current subsystem |
 | `p` | Pause the simulation |
-| `Y` | Confirm a `[ ! ]` action (reboot, burn fire, resets, bootloader) |
+| Arrows / Tab, then Enter | Choose a button in a confirmation dialog. CANCEL is selected initially; Esc closes the dialog. |
 | `q` | Quit |
 
-On **OBC → Overview → Set Time**, press `Enter` to edit the UTC clock. Enter an exact `YYYY-MM-DD HH:MM:SS` value, then press `Enter` to send `sys_rtc` to the flight software. `Ctrl+U` clears the input; `Esc` cancels. The editor starts with the displayed RTC time. Invalid dates and times are rejected before a command is sent.
+On **OBC → Overview → Set Time**, press `Enter` to edit the UTC clock. Enter an exact `YYYY-MM-DD HH:MM:SS` value, then press `Enter` to send `sys_rtc_cfg` to the flight software. `Ctrl+U` clears the input; `Esc` cancels. The editor starts with the displayed RTC time. Invalid dates and times are rejected before a command is sent.
 
 ### OBC Camera page
 
 Select **OBC → Camera**. The left panel controls four USB power switches, the selected capture camera, CAMERA_LED PWM, and JPEG capture. The right panel selects MIPI camera 1 or 2 and one of its four AR2020 sensors, then powers, routes, or captures from that selection. Use `j`/`k` to move between controls, `h`/`l` to change selections or PWM, and `Enter` to run an action. The capture status and saved file path appear below each panel.
 
-The flight software stores USB JPEGs at `/home/bee/data/images/usb/USB<camera index>_<request id>.jpg`. MIPI capture saves a 39,321,600-byte BG10 RAW frame and a 5120×3840 PNG at `/home/bee/data/images/mipi/MIPI<camera index>.<sensor>_H_<sequence>.raw` and `.png` (indices start at zero). `DAL_UVC_DATA_DIR` and `DAL_GUI_MIPI_DATA_DIR` override those directories. USB capture uses `service/usb_cam` with a saved UVC profile (default MJPG 1920×1080). The Yocto script `/home/root/tools/camera_tools/capture_ar2020.sh` captures the AR2020 RAW frame; `/home/root/tools/bin/raw_png` converts it to PNG. MIPI route and capture require **Console** mode through `gui_shell`. USB LED PWM is part of the UVC profile; RS-422 can use USB camera commands, but has no equivalent MIPI route/capture command.
+The flight software stores USB JPEGs at `/home/bee/data/images/usb/USB<camera index>_<request id>.jpg`. MIPI capture saves a 39,321,600-byte BG10 RAW frame and a 5120×3840 PNG at `/home/bee/data/images/mipi/M<camera index><sensor>_<sequence>.raw` and `.png` (indices start at zero). `DAL_UVC_DATA_DIR` and `DAL_GUI_MIPI_DATA_DIR` override those directories. USB capture uses `service/usb_cam` with a saved UVC profile (default MJPG 1920×1080). The Yocto script `/home/root/tools/camera_tools/capture_ar2020.sh` captures the AR2020 RAW frame; `/home/root/tools/bin/raw_png` converts it to PNG. On Console or RS-422, select the MIPI camera and sensor, switch Power (selected) ON and press Capture PNG. DALTUI sends one uvc_ctl request for routing and capture, then polls uvc_stat until completion. Browse SCI1 in Data transfer for the saved image. USB LED PWM is part of the USB profile.
 
 ### EXP IR LEDs and burn wire
 
@@ -58,7 +58,7 @@ Use **EXP → Burn wire** to select wire 0 or 1. The three persisted configurati
 | Burn time | 50–1,000 ms; one continuous PWM interval |
 | Maximum total current | 1–3,000 mA absolute MOTOR 12 V rail current, including other loads |
 
-**Persist config** sends `burn_cfg_set` for all three fields; **Read status** verifies what EXP stored. The MCU rejects old ten-field FRAM configurations after upgrade, so configure each wire again. Turn the **MOTOR** rail on, select the wire, then **Arm selected**. It expires after five seconds. **FIRE armed wire** requires `Y` confirmation; **Abort** switches both outputs off. Burn control uses the MOTOR rail and fresh PAC feed measurements; the MCU retains a fixed 8–16 V motor-rail check. `COMPLETED` means the timed pulse ended and does not prove the wire separated. The rig models these steps without driving hardware.
+**Persist config** sends `burn_cfg_set` for all three fields; **Read status** verifies what EXP stored. The MCU rejects old ten-field FRAM configurations after upgrade, so configure each wire again. Turn the **MOTOR** rail on, select the wire, then **Arm selected**. It expires after five seconds. The burn confirmation uses CANCEL and FIRE buttons; **Abort** switches both outputs off. Burn control uses the MOTOR rail and fresh PAC feed measurements; the MCU retains a fixed 8–16 V motor-rail check. `COMPLETED` means the timed pulse ended and does not prove the wire separated. The rig models these steps without driving hardware.
 The Burn page's left panels show the MOTOR rail, arm/fire state, active wire, configuration status and last result for both wires. Entering the page reads `burn_status` once; arm, fire, abort and persist actions refresh it again. Heater and pump panels remain on the EXP Overview page.
 
 ### EXP crystallization
@@ -76,10 +76,10 @@ Volume. Fields outside the selected profile show `n/a`. The Global profile also 
 (1–23 characters, no spaces). Enter `minflow` and `volume` in 0.001 µL units. A `*`
 marks a changed field; `?` means its prior MCU value has not been confirmed. The MCU's
 `pc_profile_show` does not report `pump_enable`, so it stays `?` until a successful Apply.
-**Apply changed fields** sends one `pc_cfg profile` command per changed
+**Apply changed fields** sends one `exp_cfg profile` command per changed
 field and clears its mark after a successful reply. Failed fields remain staged for retry; this
 operation is not atomic. **Read MCU profile** refreshes fields reported by the MCU without
-discarding unapplied edits. Select Both/A/B before starting Test, Replace or Circulation. The `pc_ctl` ACK confirms
+discarding unapplied edits. Select Both/A/B before starting Test, Replace or Circulation. The `exp_ctl` ACK confirms
 submission; the TUI then reads `pc_status` to show the actual state.
 
 Select **Test**, **Replace**, or **Circulation** in PC profile to edit the flow
@@ -96,7 +96,7 @@ Datalog is a separate persisted setting. At a run start the MCU builds PCLG v3 o
 `log_pc` only enables a UART trace. Downloaded PC files belong under
 `/home/bee/data/logs/pc/PC_NNNNNNNN.bin`, which the panel shows as a destination. The current
 flight software does not yet collect the MCU's `data_list`/`data_read` objects, so the panel marks
-file download as unconfirmed. These controls use ICD `02/01` (`pc_cfg`), `02/02` (`pc_ctl`), and
+file download as unconfirmed. These controls use ICD `02/01` (`exp_cfg`), `02/02` (`exp_ctl`), and
 `02/0C` (`exp_run pc_status`/`pc_profile_show`) through either Console or RS-422.
 
 ### 1.3 Sandbox with the real flight software
@@ -150,7 +150,7 @@ ls -lh "$(awk '/^MIPI_DATA / {print $2}' /tmp/rig.out)"
 Ctrl+C removes the rig's temporary directory, so copy any files you need first.
 
 The rig enables a simulated RTC inside the host FSW process. **OBC → Set Time**
-accepts an entered UTC value and `sys_rtc` reads it back without changing the
+accepts an entered UTC value and `sys_rtc_cfg` reads it back without changing the
 build host's clock. On the board, the command sets the Linux clock and attempts
 to update `/dev/rtc2`.
 EXP rail commands in the rig update its fake UART power state and the fake CSP
@@ -180,7 +180,7 @@ service. If no `pwmchipN` exists, check the PWM driver and device tree.
     --rs422   "$(awk '/^RS422/{print $2}'   /tmp/rig.out)"
 ```
 
-`pc_stat` returns flight error `FF/01` on both paths in the sandbox; that is expected.
+`exp_stat` returns flight error `FF/01` on both paths in the sandbox; that is expected.
 
 ### 1.4 Test commands without the log scrolling
 
@@ -265,10 +265,10 @@ On a serial console, set the size first: `stty rows 40 cols 120`.
 
 ### 2.5 Safe first run
 
-1. Start in MANUAL so nothing is sent until you ask: `daltui --console --manual`, then press `u` on HOME. Check the strip shows all replies OK (in the sandbox `pc_stat` always returns an error; on the board, compare with the CFG history before treating it as a fault).
+1. Start in MANUAL so nothing is sent until you ask: `daltui --console --manual`, then press `u` on HOME. Check the strip shows all replies OK (in the sandbox `exp_stat` always returns an error; on the board, compare with the CFG history before treating it as a fault).
 2. Open CFG and read the command history. Each line is one command with its TC and TM.
 3. Switch to AUTO (HOME, `h`) for continuous monitoring. The poll interval is on CFG (0.5 to 10 s).
-4. Controls are real: rails, pumps, motors, burn wire and heaters act on the hardware. Frequency, voltage and speed are staged and only sent by the matching Set / Jog action; `[ ! ]` actions ask for `Y`.
+4. Controls are real: rails, pumps, motors, burn wire and heaters act on the hardware. Frequency, voltage and speed are staged and only sent by the matching Set / Jog action; `[ ! ]` actions open a confirmation dialog with CANCEL selected.
 5. Controls shown as `[ n/a ]` have no command on the selected transport; MIPI route/capture require Console mode, while reboot and EXP reset are not wired. PC crystallization commands are on the dedicated EXP page. The UI never sends `reboot`.
 
 ### 2.6 RS-422 on the board

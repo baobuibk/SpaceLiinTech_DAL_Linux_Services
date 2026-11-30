@@ -18,11 +18,11 @@ class Actuators:
 
     def reset(self):
         self.thm = bytearray(32)
-        self.thm[0], self.thm[1] = 1, 0x3F
+        self.thm[0], self.thm[1] = 2, 0x3F
         for i in range(4):                                        # max duty %, slew %, max on 10 ms units*...
             struct.pack_into("<BBH", self.thm, 2 + 4 * i, 80, 0, 10000)
         for i in range(2):                                        # max duty %, max on ms, PWM Hz, min off x100 ms
-            struct.pack_into("<BBIB", self.thm, 18 + 7 * i, 25, 100, 1000, 0)
+            struct.pack_into("<BBIB", self.thm, 18 + 7 * i, 25, 0, 1000, 0)
         self.heater_duty = [0] * 4
         self.ir_duty = [0, 0]
         self.next_id = 100
@@ -37,6 +37,8 @@ class Actuators:
         self.motor_state = [0, 0]
         self.reference_valid = [False, False]
         self.speed = [0, 0]
+        self.motor_mode = ["manual", "manual"]
+        self.motor_cfg = [[100, 50, 2000], [100, 50, 2000]]
         self.motor_results = {}
         self.refuse_motor = None                                  # e.g. "REFUSED": next motion answers this
 
@@ -57,23 +59,25 @@ class Actuators:
     # -- thermal --------------------------------------------------------------------------
     def c_thm_cfg(self, a, exp):
         if a:
-            if len(a) != 1 or not re.fullmatch(r"[0-9a-fA-F]{64}", a[0]):
-                return "ERROR thm_cfg: use thm_cfg [64 hex digits]"
-            p = bytearray.fromhex(a[0])
-            if p[0] != 1 or not p[1] or p[1] & 0xC0:
-                return "ERROR thm_cfg: use thm_cfg [64 hex digits]"
-            for i in range(4):
-                if p[1] >> i & 1 and struct.unpack_from("<H", p, 4 + 4 * i)[0] % 10:
-                    return "ERROR thm_cfg: EXP service refused setting"
-            for i in range(2):
-                if p[1] >> (4 + i) & 1 and p[18 + 7 * i] > 25:
-                    return "ERROR thm_cfg: EXP service refused setting"
-            for i in range(4):
-                if p[1] >> i & 1:
-                    self.thm[2 + 4 * i:6 + 4 * i] = p[2 + 4 * i:6 + 4 * i]
-            for i in range(2):
-                if p[1] >> (4 + i) & 1:
-                    self.thm[18 + 7 * i:25 + 7 * i] = p[18 + 7 * i:25 + 7 * i]
+            if len(a)!=2 or a[0]!="set": return "ERROR thm_cfg"
+            p=bytes.fromhex(a[1])
+            index=p[1]-1
+            value=int.from_bytes(p[3:7],"little")
+            if p[0] in (1,0xa1):
+                offset=2+4*index
+                record=list(struct.unpack_from("<BBH",self.thm,offset))
+                if p[0]==0xa1: record=[p[2],p[3],int.from_bytes(p[4:8],"little")//10]
+                else: record[p[2]-1]=value//10 if p[2]==3 else value
+                struct.pack_into("<BBH",self.thm,offset,*record)
+            else:
+                offset=18+7*index
+                old=self.thm[offset:offset+7]
+                record=[old[0],old[1],int.from_bytes(old[2:5],"little"),int.from_bytes(old[5:],"little")]
+                if p[0]==0xa2: record=[p[2],p[3],int.from_bytes(p[4:8],"little"),int.from_bytes(p[8:10],"little")]
+                else: record[[1,4,5,6].index(p[2])]=value
+                maximum,duty,hz,ms=record
+                if duty>maximum: return "ERROR thm_cfg"
+                self.thm[offset:offset+7]=bytes((maximum,duty))+hz.to_bytes(3,"little")+ms.to_bytes(2,"little")
         return "THM_CFG " + bytes(self.thm).hex()
 
     def c_thm_wire_ctl(self, a, exp):
@@ -228,6 +232,37 @@ class Actuators:
         self.motor_state[m] = MOTOR_STOPPED
         self.reference_valid[m] = True
         return self._motor_line("DONE", rid)
+
+    def c_motor5_cfg_get(self, a, exp):
+        motor = int(a[0])
+        speed, duty, _ = self.motor_cfg[motor]
+        return f"MOTOR{motor} mode={self.motor_mode[motor].upper()} STOPPED\r\nmax_speed_sps={speed} accel_sps2=100 drive_pct={duty} hold_pct=30"
+
+    def c_motor5_limit_get(self, a, exp):
+        return "\r\n".join(f"MOTOR{a[0]} {role}={input_} Light-ON active_LOW"
+                            for role, input_ in (("home","pmu0"),("min","pmu0"),("max","pmu1")))
+
+    def c_motor5_mode_set(self, a, exp):
+        self._last_motor = int(a[0])
+        self.motor_mode[self._last_motor] = a[1]
+        return self._motor_line("DONE", self._id())
+
+    def c_motor5_pwm_freq_get(self, a, exp):
+        return f"motor={a[0]} pwm_freq_hz={self.motor_cfg[int(a[0])][2]} initialized={int(self.motor_init)} asleep=0"
+
+    def c_motor5_cfg_set(self, a, exp):
+        self._last_motor = int(a[0])
+        self.motor_cfg[self._last_motor][{"max_speed_sps": 0, "drive_pct": 1}[a[1]]] = int(a[2])
+        rid = self._id()
+        self._motor_line("DONE", rid)
+        return f"QUEUED request={rid} position=0"
+
+    def c_motor5_pwm_freq_set(self, a, exp):
+        if not self.motor_init:
+            return "ERROR NOT_READY"
+        self._last_motor = int(a[0])
+        self.motor_cfg[self._last_motor][2] = int(a[1])
+        return self._motor_line("DONE", self._id())
 
     def c_motor5_init(self, a, exp):
         if a:

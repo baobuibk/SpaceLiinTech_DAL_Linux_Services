@@ -140,6 +140,7 @@ class TmGetV12(FswTestCase):
         self.exp_sample(expired=True)
         p=self.link.txrx(4,0).expect_ack(4,0,57)
         self.assertEqual(struct.unpack_from("<h",p,11)[0],-32768)
+        self.assertEqual(struct.unpack_from("<4h",p,15),(-32768,)*4)
         self.assertEqual(struct.unpack_from("<h",p,13)[0],2525)
         self.assertEqual(struct.unpack_from("<HH",p,27),(65535,65535))
         self.assertEqual(struct.unpack_from("<4h",p,45),(-32768,)*4)

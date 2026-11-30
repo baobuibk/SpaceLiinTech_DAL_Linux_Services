@@ -28,3 +28,31 @@ it does not control PWM itself. During `uvc_ctl <camera> capture <request_id>`,
 the flight software sets PWM before invoking `usb_cam` and turns it off after
 the capture. Profiles live in `/var/lib/dal/uvc/cameraN.bin`; set
 `DAL_UVC_PROFILE_DIR` to override that directory in a test environment.
+
+For the Arducam USB 8 MP, DALTUI's **UVC params** applies both manual settings
+in one `01/10` request. The equivalent console command for camera 1 is:
+
+```sh
+dal_flight_console uvc_cfg usb 1 set exposure manual exposure_time 157 autofocus off focus 330
+```
+
+Exposure uses units of 100 µs (157 = 15.7 ms). Focus is an absolute lens
+position (1–1023). The tool selects the manual modes, sets both controls,
+reads the values back, and saves the profile for subsequent captures.
+
+### Arducam MJPG modes
+
+The default capture mode is 1920×1080 at 30 fps. The 3264×2448 and
+2592×1944 modes use 15 fps. The 1920×1080, 1600×1200, 1280×720,
+800×600 and 640×480 modes use 30 fps. Setting a new resolution selects
+its corresponding frame rate. An explicit incompatible size/rate pair
+returns an error. The stored rate is the configured frame rate read back
+through V4L2, rather than a measurement of frame arrival times.
+
+```sh
+dal_flight_console uvc_cfg usb 1 set resolution 3264x2448 fps 15
+```
+
+The accepted ranges are exposure time 1–5000, focus 1–1023, gain 0–100,
+brightness −64 to 64 and manual white-balance temperature 2800–6500 K.
+These settings apply to both the socket console and RS-422 paths.

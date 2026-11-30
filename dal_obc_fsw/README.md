@@ -236,7 +236,7 @@ register `40001`. Both map to ICD `01/02` (`pwr_adj_cfg`). The set TC carries
 one U16 LE millivolt value plus six reserved zero bytes (eight payload bytes); the TM carries four U16 LE
 fields (eight bytes). PDU firmware powers TRANS before accessing its TPS55287
 regulator if TRANS was off. This command does not send a separate VOUT enable
-request. The [ICD mapping](../../docs/icd-console-mapping.md#pwr_adj_cfg-0x02)
+request. The [ICD mapping](docs/icd1.2.md#cmd-01-02-payload)
 defines every field and the error behavior.
 
 Native ICD `pwr_en` at `01/03` uses an empty GET or a two-byte masked SET and returns two bytes. See the [v1.2 payload definitions](docs/icd-v1p2-payload-contracts.md) for bit assignments and all native commands.
@@ -246,7 +246,7 @@ The board-specific power extension uses `01/32`, with a one-byte board ID:
 `pwr_en EXP MOTOR on`, or `pwr_en PDU VOUT on`. `pwr_en <board> get` reads
 all control states on that board. For several outputs at once, use
 `pwr_en <board> set <select_mask> <on_mask>`. Only EXP accepts `force`,
-and only for off requests. See the [power command payload and bit tables](../../docs/icd-console-mapping.md#unified-power-enable-command-current-flight-software).
+and only for off requests. See the [power command payload and bit tables](docs/icd-v1p2-payload-contracts.md#power-selection).
 
 `sys_info` reads the background PDU Modbus identity and EXP RPARAM table 0/12
 caches. PDU and OBC hardware revisions are configured in
@@ -314,3 +314,18 @@ MCU resets without returning its normal CLI prompt. This confirms transmission,
 not a completed reboot. Check EXP status after startup. No automatic reset retry
 is performed. This requires the updated FSW binary as well as updated DALTUI;
 the existing EXP firmware `reset` handler is used unchanged.
+
+
+### OBC reboot
+
+From DALTUI, use **OBC → Overview → Reboot OBC**, select **REBOOT**, then
+Enter (default **CANCEL**, Esc cancels). Direct console equivalent:
+
+```sh
+dal_flight_console sys_reboot confirm
+```
+
+This schedules graceful Linux reboot through `systemctl --no-block reboot` after
+about one second. ACK confirms acceptance; RS-422/console disconnect during reboot.
+FSW must run as root. See [01/37 frames and behavior](docs/icd-v1p2-payload-contracts.md#obc-linux-reboot-0137).
+`DAL_OBC_REBOOT_SIMULATE=1` disables the system command for host tests only.

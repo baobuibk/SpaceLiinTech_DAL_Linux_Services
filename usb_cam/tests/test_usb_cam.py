@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import struct
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,6 +14,40 @@ spec.loader.exec_module(cam)
 
 
 class CameraTests(unittest.TestCase):
+    def test_manual_params_set_modes_before_absolute_values_and_read_back(self):
+        listing = """auto_exposure 0x009a0901 (menu) : value=3
+            1: Manual Mode
+            3: Aperture Priority Mode
+            exposure_time_absolute 0x009a0902 (int) : value=157
+            focus_automatic_continuous 0x009a090c (bool) : value=1"""
+        blob = bytearray(32)
+        blob[:4] = bytes((3, 1, 0xb0, 1))
+        blob[16] = 1
+        blob[17:21] = (5000).to_bytes(4, 'little')
+        blob[24:26] = (1023).to_bytes(2, 'little')
+        writes = []
+        def v4l2(*args):
+            option = args[-1]
+            if option == "--list-ctrls-menus":
+                return listing
+            if option.startswith("--set-ctrl="):
+                writes.append(option.split("=", 1)[1])
+                return ""
+            name = option.split("=")[1]
+            value = dict(pair.split("=") for pair in writes)[name]
+            return f"{name}: {value}"
+        cam.camera_control_names.cache_clear()
+        self.addCleanup(cam.camera_control_names.cache_clear)
+        with patch.object(cam, "run", v4l2):
+            cam.uvc_apply("video", blob)
+            self.assertEqual(cam.uvc_readback("video", 3, blob), blob)
+            self.assertEqual(writes, ["auto_exposure=1", "exposure_time_absolute=5000",
+                                     "focus_automatic_continuous=0", "focus_absolute=1023"])
+            blob[2:4] = bytes((0x10, 0))
+            blob[16] = 0
+            cam.uvc_apply("video", blob)
+            self.assertEqual(writes[-1], "auto_exposure=3")
+
     def test_camera_led_pwm_is_saved_with_profile_and_survives_readback(self):
         old = bytearray(32)
         old[0:2] = bytes((2, 1))
@@ -124,6 +159,54 @@ class CameraTests(unittest.TestCase):
             with patch.object(cam, "VIDEO", videos):
                 self.assertEqual(cam.find_camera("1-3"), "/dev/video2")
 
+    def test_mjpg_rates_match_reference_and_size_only_switch_selects_rate(self):
+        self.assertEqual(cam.MJPG_FPS, {
+            (3264, 2448): 15, (2592, 1944): 15,
+            (1600, 1200): 30, (1920, 1080): 30, (1280, 720): 30,
+            (800, 600): 30, (640, 480): 30,
+        })
+        old = cam.mode_profile(bytes([1, 1]) + bytes(30))
+        update = bytearray(32)
+        update[:3] = bytes((1, 1, 6))
+        struct.pack_into("<HH", update, 8, 3264, 2448)
+        restored = cam.mode_profile(cam.uvc_merge(old, update))
+        self.assertEqual(struct.unpack_from("<HHHH", restored, 8), (3264, 2448, 15, 1))
+        update[2] |= 8
+        struct.pack_into("<HH", update, 12, 30, 1)
+        with patch.object(cam, "run", side_effect=AssertionError("invalid mode reached device")):
+            with self.assertRaisesRegex(ValueError, "requires 15"):
+                cam.uvc_apply("video", update)
+        struct.pack_into("<HH", update, 8, 320, 240)  # advertised for YUYV only
+        with self.assertRaisesRegex(ValueError, "Unsupported"):
+            cam.mode_profile(update)
+
+    def test_actual_rate_is_read_back_and_unconfirmed_rates_are_rejected(self):
+        wanted = cam.mode_profile(bytes([1, 1]) + bytes(30))
+        info = "Width/Height : 1920/1080\nPixel Format : 'MJPG'\nFrames per second: 30.000 (30/1)"
+        for text in (info, info.replace("30.000 (30/1)", "30.000 (60/2)")):
+            with patch.object(cam, "run", side_effect=[text, text]):
+                result = cam.uvc_readback("video", 1, wanted)
+                num, den = struct.unpack_from("<HH", result, 12)
+                self.assertEqual(num, den*30)
+        for text in ("Frames per second: 15.000 (15/1)", "unsupported"):
+            with patch.object(cam, "run", side_effect=[info, text]):
+                with self.assertRaises(RuntimeError):
+                    cam.uvc_readback("video", 1, wanted)
+
+    def test_control_bounds_reject_before_hardware(self):
+        for bit, fmt, offset, name, minimum, maximum in cam.CONTROL_RANGES:
+            blob = bytearray(32)
+            blob[:2] = bytes((2, 1))
+            struct.pack_into("<H", blob, 2, 1 << bit)
+            for value in (minimum, maximum):
+                struct.pack_into(fmt, blob, offset, value)
+                cam.validate_controls(blob, 1 << bit)
+            for value in [maximum + 1] + ([minimum - 1] if minimum else []):
+                struct.pack_into(fmt, blob, offset, value)
+                with patch.object(cam, "run", side_effect=AssertionError("invalid control reached device")):
+                    with self.assertRaisesRegex(ValueError, name):
+                        cam.uvc_apply("video", blob)
+
     def test_format_substitution_refused(self):
         with patch.object(cam, "run", side_effect=[
                 "", "Width/Height : 640/480\nPixel Format : 'YUYV'"]):
@@ -136,6 +219,12 @@ class CameraTests(unittest.TestCase):
             output = root / "capture.jpg"
 
             def stream(*args, **kwargs):
+                if args[-1] == "--set-parm=30":
+                    return ""
+                if args[-1] == "--get-parm":
+                    return "Frames per second: 30.000 (30/1)"
+                if args[-1] == "--get-fmt-video":
+                    return "Width/Height : 1920/1080\nPixel Format : 'MJPG'"
                 path = next(x.split("=", 1)[1] for x in args
                             if x.startswith("--stream-to="))
                 Path(path).write_bytes(b"\xff\xd8test\xff\xd9")
@@ -157,7 +246,7 @@ class CameraTests(unittest.TestCase):
     def test_empty_capture_not_published(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "empty.jpg"
-            with patch.object(cam, "configure_format"), patch.object(cam, "run"):
+            with patch.object(cam, "uvc_apply"), patch.object(cam, "uvc_readback"), patch.object(cam, "run"):
                 with self.assertRaisesRegex(RuntimeError, "JPEG"):
                     cam.capture("/dev/video2", output, 1920, 1080, 1)
             self.assertFalse(output.exists())

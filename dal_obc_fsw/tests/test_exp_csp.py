@@ -1,6 +1,7 @@
 """Exercise the CSP worker with a one-shot lite-client stand-in."""
 
 import json
+import csv
 import pathlib
 import time
 
@@ -126,11 +127,14 @@ def main():
     bad_inventory = fsw.tmp / "bad_inventory"
     bad_icd = fsw.tmp / "bad_icd"
     bad_thermal = fsw.tmp / "bad_thermal"
+    sensor_file = fsw.tmp / "sensor_rows"
+    sensor_file.write_text(ROWS)
     identity_file = fsw.tmp / "identity_rows"
     boot_file = fsw.tmp / "boot_id"
     client.write_text("#!/usr/bin/env python3\n"
                       "import sys, time\n"
                       f"ROWS = {ROWS!r}\n"
+                      f"SENSOR_FILE = {str(sensor_file)!r}\n"
                       f"INVENTORY_ROWS = {INVENTORY_ROWS!r}\n"
                       f"THERMAL_ROWS = {THERMAL_ROWS!r}\n"
                       f"ICD_ROWS = {ICD_ROWS!r}\n"
@@ -149,7 +153,7 @@ def main():
                       "    with open(POLLS, 'a') as f: f.write(sys.argv[4] + ' ' + str(time.monotonic()) + '\\n')\n"
                       "    table = sys.argv[4]\n"
                       "    if table == '0': print(open(IDENTITY_FILE).read() if __import__('os').path.exists(IDENTITY_FILE) else IDENTITY_ROWS)\n"
-                      "    elif table == '2': print(ROWS)\n"
+                      "    elif table == '2': print(open(SENSOR_FILE).read())\n"
                       "    elif table == '3': print('bad' if __import__('os').path.exists(BAD_THERMAL) else THERMAL_ROWS)\n"
                       "    elif table == '12':\n"
                       "        tick = int(time.monotonic() * 1000) & 0xffffffff\n"
@@ -214,13 +218,13 @@ def main():
         for command, expected in (("thm_stat", bytes([10,20,30,40,50,60,0,0])),
                                   ("fld_stat", bytes([1,2]+[0]*14)),
                                   ("rba_stat", bytes([1,1,1]+[0]*13)),
-                                  ("pc_stat", bytes([1]))):
+                                  ("exp_stat", bytes([1]))):
             reply = json.loads(fsw.console.run("--json", command))
             assert reply["ok"] and bytes.fromhex(reply["payload_hex"]) == expected, reply
         before_uart = fsw.exp.commands.count("power_all_get")
         rail = json.loads(fsw.console.run("--json", "pwr_en", "EXP", "get"))
-        assert rail["ok"] and bytes.fromhex(rail["payload_hex"]) == \
-            bytes.fromhex("04 05 00 07 00 00 00"), rail
+        assert rail["ok"] and rail["address"] == 3 and rail["length"] == 2, rail
+        assert int.from_bytes(bytes.fromhex(rail["payload_hex"]), "little") & 0x4700 == 0x4500, rail
         power = json.loads(fsw.console.run("--json", "pwr_stat", "all"))
         assert power["ok"] and power["length"] == 184, power
         records = bytes.fromhex(power["payload_hex"])[6:-16]
@@ -290,6 +294,45 @@ def main():
             time.sleep(0.05)
         assert not body["fresh"] and body["data"]["object_id"] == 17, body
         bad_inventory.unlink()
+        sensor_reply = json.loads(fsw.console.run("--json", "exp_csp_snapshot", "2"))
+        sensor_data = json.loads(sensor_reply["text"])["data"]
+        assert len(sensor_data["flow_channels"]) == 2
+        first, second = sensor_data["flow_channels"]
+        assert first["valid"] and abs(first["flow_ul_min"] - 12.34) < 0.001, first
+        assert second["valid"] and second["temp_c"] == 20.0, second
+        wire_data = json.loads(fsw.link.txrx(2, 15, b"\x02").expect_ack(2, 15))
+        assert wire_data["data"]["flow_channels"] == sensor_data["flow_channels"]
+        flow_csvs = list((fsw.data_dir / "logs" / "hk").glob("HK2_*.csv"))
+        assert len(flow_csvs) == 1
+        with flow_csvs[0].open() as stream:
+            rows = list(csv.DictReader(stream))
+        assert rows and abs(float(rows[-1]["flow0_ul_min"]) - 12.34) < 0.001, rows
+        assert rows[-1]["flow1_temp_c"] == "20.000" and rows[-1]["flow1_valid"] == "1", rows
+        assert None not in rows[-1], rows
+        # Signed readings survive CSP, while disabled channels publish null and
+        # record blank numeric cells in HK2 instead of a false zero measurement.
+        sensor_file.write_text(ROWS.replace("flow_x100 I32 1234 5678", "flow_x100 I32 -1234 5678"))
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline:
+            body = json.loads(json.loads(fsw.console.run("--json", "exp_csp_snapshot", "2"))["text"])
+            if body["data"]["flow_channels"][0]["flow_ul_min"] < 0:
+                break
+            time.sleep(0.1)
+        assert abs(body["data"]["flow_channels"][0]["flow_ul_min"] + 12.34) < 0.001, body
+        sensor_file.write_text(ROWS.replace("status U8 2 2 2 2 2 2 2 2 2 2", "status U8 2 2 2 2 2 2 2 2 5 2"))
+        deadline = time.monotonic() + 9
+        while time.monotonic() < deadline:
+            body = json.loads(json.loads(fsw.console.run("--json", "exp_csp_snapshot", "2"))["text"])
+            channel = body["data"]["flow_channels"][0]
+            with flow_csvs[0].open() as stream:
+                rows = list(csv.DictReader(stream))
+            if channel["status"] == 5 and rows[-1]["flow0_valid"] == "0":
+                break
+            time.sleep(0.1)
+        assert not channel["valid"] and channel["flow_ul_min"] is None and channel["temp_c"] is None, channel
+        assert rows[-1]["flow0_valid"] == "0" and rows[-1]["flow0_ul_min"] == "" and rows[-1]["flow0_temp_c"] == "", rows
+        assert None not in rows[-1], rows
+        sensor_file.write_text(ROWS)
         csvs = list((fsw.data_dir / "logs" / "hk").glob("HK1_*.csv"))
         assert len(csvs) == 1 and "sensor_seq" in csvs[0].read_text()
 
@@ -318,8 +361,8 @@ def main():
                 "setpoint_mC 25000 25000 25000 25000"):
             time.sleep(0.05)
         assert calls.read_text().endswith("setpoint_mC 25000 25000 25000 25000")
-        sensor = json.loads(fsw.console.run("--json", "sen_stat", "EXP", "get", "bme"))
-        assert sensor["ok"] and sensor["length"] > 10, sensor
+        sensor = json.loads(fsw.console.run("--json", "sen_stat", "bme"))
+        assert sensor["ok"] and sensor["length"] == 8, sensor
         print("CSP worker, schema-6 snapshot, and nonblocking dispatch passed")
     finally:
         fsw.stop()

@@ -3,8 +3,8 @@ use crate::proto::Cmd;
 use std::{
     fs::{self, File, OpenOptions},
     io::Write,
-    path::PathBuf,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    path::{Component, Path, PathBuf},
+    time::Duration,
 };
 
 #[derive(Clone, Debug)]
@@ -53,6 +53,7 @@ pub struct Transfer {
     pub automatic: bool,
     pub status: String,
     pub path: String,
+    pub source_path: Option<String>,
     pub verified: bool,
     crc: u32,
     output: Option<File>,
@@ -77,6 +78,7 @@ impl Default for Transfer {
             automatic: false,
             status: "List files to begin".into(),
             path: String::new(),
+            source_path: None,
             verified: false,
             crc: !0,
             output: None,
@@ -86,12 +88,56 @@ impl Default for Transfer {
         }
     }
 }
+// The native dat_sel reply supplies the category and the producer's basename.
+fn source_folder(kind: u8, name: &str) -> Option<&'static str> {
+    if kind == 0 {
+        return Some("logs/hk");
+    }
+    let (stem, ext) = name.rsplit_once('.')?;
+    let bytes = stem.as_bytes();
+    if ext == "bin"
+        && bytes.len() == 15
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+    {
+        return match (kind, bytes[0]) {
+            (1, b'A' | b'B') => Some("images/exp"),
+            (2, b'L') => Some("logs/lwl"),
+            (2, b'P') => Some("logs/pc"),
+            _ => None,
+        };
+    }
+    if kind == 1 && ext == "jpg" {
+        let (cam, seq) = stem.strip_prefix("USB")?.split_once('_')?;
+        if matches!(cam, "0" | "1" | "2" | "3")
+            && (8..=10).contains(&seq.len())
+            && seq.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Some("images/usb");
+        }
+    }
+    if kind == 1
+        && matches!(ext, "raw" | "png")
+        && bytes.len() == 10
+        && bytes[0] == b'M'
+        && matches!(bytes[1], b'0'..=b'1')
+        && matches!(bytes[2], b'0'..=b'3')
+        && bytes[3] == b'_'
+        && bytes[4..].iter().all(u8::is_ascii_digit)
+    {
+        return Some("images/mipi");
+    }
+    None
+}
+
 impl Transfer {
     pub fn fail(&mut self, e: &str) {
         self.busy = false;
         self.automatic = false;
         self.broken = true;
         self.selected = None;
+        self.source_path = None;
         self.counts = None;
         self.output = None;
         self.status = format!("Error: {e}; select file again");
@@ -104,6 +150,7 @@ impl Transfer {
         self.verified = false;
         self.broken = false;
         self.path.clear();
+        self.source_path = None;
         self.automatic = false;
     }
     pub fn plan(&mut self, id: &str) -> Result<Vec<Cmd>, String> {
@@ -165,7 +212,7 @@ impl Transfer {
                 self.automatic = id == "obc.dat_download";
                 self.get_command()
             }
-            "obc.dat_mark" => {
+            "obc.dat_mrk" => {
                 self.selected.as_ref().ok_or("Select a file first")?;
                 command(5, format!("dat_mrk {}", self.mark), vec![self.mark as u8])
             }
@@ -193,34 +240,50 @@ impl Transfer {
         )
     }
     fn open_output(&mut self) -> Result<(), String> {
-        let m = self.selected.as_ref().ok_or("No selection")?;
         let root = std::env::var_os("DAL_TUI_DOWNLOAD_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("downloads"));
-        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-        let name: String = m
-            .name
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos();
-        self.final_path = root.join(format!(
-            "T{}_I{}_{}_{}_{}",
-            m.kind,
-            m.index,
-            std::process::id(),
-            stamp,
-            name
-        ));
+            .unwrap_or_else(|| PathBuf::from("data"));
+        self.open_output_in(&root)
+    }
+    fn open_output_in(&mut self, root: &Path) -> Result<(), String> {
+        let name = &self.selected.as_ref().ok_or("No selection")?.name;
+        let mut components = Path::new(name).components();
+        if name.is_empty()
+            || name.contains(['/', '\\'])
+            || name.chars().any(char::is_control)
+            || !matches!(components.next(), Some(Component::Normal(_)))
+            || components.next().is_some()
+        {
+            return Err("Invalid source file name".into());
+        }
+        let relative = self
+            .source_path
+            .as_deref()
+            .ok_or("Source path unavailable; update OBC FSW and select the file again")?;
+        let (folder, basename) = relative.rsplit_once('/').ok_or("Invalid source path")?;
+        let kind = self.selected.as_ref().ok_or("No selection")?.kind;
+        if basename != name
+            || !matches!(
+                (kind, folder),
+                (0, "logs/hk")
+                    | (1, "images/exp" | "images/usb" | "images/mipi")
+                    | (2, "logs/lwl" | "logs/pc")
+            )
+        {
+            return Err("Source path does not match selected file/category".into());
+        }
+        fs::create_dir_all(root.join(folder)).map_err(|e| e.to_string())?;
+        self.final_path = root.join(relative);
+        match fs::symlink_metadata(&self.final_path) {
+            Ok(_) => {
+                return Err(format!(
+                    "Destination already exists: {}",
+                    self.final_path.display()
+                ))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
         self.part = self.final_path.with_extension(format!(
             "{}part",
             self.final_path
@@ -275,15 +338,26 @@ impl Transfer {
                 if p.len() != 41 || cmd.payload.len() != 7 {
                     return Err("Invalid selection metadata".into());
                 }
+                let field = &p[9..29];
+                let end = field
+                    .iter()
+                    .position(|b| *b == 0)
+                    .ok_or("OBC filename exceeds the 19-byte naming convention")?;
+                let name = std::str::from_utf8(&field[..end]).map_err(|_| "Invalid file name")?;
+                if name.is_empty()
+                    || name == "."
+                    || name == ".."
+                    || name.contains(['/', '\\'])
+                    || name.chars().any(char::is_control)
+                    || field[end..].iter().any(|&b| b != 0)
+                {
+                    return Err("Invalid dat_sel file name".into());
+                }
                 let m = Metadata {
                     kind: p[0],
                     index: u32_at(p, 1),
                     chunk: u32_at(p, 5),
-                    name: String::from_utf8_lossy(&p[9..29])
-                        .trim_end_matches('\0')
-                        .chars()
-                        .filter(|c| !c.is_control())
-                        .collect(),
+                    name: name.into(),
                     size: u32_at(p, 29),
                     crc: u32_at(p, 33),
                     chunks: u32_at(p, 37),
@@ -297,6 +371,9 @@ impl Transfer {
                     return Err("Selection metadata does not match request/size".into());
                 }
                 self.reset_download();
+                let folder = source_folder(m.kind, &m.name)
+                    .ok_or("Source folder unknown for this OBC filename")?;
+                self.source_path = Some(format!("{folder}/{}", m.name));
                 self.selected = Some(m);
                 self.status = "OK: selected; ready to download".into();
             }
@@ -370,6 +447,9 @@ impl Transfer {
                 format!("Expected CRC32: {:08X}", m.crc),
             ]);
         }
+        if let Some(path) = &self.source_path {
+            v.push(format!("Source: {path}"));
+        }
         v.extend([
             format!("Received: {} bytes / {} chunks", self.received, self.next),
             format!(
@@ -389,7 +469,7 @@ impl Transfer {
                     &self.path
                 }
             ),
-            "Destination: DAL_TUI_DOWNLOAD_DIR or ./downloads".into(),
+            "Destination: ./data/<OBC relative path> (or DAL_TUI_DOWNLOAD_DIR)".into(),
             "Files are saved on the machine running DALTUI.".into(),
             "Use one file-transfer client at a time.".into(),
         ]);
@@ -425,13 +505,38 @@ mod tests {
         p[37] = 1;
         assert!(t.reply(&c, &p).is_err());
         p[37] = 0;
+        p[9] = b'H';
         assert!(t.reply(&c, &p).is_ok());
+    }
+
+    #[test]
+    fn padded_hk_name_needs_only_native_select() {
+        let mut transfer = Transfer::default();
+        let cmd = command(1, String::new(), vec![0, 0, 0, 0, 0, 64, 0]);
+        let mut tm = [0; 41];
+        tm[5] = 64;
+        tm[9..16].copy_from_slice(b"HK0.csv");
+        assert!(transfer.reply(&cmd, &tm).unwrap().is_none());
+        assert_eq!(transfer.source_path.as_deref(), Some("logs/hk/HK0.csv"));
+        assert!(!transfer.busy);
+    }
+
+    #[test]
+    fn long_legacy_name_is_not_saved_under_a_truncated_name() {
+        let mut t = Transfer::default();
+        let mut tm = [0; 41];
+        tm[5] = 64;
+        tm[9..29].fill(b'A');
+        let c = command(1, String::new(), vec![1, 0, 0, 0, 0, 64, 0]);
+        assert!(t.reply(&c, &tm).unwrap_err().contains("19-byte"));
+        assert!(t.source_path.is_none());
     }
 }
 
 #[cfg(test)]
 mod download_tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
     fn transfer(data: &[u8], chunk: u32) -> (Transfer, PathBuf) {
         let root = std::env::temp_dir().join(format!(
             "daltui-transfer-{}-{}",
@@ -476,6 +581,108 @@ mod download_tests {
         assert_eq!(fs::read(&t.final_path).unwrap(), b"123456789");
         assert!(!t.part.exists());
         assert!(t.plan("obc.dat_download").is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn completed_download_keeps_exact_source_basename() {
+        let (mut t, root) = transfer(b"abc", 3);
+        t.output = None;
+        fs::remove_file(&t.part).unwrap();
+        let name = "EXP_C1_B00000078_O00000028_E2.bin";
+        t.selected.as_mut().unwrap().name = name.into();
+        t.source_path = Some(format!("logs/hk/{name}"));
+        t.open_output_in(&root).unwrap();
+        let c = t.plan("obc.dat_download").unwrap().remove(0);
+        t.reply(&c, b"abc").unwrap();
+        assert_eq!(t.final_path, root.join("logs/hk").join(name));
+        assert_eq!(fs::read(root.join("logs/hk").join(name)).unwrap(), b"abc");
+        assert_eq!(fs::read_dir(root.join("logs/hk")).unwrap().count(), 1);
+        assert!(t
+            .open_output_in(&root)
+            .unwrap_err()
+            .contains("already exists"));
+        assert_eq!(fs::read(root.join("logs/hk").join(name)).unwrap(), b"abc");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn source_names_are_preserved_or_rejected_never_rewritten() {
+        let (mut t, root) = transfer(b"abc", 3);
+        t.output = None;
+        fs::remove_file(&t.part).unwrap();
+        for name in [
+            "",
+            ".",
+            "..",
+            "../escape.bin",
+            "a/b.bin",
+            "a\\b.bin",
+            "bad\n.bin",
+        ] {
+            t.selected.as_mut().unwrap().name = name.into();
+            assert!(t.open_output_in(&root).is_err(), "{name:?}");
+        }
+        t.selected.as_mut().unwrap().name = "image sample-01.bin".into();
+        t.source_path = Some("logs/hk/image sample-01.bin".into());
+        t.open_output_in(&root).unwrap();
+        let c = t.plan("obc.dat_download").unwrap().remove(0);
+        t.reply(&c, b"abc").unwrap();
+        assert!(root.join("logs/hk/image sample-01.bin").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn downloads_mirror_each_obc_source_directory() {
+        for (kind, folder, name) in [
+            (0, "logs/hk", "HK0_20250101.csv"),
+            (1, "images/exp", "B0000040000007M.bin"),
+            (1, "images/usb", "USB0_4294967295.jpg"),
+            (1, "images/mipi", "M12_000003.png"),
+            (2, "logs/lwl", "L0000040000007K.bin"),
+            (2, "logs/pc", "P0000040000007K.bin"),
+        ] {
+            let (mut t, root) = transfer(b"abc", 3);
+            t.output = None;
+            fs::remove_file(&t.part).unwrap();
+            let relative = format!("{folder}/{name}");
+            let cmd = command(1, String::new(), vec![kind, 0, 0, 0, 0, 3, 0]);
+            let mut tm = [0; 41];
+            tm[0] = kind;
+            tm[5] = 3;
+            tm[9..9 + name.len()].copy_from_slice(name.as_bytes());
+            tm[29] = 3;
+            tm[33..37].copy_from_slice(&(!crc_update(!0, b"abc")).to_le_bytes());
+            tm[37] = 1;
+            assert!(t.reply(&cmd, &tm).unwrap().is_none());
+            t.open_output_in(&root).unwrap();
+            let c = t.plan("obc.dat_download").unwrap().remove(0);
+            t.reply(&c, b"abc").unwrap();
+            assert_eq!(t.final_path, root.join(relative));
+            assert_eq!(fs::read(&t.final_path).unwrap(), b"abc");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+    #[test]
+    fn download_requires_verified_source_path() {
+        let (mut t, root) = transfer(b"abc", 3);
+        t.output = None;
+        fs::remove_file(&t.part).unwrap();
+        assert!(t
+            .open_output_in(&root)
+            .unwrap_err()
+            .contains("Source path unavailable"));
+        let cmd = command(1, String::new(), vec![1, 0, 0, 0, 0, 3, 0]);
+        for invalid in [
+            "../test.bin",
+            "logs/hk/other.bin",
+            "unknown.bin",
+            "P0000040000007K.bin",
+        ] {
+            let mut payload = [0u8; 41];
+            payload[0] = 1;
+            payload[5] = 3;
+            payload[9..9 + invalid.len()].copy_from_slice(invalid.as_bytes());
+            assert!(t.reply(&cmd, &payload).is_err());
+        }
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

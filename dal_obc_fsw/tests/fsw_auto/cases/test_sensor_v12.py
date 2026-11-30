@@ -1,4 +1,4 @@
-"""Native sensor config and status envelopes; legacy board route is separate."""
+"""Native sensor config and status envelopes; retired address rejection."""
 import json
 import struct
 import time
@@ -61,8 +61,12 @@ class SensorV12(FswTestCase):
         for payload in (bytes([3,0,1,1,1,0,0,0]), bytes([1,0,1,1,1,0,0,1]),
                         bytes([1,0,0,1,1,0,0,0]), bytes(1), bytes(7), bytes(9)):
             self.link.txrx(1,5,payload).expect_err(0)
-        for payload in (b"", b"\x05", b"\x02\x00"):
+        for payload in (b"", b"\x05", b"\x02\x00", bytes(8)):
             self.link.txrx(1,6,payload).expect_err(0)
+
+    def test_sensor_retired_status_address(self):
+        for payload in (b"\x02", bytes([4, 2, 0, 0])):
+            self.link.txrx(1, 7, payload).expect_err(3)
 
     def test_sensor_04_failed_apply_is_not_successful_ack(self):
         self.exp_responder.fail = True

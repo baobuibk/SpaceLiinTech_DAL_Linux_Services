@@ -18,7 +18,7 @@ Lengths below are **payload bytes**, excluding the five-byte header and two-byte
 | --- | --- | ---: | ---: | --- |
 | 00/00 | ping | 0 | 4 | Uptime ACK |
 | 01/00 | sys_info | 0 / 1 | 96 | [Identity and self-test](#identity-and-self-test) |
-| 01/01 | sys_rtc_cfg | 0 / 4 | 4 | UTC Unix epoch U32; console alias `sys_rtc` |
+| 01/01 | sys_rtc_cfg | 0 / 4 | 4 | UTC Unix epoch U32. DAL also accepts an [8-byte object/action TC](icd1.2.md#cmd-01-01-payload) |
 | 01/02 | pwr_adj_cfg | 0 / 8 | 8 | [Adjustable power](#adjustable-power) |
 | 01/03 | pwr_en | 0 / 2 | 2 | [Power selection](#power-selection) |
 | 01/04 | pwr_stat | 1 | N ≤ 200 | Selectors 0–3; [power records and PDU trailer](icd-v1p2-console-mapping.md#pwr_stat-0104-native-v12) |
@@ -27,22 +27,22 @@ Lengths below are **payload bytes**, excluding the five-byte header and two-byte
 | 01/10 | uvc_cfg | 0 / 32 | 32 | [Camera configuration](#camera-configuration-and-status) |
 | 01/11 | uvc_ctl | 8 | 4 | Camera capture request; uptime ACK |
 | 01/12 | uvc_stat | 0 | 6 | [Aggregate camera status](#camera-configuration-and-status) |
-| 01/13 | thm_cfg | 0 / 32 | 32 | [Thermal limit records](icd-v1p2-console-mapping.md#thm_cfg-payload-layout) |
-| 01/14 | thm_ctl | 8 | 4 | [Manual thermal control](icd-v1p2-console-mapping.md#current-thm_ctl-implementation); uptime ACK |
+| 01/13 | thm_cfg | 0 / 32 | 32 | [Thermal limit records](icd1.2.md#cmd-01-13-payload) |
+| 01/14 | thm_ctl | 8 | 4 | [Manual thermal control](icd1.2.md#cmd-01-14-payload); uptime ACK |
 | 01/15 | thm_stat | 0 | 8 | [Thermal status](icd-v1p2-console-mapping.md#thm_stat-0115-native-v12) |
 | 01/16 | fld_cfg | 0 / 32 | 32 | [Fluidic configuration](#fluidic-and-experiment-configuration) |
-| 01/17 | fld_ctl | 8 | 4 | [Valve/pump request](icd-v1p2-console-mapping.md#fld_ctl-manual-valve-and-pump-control); uptime ACK |
-| 01/18 | fld_stat | 0 | 16 | [Fluidic status](icd-v1p2-console-mapping.md#fld_stat-actuator-status) |
-| 01/19 | rba_cfg | 0 / 32 | 32 | Unavailable — no OBC handler |
+| 01/17 | fld_ctl | 8 | 4 | [Valve/pump/flow request](icd1.2.md#cmd-01-17-payload); uptime ACK |
+| 01/18 | fld_stat | 0 | 16 | [Fluidic status](icd1.2.md#cmd-01-18-payload) |
+| 01/19 | rba_cfg | 0 / 32 | 32 | [Effective motor settings](icd1.2.md#cmd-01-19-payload) |
 | 01/1A | rba_ctl | 8 | 4 | [Motor requests](#motor-control) |
-| 01/1B | rba_stat | 0 | 16 | [Motor/limit status](icd-v1p2-console-mapping.md#current-rba_stat-implementation) |
+| 01/1B | rba_stat | 0 | 16 | [Motor/limit status](icd1.2.md#cmd-01-1b-payload) |
 | 01/20 | lev_calib | 0 / 130 | 130 | Unavailable — no OBC handler |
 | 01/21 | lev_cfg | 0 / 32 | 32 | Unavailable — no OBC handler |
 | 01/22 | lev_ctl | 8 | 4 | Unavailable — no OBC handler |
 | 01/23 | lev_stat | 0 | 16 | Unavailable — no OBC handler |
-| 02/00 | exp_stat | 0 | 1 | [PC experiment state](icd-v1p2-console-mapping.md#pc_stat-0x00); alias `pc_stat` |
-| 02/01 | exp_cfg | 0 / 32 | 32 | [Experiment configuration](#fluidic-and-experiment-configuration); alias `pc_cfg` |
-| 02/02 | exp_ctl | 8 | 4 | [Experiment operation](icd-v1p2-console-mapping.md#pc_ctl-0x02); alias `pc_ctl`; uptime ACK |
+| 02/00 | exp_stat | 0 | 1 | [Dosing and PC experiment state](icd1.2.md#cmd-02-00-payload) |
+| 02/01 | exp_cfg | 0 / 32 | 32 | [Experiment configuration](#fluidic-and-experiment-configuration) |
+| 02/02 | exp_ctl | 8 | 4 | [Experiment operation](icd1.2.md#cmd-02-02-payload); uptime ACK |
 | 02/03 | thp_cfg | 0 / 32 | 32 | [Thermal profiles](#thermal-profiles) |
 | 02/04 | thp_en | 0 / 1 | 1 | [Thermal profile enable/status](#thermal-profiles); detailed PDF TM table takes precedence over summary “ACK” wording |
 | 02/05 | mon_cfg | 0 / 32 | 32 | Unavailable — no OBC handler |
@@ -59,13 +59,13 @@ Lengths below are **payload bytes**, excluding the five-byte header and two-byte
 | 04/00 | tm_get | 0 | 57 | [Fixed telemetry layout](icd-v1p2-console-mapping.md#tm_get-0400-native-v12) |
 | 04/01 | tm_cfg | 0 / 8 | 8 | Unavailable — no OBC handler |
 
-The 11 unavailable commands return `ERR 03`; they do not return fabricated configuration, status or success ACKs. `lev_cfg` is among these. Hardware support for these commands is still a separate TODO.
+The 10 unavailable commands return `ERR 03`; they do not return fabricated configuration, status or success ACKs. `lev_cfg` is among these. Hardware support for these commands is still a separate TODO.
 
 ## Identity and self-test
 
 GET is empty. SET is exactly `01` (one byte) and performs the same non-actuating identity/connectivity checks against OBC, EXP and PDU, returning their availability in the 96-byte report. This checks identity communication, not motor actuation, sensor calibration or a destructive hardware test.
 
-The existing report has a 12-byte header and three 28-byte records. Header: schema U8 at 0, record count U8 at 1, online mask U8 at 2 (PDU bit 0, EXP bit 1, OBC bit 2), diagnostic U8 at 3, epoch U32 at 4, four reserved zero bytes at 8. Diagnostic is zero for GET; for self-test it is `80 OR online_mask`. A record is board ID U8, online U8, hardware version U8[3], firmware version U8[3], build identifier char[20]. IDs are PDU=1, EXP=2, OBC=3. Unavailable version bytes are `FF`. [Record interpretation](icd-v1p2-console-mapping.md#sys_info-0x00).
+The existing report has a 12-byte header and three 28-byte records. Header: schema U8 at 0, record count U8 at 1, online mask U8 at 2 (PDU bit 0, EXP bit 1, OBC bit 2), diagnostic U8 at 3, epoch U32 at 4, four reserved zero bytes at 8. Diagnostic is zero for GET; for self-test it is `80 OR online_mask`. A record is board ID U8, online U8, hardware version U8[3], firmware version U8[3], build identifier char[20]. IDs are PDU=1, EXP=2, OBC=3. Unavailable version bytes are `FF`. [Record interpretation](icd1.2.md#cmd-01-00-payload).
 
 Console: `sys_info` or `sys_info self_test`.
 
@@ -78,7 +78,7 @@ GET has no payload. SET has exactly eight bytes:
 | 0 | U16 | VOUT target, mV, 800–20000 |
 | 2 | U8[6] | Reserved; must be zero |
 
-TM remains four U16 words: setpoint mV, measured voltage mV, measured current mA, flags. Flags: bit 0 TRANS on, 1 VOUT on, 2 setpoint valid, 3 measured voltage valid, 4 measured current valid, 5 VOUT state valid. Invalid values use `FFFF`; read flags before using a value. TPS measurements can be unavailable while TRANS is off. Console `pdu_vout get|set <mV>` and `pwr_adj_cfg get|set <mV>` both use this native 0/8-byte contract.
+TM remains four U16 words: setpoint mV, measured voltage mV, measured current mA, flags. Flags: bit 0 TRANS on, 1 VOUT on, 2 setpoint valid, 3 measured voltage valid, 4 measured current valid, 5 VOUT state valid. Invalid values use `FFFF`; read flags before using a value. TPS measurements can be unavailable while TRANS is off. Console `pwr_adj_cfg get|set <mV>` uses this native 0/8-byte contract.
 
 ## Power selection
 
@@ -94,7 +94,7 @@ TC SET is one U16: bits 0–12 select rails, bit 13 is the requested state (1 on
 
 TC GET is empty. TM is one U16: bits 0–12 are readback ON states in the same order; bits 13, 14, 15 say whether the entire OBC, EXP, PDU board readback is valid. Do not interpret OFF from an invalid board as a verified measurement; use `pwr_stat` for detailed per-rail validity. Selected write failures return an error. Multi-board writes are not transactional: completed changes are not rolled back if another board fails. PDU and EXP retain their existing hardware interlocks.
 
-Console: `pwr_en get`, `pwr_en on <global_mask>`, `pwr_en off <global_mask> [force]`. Example `pwr_en on 0x4` turns on OBC USB1. The existing board/select/on console syntax uses the separate `01/32` extension below to retain per-rail known/failed masks.
+Console: `pwr_en get`, `pwr_en on <global_mask>`, `pwr_en off <global_mask> [force]`. Example `pwr_en on 0x4` turns on OBC USB1. Board-qualified console commands use the same global mask and return the same two-byte status. All selected outputs must request the same state.
 
 ## Sensor reports
 
@@ -108,57 +108,31 @@ TC is one U8 selector, exactly as the PDF: 0 all, 1 temperature, 2 BME, 3 IMU, 4
 | 4 | 10 | EXP SLF1 flow µL/min, SLF1 temperature 0.01 °C, SLF2 flow µL/min, SLF2 temperature 0.01 °C |
 | 0 | 58 | Concatenate groups 1, 2, 3, 4, including each group's validity mask |
 
-The values come from existing OBC/EXP/PDU snapshots. No new camera capture is triggered. Unavailable or expired cache channels have clear mask bits and invalid sentinels. The separate paginated board/group/source report remains `01/07`.
+The values come from existing OBC/EXP/PDU snapshots. No new camera capture is triggered. Unavailable or expired cache channels have clear mask bits and invalid sentinels.
 
 ## Camera configuration and status
 
-Native `uvc_cfg` GET is empty and reads the default camera **1**. SET is 32 bytes and selects camera 1–4 in byte 0. The remaining existing layout is unchanged: schema U8=1 at 1, field mask U16 at 2, FOURCC[4] at 4, width/height U16 at 8/10, FPS numerator/denominator U16 at 12/14, exposure mode U8 at 16, exposure time U32 at 17, gain U16 at 21, autofocus U8 at 23, focus U16 at 24, automatic white balance U8 at 26, white-balance temperature U16 at 27, brightness I16 at 29, LED duty U8 at 31. Field-mask bits 0–12 follow that order (FPS is one field); bits 13–15 are reserved. TM is the effective 32-byte profile. [Field constraints](icd-v1p2-console-mapping.md#current-uvc_cfg-implementation-type-0x01-addr-0x10).
-
-Native `uvc_ctl` TC is eight bytes: camera U8 at 0, operation U8=1 (capture) at 1, reserved U16=0 at 2, nonzero request ID U32 at 4. Successful TM is the four-byte uptime ACK. The caller already knows the supplied request ID.
-
-Native `uvc_stat` TC is empty. Its six-byte TM contains **three U16 words**:
-
-| Offset | Meaning |
-| --- | --- |
-| 0 | Latest job state, four nibbles for cameras 1–4: 0 unknown, 1 queued, 2 capturing, 3 saved, 4 failed |
-| 2 | Latest job error, four corresponding nibbles: 0 none, 1 capture/LED failure, 2 missing/empty output |
-| 4 | Known-job mask, bits 0–3 correspond to cameras 1–4; bits 4–15 reserved zero |
-
-State is updated by the capture worker. Cameras with no job since FSW startup have unknown state and a clear known bit. The native summary does not include a filename or ticket. Use file transfer to collect saved images; use `01/31` for a particular request ID. Targeted profile GET and rich capture replies are extensions, not alternative native payload sizes.
+All three camera families use the common order **family → camera/board → sensor → action**. The PDF lengths are 0/32 → 32 for configuration, 8 → uptime ACK for control, and 0 → 6 for status. The empty configuration GET reads USB 1. A single MIPI capture selects the route and captures. For IR, initialization and capture have separate completion states, and the collector confirms when the image reaches OBC storage. See [configuration fields](icd1.2.md#cmd-01-10-payload), [control examples](icd1.2.md#cmd-01-11-payload) and [status fields](icd1.2.md#cmd-01-12-payload).
 
 ## Fluidic and experiment configuration
 
-`fld_cfg` (`01/16`) and `exp_cfg` (`02/01`, alias `pc_cfg`) have empty GET and 32-byte SET. SET requires byte 0 = 1. The existing [fluidic field/group IDs](icd-v1p2-console-mapping.md#fld_cfg-current-payload-layout) and [experiment configuration fields](icd-v1p2-console-mapping.md#pc_cfg-current-payload-layout) occupy the remaining bytes. Responses are always 32 bytes: a SET echo/result or the first configuration JSON page for GET. A JSON page has total length U16 at 0, byte offset U16 at 2 and up to 28 JSON bytes at 4 (zero padding). Selected subsequent pages use the extensions below, never a native 32-byte GET masquerading as SET.
+`fld_cfg` (`01/16`) and `exp_cfg` (`02/01`) have empty GET and 32-byte SET. Fluidic SET starts with device and one-based channel, followed by operation or full-route parameters. Experiment records start with object 1 (Dosing) or 2 (PC) followed by instance 1 and an object-specific operation. See [fluidic fields](icd1.2.md#cmd-01-16-payload) and [experiment fields](icd1.2.md#cmd-02-01-payload). Responses are always 32 bytes: a SET echo/result, a Dosing configuration/status record, a PC status record, a channel-specific flow record, or the first configuration JSON page for GET. A JSON page has total length U16 at 0, byte offset U16 at 2 and up to 28 JSON bytes at 4 (zero padding). Subsequent pages cannot be selected through this command.
 
-Native `fld_ctl` retains its eight-byte device/operation/channel/valve-mask/value request; successful response is always uptime ACK, including queued pump operations. `exp_ctl` retains its eight-byte operation/selector/reserved request and also returns uptime ACK.
+Native `fld_ctl` uses an eight-byte device/channel/operation/valve-mask/value request; successful response is always uptime ACK, including queued pump operations. Flow sensor requests use device 04 and channel 01/02. FSW checks the EXP sensor or flow owner ticket through DONE before returning the uptime ACK. `exp_ctl` retains an eight-byte object/instance/operation/selector/reserved request and also returns uptime ACK.
 
 ## Motor control
 
-Native `rba_ctl` TC remains eight bytes: action U8, motor U8, speed U8, reserved U8=0, value I32/U32. [Action definitions and hardware constraints](icd-v1p2-console-mapping.md#current-rba_ctl-implementation) remain applicable to initialization, move, goto, jog, home, stop, disable and stop-hold. Native success always returns uptime ACK. The former action 8 result query is available only on `01/33`; it is rejected on native `01/1A` because a 12-byte result is not a TM ACK package.
+Native `rba_ctl` TC remains eight bytes: object U8 (0x01 individual motor, 0xA1 motor group, 0x02 individual burn wire, 0xA2 burn-wire group), one-based channel U8 (1/2 for M0/M1, 1 for the group), action U8, speed U8, value I32/U32. [Action definitions and hardware constraints](icd1.2.md#cmd-01-1a-payload) remain applicable to initialization, move, goto, jog, home, stop, disable and stop-hold. Group action 8 clears the shared DRV8910 faults and waits for DONE. Native success always returns uptime ACK. Use `rba_stat` for motor and burn-wire state. Individual wire actions 1/2 arm and fire the matching wire. Group action 6 aborts both outputs.
 
 ## Thermal profiles
 
-Native `thp_cfg` (`02/03`) GET is empty and reads default **heater profile 0**. SET is 32 bytes with byte 0=1. Byte 1 selects heater=0 / IR=1 and byte 2 selects its profile. The existing [heater/IR profile field layouts](icd-v1p2-console-mapping.md#thp_cfg-0x03) fill the remainder. TM is always 32 bytes. A targeted profile GET uses `02/10`.
+Native `thp_cfg` (`02/03`) GET is empty and reads default **heater profile 0**. SET is 32 bytes with byte 0=1. Byte 1 selects heater=0 / IR=1 and byte 2 selects its profile. The existing [heater/IR profile field layouts](icd1.2.md#cmd-02-03-payload) fill the remainder. TM is always 32 bytes. Targeted configuration GET is unavailable.
 
-Native `thp_en` (`02/04`, console alias `thp_ctl`) accepts empty GET or one-byte SET and returns one byte, following the detailed PDF TM table. Empty GET reads heater 0 status. For SET: bits 0–1 channel, bit 2 kind (heater 0 / IR 1), bits 3–4 action (0 status, 1 start, 2 stop, 3 heater resume), bits 5–7 zero. Heater channels 0–3 and IR channels 0–1 are valid. TM: phase bits 0–2, reason bits 3–5, configured bit 6, running bit 7. [State codes](icd-v1p2-console-mapping.md#thp_ctl-0x04).
+Native `thp_en` (`02/04`) accepts empty GET or one-byte SET and returns one byte, following the detailed PDF TM table. Empty GET reads heater 0 status. For SET: bits 0–1 channel, bit 2 kind (heater 0 / IR 1), bits 3–4 action (0 status, 1 start, 2 stop, 3 heater resume), bits 5–7 zero. Heater channels 0–3 and IR channels 0–1 are valid. TM: phase bits 0–2, reason bits 3–5, configured bit 6, running bit 7. [State codes](icd1.2.md#cmd-02-04-payload).
 
 ## DAL extensions outside ICD command addresses
 
-These use the same framing but are **not commands defined by the PDF**. They preserve richer DALTUI controls without overloading native ICD payloads. Update FSW and DALTUI together.
-
-| TYPE/ADDR | Purpose | TC → TM payload bytes | Console use |
-| --- | --- | --- | --- |
-| 01/30 | Targeted UVC profile GET | camera U8 (1) → profile (32) | `uvc_cfg <camera> get` |
-| 01/31 | UVC job status | camera U8 + request U32 (5) → camera/state/error/reserved/request U32 (8) | `uvc_stat <camera> get <id>` |
-| 01/32 | Board power selection/readback | board U8 (1), or board/select U16/on U16/force U8 (6) → board/on U16/known U16/failed U16 (7) | `pwr_en <board> get` or existing board/output/set syntax |
-| 01/33 | Motor job commands/result | Same motor request (8) → ticket U32 (4), immediate stop/disable (0), or result (12) | `rba_job <action…>`; result is ticket U32, state U8, reserved[3], position I32 |
-| 01/34 | Pump job commands | Same fluidic request (8) → ticket U32 (4), or immediate acceptance (0) | `fld_job pump …` |
-| 01/35 | Capture with rich reply | Same capture request (8) → camera/state/error/reserved/request U32 (8) | `uvc_job <camera> capture <id>` |
-| 01/36 | Fluidic configuration page | Existing page request (32) → page (32) | `fld_cfg get <page>` |
-| 02/10 | Targeted thermal profile GET | Existing kind/profile query (32) → profile (32) | `thp_cfg heater get <profile>` / `thp_cfg ir get <led>` |
-| 02/12 | Experiment configuration page | Existing page request (32) → page (32) | `pc_cfg get <page>` |
-
-No selector bytes are added to native empty GETs. Their default target is defined above. Extensions are explicit alternatives when a client needs a different target, richer validity, a page cursor or asynchronous job details.
+These diagnostic addresses have been retired. See [command availability and gaps](dal-extensions.md) for native replacements and unsupported operations.
 
 ## Native TC examples
 
@@ -176,3 +150,8 @@ These examples include the complete frame and payload-only CRC. Values are hexad
 | Camera summary GET | `A5 01 12 00 00 FF FF` |
 | Thermal profile GET (heater 0) | `A5 02 03 00 00 FF FF` |
 | Thermal enable/status GET (heater 0) | `A5 02 04 00 00 FF FF` |
+
+
+## OBC Linux reboot (01/37)
+
+This address is retired. See [command availability and gaps](dal-extensions.md) for native replacements and unsupported operations.

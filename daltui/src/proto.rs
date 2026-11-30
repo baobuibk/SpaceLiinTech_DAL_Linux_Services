@@ -192,6 +192,36 @@ pub struct Cmd {
     pub timeout: Duration,
 }
 
+impl Cmd {
+    pub fn implemented_in_v12(&self) -> bool {
+        matches!((self.ty, self.addr), (0, 0) | (1, 0..=6 | 0x10..=0x1b) |
+            (2, 0..=4) | (3, 0..=5) | (4, 0))
+    }
+}
+
+pub fn sen_temperature() -> Cmd {
+    cmd("sen_stat temperature", 1, 6, vec![1], 5)
+}
+
+pub fn fld_flow(channel: usize, addr: u8, action: u8, mode: u8) -> Cmd {
+    let (name, arg, len) = if addr == 0x17 {
+        ("fld_ctl", ["disable", "enable", "init", "sample"][action as usize], 8)
+    } else {
+        let arg = match action {
+            3 if mode == 1 => "mode ipa", 3 => "mode water",
+            4 => "status", 5 => "get", 6 => "id", _ => unreachable!(),
+        };
+        ("fld_cfg", arg, 32)
+    };
+    let mut p = vec![0; len];
+    p[..4].copy_from_slice(&[4, channel as u8 + 1, action, mode]);
+    cmd(format!("{name} flow {channel} {arg}"), 1, addr, p, 15)
+}
+
+pub fn sen_flow() -> Cmd {
+    cmd("sen_stat flow", 1, 6, vec![4], 5)
+}
+
 fn cmd(text: impl Into<String>, ty: u8, addr: u8, payload: Vec<u8>, secs: u64) -> Cmd {
     Cmd {
         text: text.into(),
@@ -208,24 +238,32 @@ pub fn ping() -> Cmd {
 pub fn sys_info() -> Cmd {
     cmd("sys_info", 1, 0, vec![], 3)
 }
+fn system_command(text: String, object: u8, action: u8, epoch: u32) -> Cmd {
+    let mut payload = vec![object, action, 0, 0];
+    payload.extend_from_slice(&epoch.to_le_bytes());
+    cmd(format!("sys_rtc_cfg {text}"), 1, 1, payload, 3)
+}
 pub fn sys_rtc_get() -> Cmd {
-    cmd("sys_rtc", 1, 1, vec![], 3)
+    system_command("rtc get".into(), 1, 0, 0)
 }
 pub fn sys_rtc_set(epoch: u32) -> Cmd {
-    cmd(
-        format!("sys_rtc {epoch}"),
-        1,
-        1,
-        epoch.to_le_bytes().to_vec(),
-        3,
-    )
+    system_command(format!("rtc set {epoch}"), 1, 1, epoch)
+}
+pub fn obc_reboot() -> Cmd {
+    system_command("obc reboot".into(), 2, 1, 0)
+}
+pub fn exp_reset() -> Cmd {
+    system_command("exp reset".into(), 3, 1, 0)
+}
+pub fn pdu_reset() -> Cmd {
+    system_command("pdu reset".into(), 4, 1, 0)
 }
 pub fn pdu_vout_get() -> Cmd {
-    cmd("pdu_vout get", 1, 2, vec![], 3)
+    cmd("pwr_adj_cfg get", 1, 2, vec![], 3)
 }
 pub fn pdu_vout_set(mv: u16) -> Cmd {
     cmd(
-        format!("pdu_vout set {mv}"),
+        format!("pwr_adj_cfg set {mv}"),
         1,
         2,
         [mv.to_le_bytes().as_slice(), &[0; 6]].concat(),
@@ -252,8 +290,9 @@ pub fn pdu_heartbeat_set(action: u8, value: u32) -> Cmd {
     payload.extend_from_slice(&value.to_le_bytes());
     cmd(text, 1, 0x1d, payload, 3)
 }
-pub fn pdu_bootloader_enter() -> Cmd {
-    cmd("pdu_bootloader enter", 1, 0x1e, vec![], 3)
+/// ICD v1.2 payload telemetry: empty TC 04/00, fixed 57-byte TM payload.
+pub fn tm_get() -> Cmd {
+    cmd("tm_get", 4, 0, vec![], 3)
 }
 pub fn tm_obc_get() -> Cmd {
     cmd("tm_obc_get", 4, 2, vec![], 3)
@@ -263,15 +302,12 @@ pub fn thm_cfg_get() -> Cmd {
 }
 pub fn thm_cfg_set(i: u8, p: &crate::sim::HeaterProfile) -> Cmd {
     let mut b = vec![0u8; 32];
-    b[0] = 1;
-    b[1] = 1 << i;
-    let o = 2 + 4 * i as usize;
-    b[o] = p.max_duty as u8;
-    b[o + 1] = p.manual_slew as u8;
-    b[o + 2..o + 4].copy_from_slice(&((p.max_on / 10) as u16).to_le_bytes());
+    let index = i + 1;
+    b[..4].copy_from_slice(&[0xa1, index, p.max_duty as u8, p.manual_slew as u8]);
+    b[4..8].copy_from_slice(&(p.max_on as u32).to_le_bytes());
     cmd(
         format!(
-            "thm_cfg heater {i} set max_duty {} slew {} max_on_ms {}",
+            "thm_cfg heater {index} set max_duty {} slew {} max_on_ms {}",
             p.max_duty, p.manual_slew, p.max_on
         ),
         1,
@@ -282,24 +318,110 @@ pub fn thm_cfg_set(i: u8, p: &crate::sim::HeaterProfile) -> Cmd {
 }
 pub fn thm_ctl(i: u8, duty: u8, duration: u32) -> Cmd {
     let mut b = vec![0u8; 8];
-    b[1] = i;
+    let index = i + 1;
+    b[0] = 1;
+    b[1] = index;
     if duty != 0 {
         b[2] = 1;
         b[3] = duty;
         b[4..8].copy_from_slice(&duration.to_le_bytes());
     }
     let text = if duty == 0 {
-        format!("thm_ctl heater {i} off")
+        format!("thm_ctl heater {index} off")
     } else {
-        format!("thm_ctl heater {i} set {duty} {duration}")
+        format!("thm_ctl heater {index} set {duty} {duration}")
     };
     cmd(text, 1, 0x14, b, 20)
 }
+/// IR manual control on 01/14 supports OFF and duty values 1..100.
+pub fn ir_manual(channel: usize, duty: Option<i32>) -> Result<Cmd, String> {
+    let mut payload = vec![0; 8];
+    let index = channel + 1;
+    payload[0] = 2;
+    payload[1] = index as u8;
+    let text = match duty {
+        None => format!("thm_ctl ir {index} off"),
+        Some(value @ 1..=100) => {
+            payload[2] = 1;
+            payload[3] = value as u8;
+            format!("thm_ctl ir {index} set {value}")
+        }
+        Some(_) => return Err("Manual IR duty must be 1..100%".into()),
+    };
+    Ok(cmd(text, 1, 0x14, payload, 20))
+}
+
+pub fn ir_on(channel: usize) -> Cmd {
+    let index = channel + 1;
+    cmd(format!("thm_ctl ir {index} on"), 1, 0x14,
+        vec![2, index as u8, 3, 0, 0, 0, 0, 0], 20)
+}
+
+pub fn ir_setting(channel: usize, field: &str, draft: &crate::sim::IrSetup) -> Result<Cmd, String> {
+    let (key, name, value, range) = match field {
+        "set_max" => (1, "max_duty", draft.max_duty, 0..=100),
+        "set_duty" => (4, "duty", draft.duty, 0..=100),
+        "set_pwm" => (5, "pwm_hz", draft.pwm_hz, 100..=100000),
+        "set_time" => (6, "on_ms", draft.on_ms, 0..=5000),
+        _ => return Err("Unknown IR setting".into()),
+    };
+    if channel > 1 || !range.contains(&value) { return Err("Invalid IR configuration".into()); }
+    let mut payload = vec![0; 32];
+    payload[0] = 2;
+    let index = channel + 1;
+    payload[1] = index as u8;
+    payload[2] = key;
+    payload[3..7].copy_from_slice(&value.to_le_bytes());
+    Ok(cmd(format!("thm_cfg ir {index} set {name} {value}"), 1, 0x13, payload, 20))
+}
+
+pub fn ir_config_all(channel: usize, draft: &crate::sim::IrSetup) -> Result<Cmd, String> {
+    if channel > 1 || !(0..=100).contains(&draft.max_duty) || !(0..=draft.max_duty).contains(&draft.duty)
+        || !(100..=100000).contains(&draft.pwm_hz) || !(0..=5000).contains(&draft.on_ms) {
+        return Err("Invalid IR settings: check max duty, duty, PWM and on time".into());
+    }
+    let index = channel + 1;
+    let mut payload = vec![0;32];
+    payload[..4].copy_from_slice(&[0xa2,index as u8,draft.max_duty as u8,draft.duty as u8]);
+    payload[4..8].copy_from_slice(&draft.pwm_hz.to_le_bytes());
+    payload[8..10].copy_from_slice(&(draft.on_ms as u16).to_le_bytes());
+    Ok(cmd(format!("thm_cfg ir {index} set max_duty {} duty {} pwm_hz {} on_ms {}",
+        draft.max_duty,draft.duty,draft.pwm_hz,draft.on_ms),1,0x13,payload,20))
+}
+
+pub fn ir_profile(channel: usize, p: &crate::sim::IrPiDraft) -> Result<Cmd, String> {
+    if !(0..32).contains(&p.x) || !(0..24).contains(&p.y) || !(1..=25).contains(&p.max_duty)
+        || !(2..=60).contains(&p.timeout) || !(1..=100).contains(&p.slew)
+        || !(0..=327).contains(&p.target) || !(1..=327).contains(&p.cutoff)
+        || p.target >= p.cutoff || p.kp < 0 || p.ki < 0 || (p.kp == 0 && p.ki == 0) {
+        return Err("Invalid IR point profile (ICD maximum duty 1..25%)".into());
+    }
+    let mut b = vec![0; 32];
+    b[..8].copy_from_slice(&[1,1,channel as u8,channel as u8,p.x as u8,p.y as u8,1,1]);
+    for (offset,value) in [(8,p.target*100),(10,p.cutoff*100),(12,32767),(14,1000),(16,p.timeout*1000)] {
+        b[offset..offset+2].copy_from_slice(&(value as u16).to_le_bytes());
+    }
+    b[18]=p.max_duty as u8;
+    b[19]=p.slew as u8;
+    let kp=p.kp as f32/1000.0;
+    let ki=p.ki as f32/1000.0;
+    b[20..24].copy_from_slice(&kp.to_le_bytes());
+    b[24..28].copy_from_slice(&ki.to_le_bytes());
+    Ok(cmd(format!("thp_cfg ir set {channel} {channel} {} {} 1 1 {} {} 32767 1000 {} {} {} {kp:.3} {ki:.3} 0",
+        p.x,p.y,p.target*100,p.cutoff*100,p.timeout*1000,p.max_duty,p.slew),2,3,b,20))
+}
+
+pub fn ir_profile_action(channel: usize, action: u8) -> Cmd {
+    let name = ["status","start","stop"][action as usize];
+    cmd(format!("thp_en ir {channel} {name}"),2,4,vec![channel as u8 | 4 | action << 3],20)
+}
+
 pub fn exp_csp_snapshot(table: u8) -> Cmd {
     cmd(format!("exp_csp_snapshot {table}"), 2, 0x0f, vec![table], 3)
 }
 
 pub fn thp_cfg_get(i: u8) -> Cmd {
+    if i == 0 { return cmd("thp_cfg get", 2, 3, vec![], 20); }
     let mut b = vec![0u8; 32];
     b[2] = i;
     cmd(format!("thp_cfg heater get {i}"), 2, 0x10, b, 20)
@@ -342,16 +464,18 @@ pub fn thp_cfg_set(i: u8, p: &crate::sim::HeaterProfile) -> Cmd {
         20,
     )
 }
-pub fn thp_ctl(i: u8, action: u8) -> Cmd {
+pub fn thp_en(i: u8, action: u8) -> Cmd {
     let name = ["status", "start", "stop", "resume"][action as usize];
     cmd(
-        format!("thp_ctl heater {i} {name}"),
+        format!("thp_en heater {i} {name}"),
         2,
         0x04,
         vec![i | (action << 3)],
         20,
     )
 }
+
+
 
 pub fn thm_stat() -> Cmd {
     cmd("thm_stat", 1, 0x15, vec![], 20)
@@ -362,8 +486,8 @@ pub fn fld_stat() -> Cmd {
 pub fn rba_stat() -> Cmd {
     cmd("rba_stat", 1, 0x1B, vec![], 20)
 }
-pub fn pc_stat() -> Cmd {
-    cmd("pc_stat", 2, 0x00, vec![], 20)
+pub fn exp_stat() -> Cmd {
+    cmd("exp_stat", 2, 0x00, vec![], 20)
 }
 pub fn pwr_stat() -> Cmd {
     cmd("pwr_stat all", 1, 4, vec![0], 20)
@@ -371,54 +495,31 @@ pub fn pwr_stat() -> Cmd {
 
 /// Switch one output. `force` is only valid for EXP off.
 pub fn pwr_en(board: Board, output: usize, on: bool, force: bool) -> Cmd {
-    let select = 1u16 << output;
-    pwr_en_mask(
-        board,
-        select,
-        if on { select } else { 0 },
-        force,
-        Some(output),
-    )
+    pwr_en_mask(board, 1 << output, on, force)
 }
 
-/// Several outputs at once: `pwr_en <board> set <select> <on>`.
-pub fn pwr_en_mask(board: Board, select: u16, on: u16, force: bool, single: Option<usize>) -> Cmd {
-    let mut p = vec![board as u8];
-    p.extend_from_slice(&select.to_le_bytes());
-    p.extend_from_slice(&on.to_le_bytes());
-    p.push(force as u8);
-    let tail = if force { " force" } else { "" };
-    let text = match single {
-        Some(o) => format!(
-            "pwr_en {} {} {}{}",
-            board.name(),
-            board.outputs()[o],
-            if on != 0 { "on" } else { "off" },
-            tail
-        ),
-        None => format!("pwr_en {} set 0x{select:x} 0x{on:x}{tail}", board.name()),
-    };
-    let n = select.count_ones() as u64;
-    cmd(
-        text,
-        1,
-        0x32,
-        p,
-        if board == Board::Exp { 15 * (n + 1) } else { 3 },
-    )
+pub fn pwr_en_mask(board: Board, select: u16, on: bool, force: bool) -> Cmd {
+    let shift = match board { Board::Obc => 0, Board::Exp => 8, Board::Pdu => 11 };
+    let mask = select << shift;
+    let word = mask | ((on as u16) << 13) | ((force as u16) << 14);
+    let action = if on { "on" } else { "off" };
+    let suffix = if force { " force" } else { "" };
+    cmd(format!("pwr_en {action} 0x{mask:x}{suffix}"), 1, 3, word.to_le_bytes().to_vec(),
+        15 * (1 + u64::from(select.count_ones())))
 }
 
 pub fn uvc_capture(camera: u8, id: u32) -> Cmd {
-    let mut p = vec![camera, 1, 0, 0];
+    let mut p = vec![1, camera, 0, 1];
     p.extend_from_slice(&id.to_le_bytes());
-    cmd(format!("uvc_job {camera} capture {id}"), 1, 0x35, p, 5)
+    cmd(format!("uvc_ctl {camera} capture {id}"), 1, 0x11, p, 5)
 }
 
 pub fn uvc_led_pwm(camera: u8, duty: u8) -> Cmd {
     let mut p = vec![0; 32];
-    p[0] = camera;
-    p[1] = 1;
-    p[3] = 0x10; // field mask bit 12
+    p[0] = 1;
+    p[1] = camera;
+    p[3] = 1;
+    p[5] = 0x10; // field mask bit 12
     p[31] = duty;
     cmd(
         format!("uvc_cfg {camera} set led_pwm {duty}"),
@@ -429,28 +530,44 @@ pub fn uvc_led_pwm(camera: u8, duty: u8) -> Cmd {
     )
 }
 
-pub fn uvc_cfg_get(camera: u8) -> Cmd {
-    cmd(format!("uvc_cfg {camera} get"), 1, 0x30, vec![camera], 5)
+pub fn uvc_manual_params(camera: u8, exposure: u32, focus: u16) -> Cmd {
+    let mut p = vec![0; 32];
+    p[..6].copy_from_slice(&[1, camera, 0, 1, 0xb0, 1]); // Exposure mode/time and autofocus/position
+    p[16] = 1; // Manual exposure. Autofocus at byte 23 stays off.
+    p[17..21].copy_from_slice(&exposure.to_le_bytes());
+    p[24..26].copy_from_slice(&focus.to_le_bytes());
+    cmd(format!("uvc_cfg usb {camera} set exposure manual exposure_time {exposure} autofocus off focus {focus}"), 1, 0x10, p, 45)
 }
 
-/// Local flight console helper; never sent as a binary RS-422 frame.
-pub fn gui_hw(args: &str, seconds: u64) -> Cmd {
-    cmd(
-        format!("gui_shell {seconds} /proc/$PPID/exe --gui-hw {args}"),
-        0xFE,
-        0,
-        vec![],
-        seconds + 5,
-    )
+pub fn uvc_cfg_get() -> Cmd {
+    cmd("uvc_cfg get", 1, 0x10, vec![], 5)
 }
-/// Local administrator command on the flight console socket.
-pub fn port_cfg(args: &str) -> Cmd {
-    cmd(format!("port_cfg {args}"), 0xFE, 0, vec![], 5)
+
+pub fn mipi_capture(board: u8, sensor: u8, id: u32) -> Cmd {
+    let mut payload = vec![2, board, sensor, 1];
+    payload.extend(id.to_le_bytes());
+    cmd(format!("uvc_ctl mipi {board} {sensor} capture {id}"), 1, 0x11, payload, 5)
 }
-pub fn uvc_stat(camera: u8, id: u32) -> Cmd {
-    let mut p = vec![camera];
-    p.extend_from_slice(&id.to_le_bytes());
-    cmd(format!("uvc_stat {camera} get {id}"), 1, 0x31, p, 5)
+
+pub fn ir_camera_control(camera: usize, action: u8, id: u32) -> Cmd {
+    let verb = ["", "capture", "init", "buffer_on", "buffer_off"][action as usize];
+    let mut payload = vec![3, camera as u8, 0, action];
+    payload.extend(id.to_le_bytes());
+    cmd(format!("uvc_ctl ir {camera} {verb} {id}"), 1, 0x11, payload, 5)
+}
+
+pub fn ir_camera_config(camera: usize, c: &crate::sim::IrCamera) -> Cmd {
+    let hz = [2, 4, 8, 16][c.hz];
+    let model = ["mlx90640", "mlx90642"][c.model];
+    let format = ["int16", "float32"][c.format];
+    let mut p = vec![0; 32];
+    p[..8].copy_from_slice(&[3, camera as u8, 0, 1, 1+c.model as u8, c.address as u8, 1+c.format as u8, hz]);
+    p[8..10].copy_from_slice(&(c.emissivity as u16).to_le_bytes());
+    cmd(format!("uvc_cfg ir {camera} set {model} {} {format} {hz} {}",c.address,c.emissivity),1,0x10,p,5)
+}
+
+pub fn uvc_stat() -> Cmd {
+    cmd("uvc_stat", 1, 0x12, vec![], 5)
 }
 
 /// `fld_ctl valve mask <0..15>` (01/17); all four logical V1–V4 directions.
@@ -459,7 +576,7 @@ pub fn fld_valve_mask(mask: u8) -> Cmd {
         format!("fld_ctl valve mask {}", mask & 0x0f),
         1,
         0x17,
-        vec![0, 0, 0, mask & 0x0f, 0, 0, 0, 0],
+        vec![1, 1, 1, mask & 0x0f, 0, 0, 0, 0],
         20,
     )
 }
@@ -467,7 +584,7 @@ pub fn fld_valve_mask(mask: u8) -> Cmd {
 /// `fld_ctl pump <u11|u15> ...` (01/17). `dev` 1 = U11, 2 = U15.
 /// `op`: 0 off, 1 on, 2 frequency (Hz), 3 voltage (Vpp; `ch` selects the U15 channel).
 pub fn fld_pump(dev: u8, op: u8, ch: u8, value: u32) -> Cmd {
-    let mut p = vec![dev, op, ch, 0];
+    let mut p = vec![dev + 1, ch + 1, op, 0];
     p.extend_from_slice(&value.to_le_bytes());
     let unit = if dev == 1 { "u11" } else { "u15" };
     let tail = match (op, dev) {
@@ -477,15 +594,13 @@ pub fn fld_pump(dev: u8, op: u8, ch: u8, value: u32) -> Cmd {
         (_, 1) => format!("voltage {value}"),
         _ => format!("voltage {ch} {value}"),
     };
-    cmd(format!("fld_job pump {unit} {tail}"), 1, 0x34, p, 20)
+    cmd(format!("fld_ctl pump {unit} {tail}"), 1, 0x17, p, 20)
 }
 
 /// `fld_cfg pump detect <u11|u15>` (01/16, asynchronous: replies with a request id).
 pub fn fld_pump_detect(unit: u8) -> Cmd {
     let mut p = vec![0u8; 32];
-    p[0] = 1;
-    p[1] = 9;
-    p[3] = unit;
+    p[..3].copy_from_slice(&[2 + unit, 1, 2]);
     cmd(
         format!(
             "fld_cfg pump detect {}",
@@ -501,20 +616,15 @@ pub fn fld_pump_detect(unit: u8) -> Cmd {
 /// `fld_cfg pump result <id>`.
 pub fn fld_pump_result(id: u32) -> Cmd {
     let mut p = vec![0u8; 32];
-    p[0] = 1;
-    p[1] = 9;
-    p[2] = 1;
-    p[3] = 0xFF;
-    p[4..8].copy_from_slice(&id.to_le_bytes());
+    p[..3].copy_from_slice(&[8, 1, 1]);
+    p[3..7].copy_from_slice(&id.to_le_bytes());
     cmd(format!("fld_cfg pump result {id}"), 1, 0x16, p, 20)
 }
 
 /// `fld_cfg pump_type <lowdriver|highdriver>`.
 pub fn fld_pump_type(high: bool) -> Cmd {
     let mut p = vec![0u8; 32];
-    p[0] = 1;
-    p[1] = 8;
-    p[4] = high as u8;
+    p[..4].copy_from_slice(&[2, 1, 1, high as u8]);
     cmd(
         format!(
             "fld_cfg pump_type {}",
@@ -527,11 +637,66 @@ pub fn fld_pump_type(high: bool) -> Cmd {
     )
 }
 
-/// `rba_ctl` (01/1A), fixed 8-byte request: action, motor, speed, 0, value.
+/// `rba_ctl` (01/1A), fixed 8-byte request: object, channel, action, speed, value.
 fn rba(action: u8, motor: u8, speed: u8, value: u32, text: String) -> Cmd {
-    let mut p = vec![action, motor, speed, 0];
+    let (object, channel) = if motor == 2 { (0xA1, 1) } else { (1, motor + 1) };
+    let mut p = vec![object, channel, action, speed];
     p.extend_from_slice(&value.to_le_bytes());
-    cmd(text.replace("rba_ctl", "rba_job"), 1, 0x33, p, 20)
+    cmd(text, 1, 0x1a, p, 20)
+}
+pub fn burn_time(wire: usize, ms: i32) -> Result<Cmd, String> {
+    if wire > 1 || !(50..=30000).contains(&ms) { return Err("Burn time must be 50–30000 ms".into()); }
+    let mut p = vec![0; 32];
+    p[..3].copy_from_slice(&[2, wire as u8 + 1, 1]);
+    p[3..5].copy_from_slice(&(ms as u16).to_le_bytes());
+    Ok(cmd(format!("rba_cfg set {wire} burn_time_ms {ms}"), 1, 0x19, p, 20))
+}
+
+pub fn burn_control(wire: usize, action: u8) -> Cmd {
+    let (object, channel, text) = match action {
+        1 => (2, wire as u8 + 1, format!("rba_ctl burn_arm {wire}")),
+        2 => (2, wire as u8 + 1, format!("rba_ctl burn_fire {wire}")),
+        6 => (0xA2, 1, "rba_ctl burn_abort".into()),
+        _ => unreachable!(),
+    };
+    cmd(text, 1, 0x1A, vec![object, channel, action, 0, 0, 0, 0, 0], 20)
+}
+
+pub fn rba_cfg_get() -> Cmd {
+    cmd("rba_cfg get", 1, 0x19, vec![], 20)
+}
+
+pub fn rba_cfg_set(motor: usize, field: u8, value: u16) -> Cmd {
+    let key = match field {
+        1 => "max_speed_sps",
+        2 => "drive_pct",
+        3 => "pwm_freq_hz",
+        4 => "mode",
+        _ => unreachable!(),
+    };
+    let mut p = vec![0; 32];
+    p[0] = 1;
+    p[1] = motor as u8 + 1;
+    p[2] = field;
+    p[3..5].copy_from_slice(&value.to_le_bytes());
+    cmd(format!("rba_cfg set {motor} {key} {value}"), 1, 0x19, p, 20)
+}
+pub fn rba_motion(motor: usize, steps: Option<i32>, clockwise: bool, speed: i32, with_limits: bool) -> Result<Cmd, String> {
+    if !(1..=200).contains(&speed) {
+        return Err("rba_ctl speed must be 1–200 steps/s".into());
+    }
+    let (action, value, tail) = if let Some(steps) = steps {
+        if with_limits { (10, steps, format!("move_limits {motor} {steps}")) }
+        else { (2, steps, format!("move {motor} {steps}")) }
+    } else if clockwise {
+        (4, 1, format!("jog {motor} cw"))
+    } else {
+        (4, -1, format!("jog {motor} ccw"))
+    };
+    Ok(rba(action, motor as u8, speed as u8, value as u32, format!("rba_ctl {tail} {speed}")))
+}
+pub fn rba_clear_faults() -> Cmd {
+    rba(8, 2, 0, 0, "rba_ctl clear_faults".into())
 }
 pub fn rba_init() -> Cmd {
     rba(1, 2, 0, 0, "rba_ctl init".into())
@@ -549,10 +714,6 @@ pub fn rba_home(motor: u8) -> Cmd {
     rba(5, motor, 0, 0, format!("rba_ctl home {motor}"))
 }
 
-/// Request id returned by `fld_ctl`/`rba_ctl` when the EXP queued the work.
-pub fn dec_req_id(p: &[u8]) -> Option<u32> {
-    (p.len() == 4).then(|| u32le(p, 0))
-}
 
 pub const PUMP_STATES: [&str; 12] = [
     "queued",
@@ -571,7 +732,14 @@ pub const PUMP_STATES: [&str; 12] = [
 
 /// `fld_cfg pump detect|result` reply: (target 0 u11 / 1 u15 / 0xFF unspecified, state index, request id).
 pub fn dec_pump_req(p: &[u8]) -> Option<(u8, u8, u32)> {
-    (p.len() == 32 && p[0] == 1 && p[1] == 9).then(|| (p[3], p[8], u32le(p, 4)))
+    if p.len() != 32 || p[1] != 1 { return None; }
+    let target = match (p[0], p[2]) {
+        (2, 2) => 0,
+        (3, 2) => 1,
+        (8, 1) => 0xff,
+        _ => return None,
+    };
+    Some((target, p[8], u32le(p, 4)))
 }
 
 /// EXP UART0 CLI command (`exp_run`, TYPE 02 / ADDR 0C). Limit 95 bytes.
@@ -585,11 +753,7 @@ pub fn exp_run(command: &str) -> Cmd {
     )
 }
 
-/// Validated burn configuration console alias; RS-422 uses the EXP gateway frame.
-pub fn burn_cfg_set(wire: usize, key: &str, value: i32) -> Cmd {
-    let line = format!("burn_cfg_set {wire} {key} {value}");
-    cmd(line.clone(), 2, 0x0C, line.into_bytes(), 30)
-}
+
 
 // ── Decoders ──────────────────────────────────────────────────────────────────
 
@@ -618,6 +782,54 @@ pub fn from_hex(s: &str) -> Option<Vec<u8>> {
 
 pub fn to_hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// ICD v1.2 04/00. Offsets are relative to the 57-byte payload, not the frame.
+/// Temperatures are centi-°C; pressure is 10 Pa; humidity is centi-%RH.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PayloadTelemetry {
+    pub epoch: u32,
+    pub system_status: i8,
+    pub boot: u32,
+    pub board_centi: [Option<i16>; 3], // PDU, EXP, OBC
+    pub ntc_centi: [Option<i16>; 4],   // EXP only; not the OBC NTCs
+    pub mlx_mean_centi: Option<i16>,
+    pub bme_centi: Option<i16>,
+    pub pressure_10pa: Option<u16>,
+    pub humidity_centi: Option<u16>,
+    pub imu: [Option<i16>; 7], // temperature, ax/ay/az (mg), gx/gy/gz (dps)
+    pub flow: [[Option<i16>; 2]; 2], // [temperature cC, flow uL/min]
+    pub rba: Option<u16>,
+    pub ta: Option<u16>,
+}
+
+pub fn dec_payload_telemetry(p: &[u8]) -> Option<PayloadTelemetry> {
+    if p.len() != 57 {
+        return None;
+    }
+    let signed = |at| {
+        let n = i16le(p, at);
+        (n != i16::MIN).then_some(n)
+    };
+    let unsigned = |at| {
+        let n = u16le(p, at);
+        (n != u16::MAX).then_some(n)
+    };
+    Some(PayloadTelemetry {
+        epoch: u32le(p, 0),
+        system_status: p[4] as i8,
+        boot: u32le(p, 5),
+        board_centi: std::array::from_fn(|i| signed(9 + 2 * i)),
+        ntc_centi: std::array::from_fn(|i| signed(15 + 2 * i)),
+        mlx_mean_centi: signed(23),
+        bme_centi: signed(25),
+        pressure_10pa: unsigned(27),
+        humidity_centi: unsigned(29),
+        imu: std::array::from_fn(|i| signed(31 + 2 * i)),
+        flow: std::array::from_fn(|i| [signed(45 + 4 * i), signed(47 + 4 * i)]),
+        rba: unsigned(53),
+        ta: unsigned(55),
+    })
 }
 
 /// `tm_obc_get`, 64 bytes (type 04 / addr 02).
@@ -765,10 +977,6 @@ pub fn dec_pwr_stat(p: &[u8], selected: Board) -> Option<(Board, u32, Vec<PwrRec
     Some((selected, 0, recs))
 }
 
-/// `pwr_en` reply: board, on mask, known mask, failed mask.
-pub fn dec_pwr_en(p: &[u8]) -> Option<(u8, u16, u16, u16)> {
-    (p.len() == 7).then(|| (p[0], u16le(p, 1), u16le(p, 3), u16le(p, 5)))
-}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PduVout {
@@ -829,7 +1037,7 @@ pub fn dec_thm_stat(p: &[u8]) -> Option<[(bool, u8); 6]> {
         || p[7] != 0
         || p[..6]
             .iter()
-            .any(|v| v & 0x7f > 100 || v & 0x80 != 0 && v & 0x7f == 0)
+            .enumerate().any(|(i,v)| v & 0x7f > 100 || i < 4 && v & 0x80 != 0 && v & 0x7f == 0)
     {
         return None;
     }
@@ -902,15 +1110,9 @@ pub fn dec_rba_stat(p: &[u8]) -> Option<RbaStat> {
     })
 }
 
-/// `pc_stat`: (state 0-6, activated, error).
+/// `exp_stat`: (state 0-6, activated, error).
 pub fn dec_pc_stat(p: &[u8]) -> Option<(u8, bool, bool)> {
     (p.len() == 1).then(|| (p[0] & 7, p[0] & 8 != 0, p[0] & 16 != 0))
-}
-
-/// `uvc_stat` / `uvc_ctl` reply: (camera, state, error, request id).
-/// State: 0 unknown 1 queued 2 capturing 3 saved 4 failed.
-pub fn dec_uvc(p: &[u8]) -> Option<(u8, u8, u8, u32)> {
-    (p.len() == 8).then(|| (p[0], p[1], p[2], u32le(p, 4)))
 }
 
 /// `exp_run` / `exp_tlm` gateway reply: (status, text).
@@ -934,18 +1136,37 @@ mod tests {
     #[test]
     fn icd12_fixed_payloads_and_job_extensions_are_distinct() {
         assert_eq!(pdu_vout_set(12000).payload.len(), 8);
-        assert_eq!(uvc_capture(2, 19).addr, 0x35);
-        assert_eq!(uvc_cfg_get(2).addr, 0x30);
-        assert_eq!(uvc_stat(2, 19).addr, 0x31);
-        assert_eq!(pwr_en(Board::Obc, 2, true, false).addr, 0x32);
-        assert_eq!(rba_init().addr, 0x33);
-        assert_eq!(fld_pump(1, 1, 0, 0).addr, 0x34);
+        assert_eq!(uvc_capture(2, 19).addr, 0x11);
+        assert_eq!(uvc_cfg_get().addr, 0x10);
+        assert!(uvc_cfg_get().payload.is_empty());
+        assert_eq!(uvc_stat().addr, 0x12);
+        assert_eq!(pwr_en(Board::Obc, 2, true, false).addr, 3);
+        assert_eq!(rba_init().addr, 0x1a);
+        assert_eq!(rba_init().payload, [0xA1, 1, 1, 0, 0, 0, 0, 0]);
+        assert_eq!(rba_stop(None).payload, [0xA1, 1, 6, 0, 0, 0, 0, 0]);
+        assert_eq!(fld_pump(1, 1, 0, 0).addr, 0x17);
         assert_eq!(thp_cfg_get(2).addr, 0x10);
         assert_eq!(thp_cfg_get(2).ty, 2);
         assert_eq!(fld_valve_mask(5).addr, 0x17);
         assert_eq!(fld_valve_mask(5).payload.len(), 8);
-        assert!(rba_init().text.starts_with("rba_job "));
-        assert!(uvc_capture(2, 19).text.starts_with("uvc_job "));
+        assert!(rba_init().text.starts_with("rba_ctl "));
+        assert!(uvc_capture(2, 19).text.starts_with("uvc_ctl "));
+    }
+
+    #[test]
+    fn camera_capture_selectors_are_ordered_from_family_to_action() {
+        let request_id = 0x12345678;
+        for (command, selectors) in [
+            (uvc_capture(4, request_id), [1, 4, 0, 1]),
+            (mipi_capture(2, 3, request_id), [2, 2, 3, 1]),
+            (ir_camera_control(1, 1, request_id), [3, 1, 0, 1]),
+            (ir_camera_control(0, 4, request_id), [3, 0, 0, 4]),
+        ] {
+            assert_eq!((command.ty, command.addr), (1, 0x11));
+            assert_eq!(command.payload[..4], selectors);
+            assert_eq!(command.payload[4..], request_id.to_le_bytes());
+        }
+
     }
 
     #[test]
@@ -1034,26 +1255,26 @@ mod tests {
             cfg.text,
             "thp_cfg heater set 2 0 1 4500 500 9000 5000 0 10 10 1.750 0.250 0.000"
         );
-        assert_eq!(thp_ctl(2, 1).payload, vec![0x0A]);
-        assert_eq!(thp_ctl(2, 2).text, "thp_ctl heater 2 stop");
+        assert_eq!(thp_en(2, 1).payload, vec![0x0A]);
+        assert_eq!(thp_en(2, 2).text, "thp_en heater 2 stop");
         let limits = thm_cfg_set(2, &p);
-        assert_eq!((limits.ty, limits.addr, limits.payload[1]), (1, 0x13, 4));
-        assert_eq!(&limits.payload[10..14], &[100, 10, 0x70, 0x17]);
+        assert_eq!((limits.ty, limits.addr, limits.payload[1]), (1, 0x13, 3));
+        assert_eq!(&limits.payload[..8], &[0xa1, 3, 100, 10, 0x60, 0xea, 0, 0]);
         assert_eq!(
             thm_ctl(2, 50, 1500).payload,
-            vec![0, 2, 1, 50, 0xDC, 5, 0, 0]
+            vec![1, 3, 1, 50, 0xDC, 5, 0, 0]
         );
     }
 
     #[test]
     fn builders_match_console_text() {
         let c = pwr_en(Board::Obc, 2, true, false);
-        assert_eq!(c.text, "pwr_en OBC USB1_power on");
-        assert_eq!(c.payload, vec![3, 4, 0, 4, 0, 0]);
+        assert_eq!(c.text, "pwr_en on 0x4");
+        assert_eq!(c.payload, vec![4, 32]);
         let c = pwr_en(Board::Exp, 1, false, true);
-        assert_eq!(c.text, "pwr_en EXP SLN_HD off force");
-        assert_eq!(c.payload, vec![4, 2, 0, 0, 0, 1]);
-        assert_eq!(uvc_capture(2, 7).payload, vec![2, 1, 0, 0, 7, 0, 0, 0]);
+        assert_eq!(c.text, "pwr_en off 0x200 force");
+        assert_eq!(c.payload, vec![0, 0x42]);
+        assert_eq!(uvc_capture(2, 7).payload, vec![1, 2, 0, 1, 7, 0, 0, 0]);
         assert_eq!(
             pdu_vout_set(12000).payload,
             vec![0xE0, 0x2E, 0, 0, 0, 0, 0, 0]
@@ -1065,7 +1286,6 @@ mod tests {
             (1, 0x1d, vec![2, 220, 5, 0, 0])
         );
         assert_eq!(pdu_heartbeat_get().payload, Vec::<u8>::new());
-        assert_eq!(pdu_bootloader_enter().text, "pdu_bootloader enter");
         let clear = pdu_fault_clear();
         assert_eq!(
             (
@@ -1077,23 +1297,74 @@ mod tests {
             ("pdu_fault_clear", 1, 0x1c, &[][..])
         );
         let c = fld_pump(2, 3, 1, 40);
-        assert_eq!(c.text, "fld_job pump u15 voltage 1 40");
-        assert_eq!(c.payload, vec![2, 3, 1, 0, 40, 0, 0, 0]);
-        assert_eq!(rba_stop(None).text, "rba_job stop all");
-        assert_eq!(rba_stop_hold(1).payload, vec![9, 1, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(fld_pump_detect(1).payload[..4], [1, 9, 0, 1]);
+        assert_eq!(c.text, "fld_ctl pump u15 voltage 1 40");
+        assert_eq!(c.payload, vec![3, 2, 3, 0, 40, 0, 0, 0]);
+        assert_eq!(rba_stop(None).text, "rba_ctl stop all");
+        assert_eq!(rba_stop_hold(1).payload, vec![1, 2, 9, 0, 0, 0, 0, 0]);
+        assert_eq!(fld_pump_detect(1).payload[..4], [3, 1, 2, 0]);
     }
 }
 
 /// PC experiment configuration, ICD 02/01. Set replies echo all 32 bytes.
-pub fn pc_cfg(text: String, mut payload: [u8; 32]) -> Cmd {
-    payload[0] = 1;
+pub fn exp_cfg(text: String, mut payload: [u8; 32]) -> Cmd {
+    payload.copy_within(1..31,2);
+    payload[0] = 2;
+    payload[1] = 1;
     cmd(text, 2, 1, payload.to_vec(), 30)
 }
 
 /// PC experiment operation, ICD 02/02.
-pub fn pc_ctl(op: u8, choice: u8, text: String) -> Cmd {
-    cmd(text, 2, 2, vec![op, choice, 0, 0, 0, 0, 0, 0], 30)
+pub fn exp_ctl(op: u8, choice: u8, text: String) -> Cmd {
+    cmd(text, 2, 2, vec![2, 1, op, choice, 0, 0, 0, 0], 30)
+}
+
+pub fn dosing_cfg(op: u8, dose: &crate::dose::Dose) -> Result<Cmd, String> {
+    let mut p = [0u8; 32];
+    p[0] = 1;
+    p[1] = 1;
+    p[2] = op;
+    let text = match op {
+        1 => {
+            dose.validate()?;
+            let mut values = dose.draft;
+            for i in [0, 1, 4] {
+                values[i] += 1;
+            }
+            for i in 0..5 {
+                p[3 + i] = values[i] as u8;
+            }
+            p[8..10].copy_from_slice(&(values[5] as u16).to_le_bytes());
+            p[10] = values[6] as u8;
+            for (bytes, v) in p[11..31].chunks_exact_mut(4).zip(&values[7..]) {
+                bytes.copy_from_slice(&v.to_le_bytes());
+            }
+            format!(
+                "exp_cfg dosing set {}",
+                values.map(|v| v.to_string()).join(" ")
+            )
+        }
+        2 => "exp_cfg dosing get".into(),
+        3 => "exp_cfg dosing status".into(),
+        _ => return Err("Invalid dosing configuration operation".into()),
+    };
+    Ok(cmd(text, 2, 1, p.to_vec(), 30))
+}
+
+pub fn dosing_ctl(op: u8, step: u8) -> Cmd {
+    let text = if op == 2 {
+        "stop".into()
+    } else if step == 0 {
+        "start all".into()
+    } else {
+        format!("start {step}")
+    };
+    cmd(
+        format!("exp_ctl dosing {text}"),
+        2,
+        2,
+        vec![1, 1, op, step, 0, 0, 0, 0],
+        30,
+    )
 }
 
 // Native ICD v1.2 EXP sensor commands. SET affects one sensor/sub-operation.
@@ -1180,7 +1451,9 @@ pub fn dec_sen_cfg(p: &[u8]) -> Option<([u8; 12], [bool; 2])> {
 pub fn dec_sen_stat(p: &[u8]) -> Option<Vec<Option<i16>>> {
     let count = match p.len() {
         8 => 3,
+        10 => 4,
         16 => 7,
+        24 => 11,
         _ => return None,
     };
     let mask = u16::from_le_bytes([p[0], p[1]]);
@@ -1277,5 +1550,94 @@ mod power_thermal_v12_tests {
         let mut bad = p;
         bad[0] = 101;
         assert!(dec_thm_stat(&bad).is_none());
+    }
+}
+
+#[cfg(test)]
+mod payload_telemetry_v12_tests {
+    use super::*;
+
+    #[test]
+    fn tm_get_matches_pdf_offsets_and_empty_tc_without_extensions() {
+        let cmd = tm_get();
+        assert_eq!(cmd.text, "tm_get");
+        assert_eq!(
+            encode_tc(cmd.ty, cmd.addr, &cmd.payload),
+            [0xA5, 4, 0, 0, 0, 0xFF, 0xFF]
+        );
+        let mut p = vec![0; 57];
+        p[0..4].copy_from_slice(&1736378103u32.to_le_bytes());
+        p[4] = 1; // Partial is expected when MLX average is unavailable.
+        p[5..9].copy_from_slice(&120u32.to_le_bytes());
+        let words: [i32; 24] = [
+            2510, -1234, 3025, -6038, -5982, 0, 2510, -32768, 2222, 10132, 4850, 2625, -100, 200,
+            1000, -12, 0, 99, 1925, -123, 2150, 234, 0x0402, 0x0021,
+        ];
+        for (i, n) in words.iter().enumerate() {
+            p[9 + 2 * i..11 + 2 * i].copy_from_slice(&(*n as u16).to_le_bytes());
+        }
+        let d = dec_payload_telemetry(&p).unwrap();
+        assert_eq!((d.epoch, d.system_status, d.boot), (1736378103, 1, 120));
+        assert_eq!(d.board_centi, [Some(2510), Some(-1234), Some(3025)]);
+        assert_eq!(d.ntc_centi, [Some(-6038), Some(-5982), Some(0), Some(2510)]);
+        assert_eq!(d.mlx_mean_centi, None);
+        assert_eq!(
+            (d.bme_centi, d.pressure_10pa, d.humidity_centi),
+            (Some(2222), Some(10132), Some(4850))
+        );
+        assert_eq!(
+            d.imu,
+            [
+                Some(2625),
+                Some(-100),
+                Some(200),
+                Some(1000),
+                Some(-12),
+                Some(0),
+                Some(99)
+            ]
+        );
+        assert_eq!(d.flow, [[Some(1925), Some(-123)], [Some(2150), Some(234)]]);
+        assert_eq!((d.rba, d.ta), (Some(0x0402), Some(0x0021)));
+        let frame = encode_tc(4, 0, &p);
+        assert_eq!(frame.len(), 64);
+        assert_eq!(&frame[..5], &[0xA5, 4, 0, 57, 0]);
+        assert_eq!(&frame[62..64], &crc16(&p).to_le_bytes());
+        let mut decoder = Decoder::new();
+        let mut result = None;
+        for byte in frame {
+            if let Fed::Frame(tm) = decoder.feed(byte) {
+                result = Some(tm);
+            }
+        }
+        let tm = result.unwrap();
+        assert_eq!((tm.ack, tm.code), (4, 0));
+        assert_eq!(dec_payload_telemetry(&tm.payload), Some(d));
+    }
+
+    #[test]
+    fn tm_get_reserved_sentinels_and_lengths_are_strict() {
+        for n in [0, 56, 58, 64] {
+            assert!(dec_payload_telemetry(&vec![0; n]).is_none());
+        }
+        let mut p = vec![0; 57];
+        for at in (9..57).step_by(2) {
+            p[at..at + 2].copy_from_slice(&i16::MIN.to_le_bytes());
+        }
+        for at in [27, 29, 53, 55] {
+            p[at..at + 2].copy_from_slice(&u16::MAX.to_le_bytes());
+        }
+        let d = dec_payload_telemetry(&p).unwrap();
+        assert_eq!(d.ntc_centi, [None; 4]);
+        assert_eq!(d.board_centi, [None; 3]);
+        assert_eq!(
+            (d.bme_centi, d.pressure_10pa, d.humidity_centi),
+            (None, None, None)
+        );
+        assert_eq!(d.imu, [None; 7]);
+        assert_eq!(d.flow, [[None; 2]; 2]);
+        assert_eq!((d.rba, d.ta), (None, None));
+        let d = dec_payload_telemetry(&[0; 57]).unwrap();
+        assert_eq!(d.ntc_centi, [Some(0); 4]); // A real 0 °C is valid.
     }
 }

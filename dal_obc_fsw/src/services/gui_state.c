@@ -411,7 +411,7 @@ int gui_pdu_heartbeat(uint8_t action, uint32_t period_ms,
     return 0;
 }
 
-int gui_pdu_enter_bootloader(void)
+static int gui_pdu_reset_key(uint16_t key)
 {
     pthread_mutex_lock(&g_pdu_io_lock);
     int fd=open_pdu(), unit=pdu_unit();
@@ -423,11 +423,14 @@ int gui_pdu_enter_bootloader(void)
     uint16_t identity[2];
     int ok=modbus_read(fd,(uint8_t)unit,3,99,2,identity)==0 &&
         identity[0]==0x5044 && identity[1]==0x5500 &&
-        modbus_write_single(fd,(uint8_t)unit,59,0xB007)==0;
+        modbus_write_single(fd,(uint8_t)unit,59,key)==0;
     close(fd);
     pthread_mutex_unlock(&g_pdu_io_lock);
     return ok ? 0 : -1;
 }
+int gui_pdu_reset(void) { return gui_pdu_reset_key(0xA501); }
+int gui_pdu_enter_bootloader(void) { return gui_pdu_reset_key(0xB007); }
+
 static int poll_pdu(pdu_t *result)
 {
     memset(result,0,sizeof(*result));

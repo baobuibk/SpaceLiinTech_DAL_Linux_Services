@@ -2,6 +2,9 @@
 #define EXP_DATA_SERVICE_H
 
 #include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+bool exp_data_image_saved(unsigned camera, uint32_t boot, uint32_t object);
 
 /* Downloads EXP table-6 objects over the MCU UART CLI and archives them locally. */
 int exp_data_service_start(void);

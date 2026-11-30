@@ -2,7 +2,7 @@
 
 Scope: the RS-422 binary ICD and the local text console of `service/dal_obc_fsw/`.
 Sources compared: [`flight-software.md`](flight-software.md), [`flight-command-register.md`](flight-command-register.md),
-[`icd-console-mapping.md`](icd-console-mapping.md), [`icd.md`](icd.md) against the code in
+[`icd-v1p2-console-mapping.md`](icd-v1p2-console-mapping.md), [`icd1.2.md`](icd1.2.md) against the code in
 `service/dal_obc_fsw/` (`bee_dal_tmtc_service.c`, `flight_console_service.c`,
 `bee_dal_proto.c`, `dal_obc_config.h`).
 
@@ -19,13 +19,13 @@ content, and the `usb_cam` tool.
 | # | Finding | Evidence | Action |
 | --- | --- | --- | --- |
 | D1 | **Inter-byte timeout — resolved: 2000 ms.** The docs said 2000 ms while the code dropped a stalled frame after about 600 ms (`BEE_DAL_INTER_BYTE_TIMEOUT_MS = 500`, 200 ms ticks). The owner chose 2000 ms, so the constant is now 2000. The decoder is ticked every 200 ms (`DAL_OBC_RS422_READ_TIMEOUT_MS`), so a stalled frame is dropped between 2.0 and about 2.4 s. | `bee_dal_proto.h` | Done. T-FRM-07 (gap 2.8 s dropped) and T-FRM-09 (gap 1.6 s survives) pin it. |
-| D2 | **`flight-command-register.md` and `flight-software.md` omit 11 implemented commands.** `01/13`–`01/18`, `01/1A`, `01/1B` are in the dispatcher (and in `icd-console-mapping.md`) but not in the register table. The register's "Unsupported entries" paragraph also lists the "supported" set without them. | `bee_dal_tmtc_service.c:1365-1372`, `flight_console_service.c:373-647` | Add rows to the register. |
-| D3 | `rba_cfg 01/19` is documented as "reserved"; the dispatcher returns unknown error `0x03`. Consistent, but no console command exists. | `icd-console-mapping.md:1654` | None; covered by negative test T-NEG-03. |
+| D2 | **`flight-command-register.md` and `flight-software.md` omit 11 implemented commands.** `01/13`–`01/18`, `01/1A`, `01/1B` are in the dispatcher (and in `icd-v1p2-console-mapping.md`) but not in the register table. The register's "Unsupported entries" paragraph also lists the "supported" set without them. | `bee_dal_tmtc_service.c:1365-1372`, `flight_console_service.c:373-647` | Add rows to the register. |
+| D3 | Native motor configuration implemented. | [01/19 fields](icd1.2.md#cmd-01-19-payload) | Host RS-422 and console tests cover readback and rejection. |
 | D4 | PC client `tool/pc_client` has no `thm_*`, `fld_*`, `rba_*` commands. Automation cannot rely on it for those. | `repl.py` command list | Plan uses its own framing library (section 4). |
 | D5 | Error-code split not documented: unknown ADDR under TYPE `01`/`02`/`05` and `04/01` → `0x03`; unknown ADDR under TYPE `00`/`03`/`04`, and unknown TYPE → `0x00`. | `bee_dal_tmtc_service.c:1348-1414` | Document; pinned by T-NEG-*. |
 | D6 | `ping` ignores payload length (any payload is accepted). Not documented. | `handle_ping` | Pinned by T-PING-02. |
-| D7 | `dat_sel`/`dat_get`/`dat_del`/`dat_mark` historically accepted **longer** payloads than specified (extra bytes ignored, stderr note); shorter → `0x00`. | `bee_dal_tmtc_service.c:994,1015,1077,1110,1144` | Pinned by T-DAT-*. |
-| D8 | **Source and docs moved during the review.** `02/01 pc_cfg` (20:52), `02/02 pc_ctl` (21:11), `02/00 pc_stat` (21:18), `02/03 thp_cfg` (22:09) and `02/04 thp_ctl` (22:21) were added to `dispatch()` and `help` on 2026-10-28. `icd-console-mapping.md` and `icd.md` were updated at 22:10 and now document all five (the 22:22 docs update added `thp_ctl`). `flight-command-register.md` and `flight-software.md` were updated on 2026-10-29: the register now has rows for `01/13`–`01/18`, `01/1A`, `01/1B` and `02/00`–`02/04`, the unsupported paragraph lists `02/05`–`02/09`, and both state the 2000 ms timeout. `test_inv_01` catches the next change of this kind. | `bee_dal_tmtc_service.c` (`handle_pc_*`, `handle_thp_cfg`, `handle_thp_ctl`) | Done; the drift test catches the next addition. |
+| D7 | `dat_sel`/`dat_get`/`dat_del`/`dat_mrk` historically accepted **longer** payloads than specified (extra bytes ignored, stderr note); shorter → `0x00`. | `bee_dal_tmtc_service.c:994,1015,1077,1110,1144` | Pinned by T-DAT-*. |
+| D8 | **Source and docs moved during the review.** `02/01 exp_cfg` (20:52), `02/02 exp_ctl` (21:11), `02/00 exp_stat` (21:18), `02/03 thp_cfg` (22:09) and `02/04 thp_en` (22:21) were added to `dispatch()` and `help` on 2026-10-28. `icd-v1p2-console-mapping.md` and `icd1.2.md` were updated at 22:10 and now document all five (the 22:22 docs update added `thp_en`). `flight-command-register.md` and `flight-software.md` were updated on 2026-10-29: the register now has rows for `01/13`–`01/18`, `01/1A`, `01/1B` and `02/00`–`02/04`, the unsupported paragraph lists `02/05`–`02/09`, and both state the 2000 ms timeout. `test_inv_01` catches the next change of this kind. | `bee_dal_tmtc_service.c` (`handle_pc_*`, `handle_thp_cfg`, `handle_thp_ctl`) | Done; the drift test catches the next addition. |
 | D9 | The HK cache retains the last good sample through read failures until that sample is >30 s old. A stale/missing file therefore does not give `0x01` immediately. Matches the code comment; docs say only "older than 30 s is rejected". | `hk_service.c:poll_snapshot` | Document; pinned by T-TM-03/03b/08. |
 | D10 | **Hazard:** `debug_handoff` runs `systemctl start serial-getty@ttyS1.service` on whatever host runs the daemon. The framework puts a stub `systemctl` first on PATH; never run the daemon with the real one in tests. | `main.c:trigger_debug_getty` | Built into `fsw_auto/fixtures.py`. |
 | D11 | **Size and CRC in `dat_sel` can disagree.** Size comes from the `dat_lst` scan; CRC32 is computed at `dat_sel` over the whole file as it is then. If a file grows between the two, the advertised CRC covers more bytes than the advertised size and a client's whole-file check fails, with nothing in the reply to flag it. The docs' "retry if size or CRC changes" can't be detected from `dat_sel` alone. | `bee_dal_files.c:bee_dal_files_info/read_chunk` | Characterised by T-DAT-13. Fix: compute size and CRC together at select time, or document. |
@@ -34,7 +34,7 @@ content, and the `usb_cam` tool.
 | D14 | The script hard-codes `/dev/media0`, `/dev/video0` and the entity names (`ar2020 1-0036`, `dw-csi.0`, `csi2dc`, scaler). USB cameras use `/dev/video2` (`CAPTURE.MD`); a UVC device that registers a media node could renumber them. The same sensor entity name is used for MIPI board 1 and board 2. | same | Preflight check in tier B (T-MIP-30). |
 | D15 | Media bus format is `SRGGB10_1X10` (RGGB) while the video format is `BG10` (BGGR), and `raw_jpeg` is run with a Bayer order chosen by the operator. Whether the ISC driver remaps one to the other is not shown in the repo. | script, `raw_jpeg.c` | Verify on hardware (T-MIP-33): read back `v4l2-ctl --get-fmt-video` and check colour. |
 | D16 | `switch_lane.py` and `switch_sensor.py` open SMBus **bus 2**, but the sysfs switch devices are `1-0070` and `1-0020` (bus 1). `switch_ar2020.sh` uses `sudo tee`, which may not be in the image. Neither is used by the flight software. | `camera_tools/*` | Document or fix; not tested in tier A. |
-| D17 | Each MIPI capture retains a 39 MB RAW frame and a PNG in `$DAL_GUI_MIPI_DATA_DIR` (default `/home/bee/data/images/mipi`) with no retention limit. RS-422 cannot start MIPI capture; `dat_*` can list and transfer the saved files. | `gui_hw.c`, `bee_dal_files.c` | Tier B storage test (T-MIP-34); product decision on a wire capture command. |
+| D17 | Each MIPI capture retains a 39 MB RAW frame and a PNG in `$DAL_GUI_MIPI_DATA_DIR` (default `/home/bee/data/images/mipi`) with no retention limit. RS-422 uses uvc_ctl to start capture and dat_* to list and transfer the saved files. | `gui_hw.c`, `bee_dal_files.c` | Tier B storage test (T-MIP-34). |
 | D18 | **Signed arguments reject hex.** Docs state every numeric console argument accepts decimal or `0x` hex. Unsigned fields use `strtoul` base 0, but signed ones (`signed_number`: `thp_cfg` temperatures, `rba_ctl move/goto` steps) use base 10 only, so `0x0BB8` is refused where `3000` works. | `flight_console_service.c:136` | Characterised by T-THP-13. Fix the parser or the docs. |
 | D19 | **Leading zeros are octal.** `number()` uses base 0, so `010` is 8 and `09` is rejected. Easy to trip over with zero-padded values. | `flight_console_service.c:125` | Characterised by T-CON-11. Document or parse base 10 unless `0x`. |
 | D20 | **Switching MIPI board leaves the first camera powered.** `mipi-route 2 S` after `mipi-route 1 S` switches board 1's I2C buffer off but leaves `pow_mipicam_1` on, so both cameras stay powered until `mipi-power N off` is called. | `gui_hw.c:mipi_route` | Characterised by T-MIP-18. Decide whether routing should power the other board down. |
@@ -59,36 +59,37 @@ empty), little-endian fields, 32768-byte payload cap, `0xFE` debug ACK, 41-byte
 | --- | --- | --- | --- | --- |
 | `00/00` | `ping` | any | 4 (uptime s) | none |
 | `01/00` | `sys_info` | 0 | 96 | — |
-| `01/01` | `sys_rtc [epoch\|now]` | 0 or 4 | 4 (epoch) | `03` if `clock_settime` fails (needs root) |
-| `01/02` | `pdu_vout get\|set <mV>` (alias `pwr_adj_cfg`) | 0 or 2 | 8 | `01` if mV <800 or >20000; `03` if PDU Modbus fails |
-| `01/03` | `pwr_en <OBC\|EXP\|PDU> get\|<rail> on\|off\|set <sel> <on> [force]` | 1 or 6 | 7 | `01` board ∉ {3,4,5} or select=0 or bad rail; `03` hardware failure |
+| `01/01` | `sys_rtc_cfg [epoch\|now]` | 0 or 4 | 4 (epoch) | `03` if `clock_settime` fails (needs root) |
+| `01/02` | `pwr_adj_cfg get\|set <mV>` | 0 or 2 | 8 | `01` if mV <800 or >20000; `03` if PDU Modbus fails |
+| `01/03` | `pwr_en <OBC\|EXP\|PDU> get\|<rail> on\|off\|set <sel> <on> [force]` | 0 or 2 | 2 | Global mask, direction, and optional EXP force flag |
 | `01/04` | `pwr_stat <board> get [src\|all\|mask m]` | 3 | 6 + 12·N (board, count, epoch U32, then 12-byte records) | `01` bad board/bits; `03` failure |
-| `01/07` | `sen_stat <board> get <group> [src] [cursor n]` | 4 | 10 + ≤8·12 | `01` bad args; `03` read failure |
+| `01/05` | `sen_cfg get/set` | 0 or 8 | 8 | SET selects BME or IMU |
+| `01/06` | `sen_stat <report>` | 1 | 8–58 | Five selectors, maximum allowed TM 200 bytes |
 | `01/10` | `uvc_cfg <1-4> get\|set …` | 1 or 32 | 32 | `01` camera ∉ 1–4, `payload[1]`≠1, reserved mask bits (`mask & 0xE000`), PWM duty >100 or nonzero without mask bit 12, tool failure |
 | `01/11` | `uvc_ctl <1-4> capture <id>` | 8 | 8 | `01` op≠1 or reserved≠0; `03` queue failure |
-| `01/12` | `uvc_stat <1-4> get <id>` | 5 | 8 | `01` unknown request |
-| `01/13` | `thm_cfg get\|heater n set …\|ir n set …` | 0 or 32 | 32 | `01`: `p[0]≠1`, mask 0 or bits 6-7, heater duty/slew >100, on-time 0 or >60000 (10 ms units), IR duty >25, pulse 0 or >100, pwm_hz outside 100–100000; `03` EXP UART failure |
-| `01/14` | `thm_ctl heater\|ir <ch> off\|set …\|feedback_start` | 8 | 4 (uptime) | `01` range checks (heater ch 0-3 / IR ch 0-1, duty, duration ≤600000 ms, feedback only for IR) |
+| `01/12` | `uvc_stat` | 0 | 6 | `00` for nonempty TC |
+| `01/13` | `thm_cfg get\|heater n set …\|ir n set …` | 0 or 32 | 32 | Reject invalid kind, index, field, range, max/duty pair or padding before forwarding. |
+| `01/14` | `thm_ctl heater\|ir <ch> off\|set …\|feedback_start` | 8 | 4 (uptime) | `01` range checks (heater ch 1-4 / IR ch 1-2, duty, duration ≤600000 ms, feedback only for IR) |
 | `01/15` | `thm_stat [get]` | 0 | 6 | `01` out-of-range duty byte; `03` |
 | `01/16` | `fld_cfg get [page]\|valve\|flow\|route\|profile\|resume\|pump_type\|pump detect/result` | 0 or 32 | 32 | `01` field/range checks, EXP reply mismatch; `03` UART failure |
 | `01/17` | `fld_ctl valve mask <m>\|pump u11\|u15 on\|off\|frequency\|voltage …` | 8 | 0 or 4 (pump request id) | `01` range (U11 8–1992 Hz / ≤150 V; U15 50–800 Hz / ≤250 V, ch 0–3); `03` |
 | `01/18` | `fld_stat [get]` | 0 | 16 | `01` reserved bits set / non-hex reply; `03` |
 | `01/1A` | `rba_ctl init\|move\|goto\|jog\|home\|stop\|disable\|result …` | 8 | 0, 4 (id) or 12 (result) | `01` bad opcode/motor/speed (>200)/zero move/jog value; `03` |
 | `01/1B` | `rba_stat [get]` | 0 | 16 | `01` inconsistent bytes (`out[4]/[5]>5`, speeds >200, …); `03` |
-| `02/00` | `pc_stat` (added 21:18, 2026-10-28) | 0 | 1 | `00` len≠0; `01` EXP reply lacks `PC_STAT <hex>` or the byte is impossible (state 7; bit 5 needs state 1–3; bit 6 needs state 3) |
-| `02/01` | `pc_cfg get\|…` (added 2026-10-28, after the first draft of this plan) | 0 or 32 | 32 | Same handler as `fld_cfg` (`01/16`) except sub-ops 8 (pump type) and 9 (pump detect), which return `01`. Console forms also list `datalog on\|off` and `defaults` in `help`; their wire encoding has not been reviewed yet |
-| `02/02` | `pc_ctl activate\|deactivate\|test\|replace\|circulation [both\|a\|b]\|ground <preset>\|standby\|stop\|reset_error` (added 21:11, 2026-10-28) | 8 | 0 | `00` len≠8; `01` bytes 2–7 nonzero, opcode ∉ 1–9, selector out of range for the opcode (0–2 for test/replace/circulation, 0–3 for ground, 0 otherwise), EXP answered `ERROR`/unexpected text; `03` UART failure |
-| `02/04` | `thp_ctl heater <0-3> start\|stop\|status\|resume`, `thp_ctl ir <0-1> start\|stop\|status` (added 22:21, 2026-10-28) | 1 | 1 | `00` len≠1; `01` reserved bits 5–7 set, IR channel > 1, IR resume, MCU refusal (`ERROR THP_CTL refused`), missing `THP_CTL <hex>`, phase out of range for the kind, or running bit inconsistent with the phase; `03` UART failure. TM byte: bits 0–2 phase, 3–5 fault reason, 6 configured, 7 running. Docs: `icd-console-mapping.md#thp_ctl-0x04` |
-| `02/03` | `thp_cfg heater\|ir get\|set …` (added 22:09, 2026-10-28) | 32 | 32 | `00` len≠32; `01` action/kind/index out of range (heater 0–3, IR 0–1), get with bytes 3–31 non-zero, heater set with bytes 28–31 non-zero, or the EXP answers `ERROR THP_CFG …`, omits `THP_CFG <64 hex>`, or echoes different action/kind/index; `03` UART failure. Layout: docs `icd-console-mapping.md#thp_cfg-0x03` |
+| `02/00` | `exp_stat` (added 21:18, 2026-10-28) | 0 | 1 | `00` len≠0; `01` EXP reply lacks `PC_STAT <hex>` or the byte is impossible (state 7; bit 5 needs state 1–3; bit 6 needs state 3) |
+| `02/01` | `exp_cfg get\|…` (added 2026-10-28, after the first draft of this plan) | 0 or 32 | 32 | Same handler as `fld_cfg` (`01/16`) except sub-ops 8 (pump type) and 9 (pump detect), which return `01`. Console forms also list `datalog on\|off` and `defaults` in `help`; their wire encoding has not been reviewed yet |
+| `02/02` | `exp_ctl activate\|deactivate\|test\|replace\|circulation [both\|a\|b]\|ground <preset>\|standby\|stop\|reset_error` (added 21:11, 2026-10-28) | 8 | 0 | `00` len≠8; `01` bytes 2–7 nonzero, opcode ∉ 1–9, selector out of range for the opcode (0–2 for test/replace/circulation, 0–3 for ground, 0 otherwise), EXP answered `ERROR`/unexpected text; `03` UART failure |
+| `02/04` | `thp_en heater <0-3> start\|stop\|status\|resume`, `thp_en ir <0-1> start\|stop\|status` (added 22:21, 2026-10-28) | 1 | 1 | `00` len≠1; `01` reserved bits 5–7 set, IR channel > 1, IR resume, MCU refusal (`ERROR THP_CTL refused`), missing `THP_CTL <hex>`, phase out of range for the kind, or running bit inconsistent with the phase; `03` UART failure. TM byte: bits 0–2 phase, 3–5 fault reason, 6 configured, 7 running. Docs: `icd1.2.md#cmd-02-04-payload` |
+| `02/03` | `thp_cfg heater\|ir get\|set …` (added 22:09, 2026-10-28) | 32 | 32 | `00` len≠32; `01` action/kind/index out of range (heater 0–3, IR 0–1), get with bytes 3–31 non-zero, heater set with bytes 28–31 non-zero, or the EXP answers `ERROR THP_CFG …`, omits `THP_CFG <64 hex>`, or echoes different action/kind/index; `03` UART failure. Layout: docs `icd1.2.md#cmd-02-03-payload` |
 | `02/0A` | `exp_ping` | 0 | 3 + text | `00` if len≠0 |
 | `02/0B` | `exp_tlm <section>` | 1–19, no NUL | 3 + JSON | `00` otherwise |
-| `02/0C` | `exp_run <cmd>` (also `sen_bme_cfg`, `sen_imu_cfg` EXP routes) | 1–95, no NUL | 3 + text | `00` otherwise; status byte 0–4 inside payload |
+| `02/0C` | `exp_run <cmd>` | 1–95, no NUL | 3 + text | `00` otherwise; status byte 0–4 inside payload |
 | `03/00` | `dat_lst <mark>` | exactly 1 | 12 | valid listing invalidates selection; invalid length returns `FF/00` |
 | `03/01` | `dat_sel type idx chunk` | ≥5 | 41 | `00` len<5 or type>2; `01` chunk 0 or >32768, bad index; `03` stale snapshot |
 | `03/02` | `dat_get chunk` | ≥4 | ≤chunk bytes | `00` len<4; `01` not selected or bad chunk; `03` stale |
 | `03/03` | `dat_des` | any | 4 (uptime) | none |
 | `03/04` | `dat_del type idx` | ≥3 | 12 | `00` len<3 or type>2; `01` active file; `03` stale |
-| `03/05` | `dat_mark m` | ≥1 | 4 (uptime) | `00` len<1 or m=`0xFF`; `01` not selected |
+| `03/05` | `dat_mrk m` | ≥1 | 4 (uptime) | `00` len<1 or m=`0xFF`; `01` not selected |
 | `04/00` | `tm_get` | any | 29 | `01` no valid HK snapshot (<30 s old) |
 | `04/02` | `tm_obc_get` | 0 | 64 | `00` len≠0; `01` no valid snapshot |
 | `FF/00` | `debug_handoff yes` | 16 (`DEBUG_HANDOFF_OK`) | 4, ACK byte `0xFE`; process then exits | any other payload falls through to `0x00` |
@@ -98,7 +99,7 @@ empty), little-endian fields, 32768-byte payload cap, `0xFE` debug ACK, 41-byte
 
 | Entry | Expected TM |
 | --- | --- |
-| `01/05`, `01/06`, `01/08`–`01/0F`, `01/19`, `01/1F`–`01/FF` | `FF/03` |
+| `01/07`–`01/0F`, `01/1F`–`01/FF` | `FF/03` |
 | `02/05`–`02/09`, `02/0D`–`02/FF` | `FF/03` |
 | `04/01` (`tm_cfg`), `05/xx` (SFU) | `FF/03` |
 | `00/01`–`00/FF`, `03/06`–`03/FF`, `04/03`–`04/FF`, TYPE `06`–`FE`, `FF/02`–`FF/FF` | `FF/00` |
@@ -129,20 +130,20 @@ flowchart LR
 | Board | Peripheral | Hardware | Flight-software surface | Sim fake |
 | --- | --- | --- | --- | --- |
 | **OBC** | USB cameras ×4 | J5/J6/J14/J15 behind a 1:4 switch (U32), port power switches U10/U20 with fault flags | `uvc_cfg/ctl/stat` (`01/10`–`01/12`) via the `usb_cam` tool; `pwr_en OBC USB1…4_power` | `DAL_USB_CAM_TOOL` stub |
-| | MIPI cameras ×2 | J16/J17 via MIPI buffer U36 and 1:2 switch U37, I2C buffers U38/U39, power switch U40 | No wire command. `pwr_en OBC MIPI1/2_power`; route/capture only through `gui_shell` and `--gui-hw` (see 4.7b, findings D13–D17) | stub `media-ctl`/`v4l2-ctl`, sysfs files, LED-class files |
+| | MIPI cameras ×2 | J16/J17 via MIPI buffer U36 and 1:2 switch U37, I2C buffers U38/U39, power switch U40 | pwr_en rail mask, uvc_ctl route/capture and uvc_stat job summary (see 4.7b, findings D13–D17) | stub `media-ctl`/`v4l2-ctl`, sysfs files, LED-class files |
 | | Power rails | five eFuses; PAC1934 ×2 measure 8 rails | `pwr_en OBC` (8 outputs), `pwr_stat OBC` (16 sources), `tm_obc_get` | LED files, HK snapshot |
-| | Sensors | BME688, board temp sensor, 4 NTC inputs | `tm_get`, `tm_obc_get`, `sen_stat OBC` | HK snapshot |
-| | RTC | RV-3129 on `/dev/rtc2` | `sys_rtc` | — (host clock) |
+| | Sensors | BME688, board temp sensor, 4 NTC inputs | `tm_get`, `tm_obc_get`, `sen_stat temperature` | HK snapshot |
+| | RTC | RV-3129 on `/dev/rtc2` | `sys_rtc_cfg` | — (host clock) |
 | | Links | RS-422 (shared with debug console by a mux), RS-485, 2× RS-232, 2× CAN on one pair, PC104 I2C/SPI | RS-422 is the ICD; RS-232 reaches the PDU; CAN is another service | PTYs |
 | | FPGA | drives parallel outputs J8/J12 | none | — |
-| **EXP** | Thermal cameras ×2 | Melexis arrays on I2C1 behind PCA9508 buffers; images staged in PSRAM, delivered over CSP/RPARAM | `sen_stat EXP camera1/2` only. **Not** the OBC `uvc_*` cameras | `sen_stat` snapshot |
-| | Sensors | BME688, LSM6DSOX IMU, 4 NTC + board temp, 2 flow sensors | `sen_stat`, `sen_bme_cfg`, `sen_imu_cfg`, `exp_tlm`, `exp_run` | `ExpModel`, scripted replies |
+| **EXP** | Thermal cameras ×2 | Melexis arrays on I2C1 behind PCA9508 buffers; images staged in PSRAM, delivered over CSP/RPARAM | `exp_run camera_status <camera>`. **Not** the OBC `uvc_*` cameras | EXP camera status |
+| | Sensors | BME688, LSM6DSOX IMU, 4 NTC + board temp, 2 flow sensors | `sen_stat`, `sen_cfg`, `exp_tlm`, `exp_run` | `ExpModel`, scripted replies |
 | | Heaters, IR | 4 heater outputs (TC0), 2 IR LED drivers (PWM0) | `thm_cfg/ctl/stat` | scripted EXP |
-| | Fluidics | MAX22200 4-valve driver; pumps U11 (low or high driver) and U15 (4-channel) on I2C0 | `fld_cfg/ctl/stat`, `pc_cfg/ctl/stat` | scripted EXP |
-| | Motion | DRV8910 driving 2 five-phase motors, 4 optical limit inputs | `rba_ctl/stat`, `sen_stat EXP limits` | scripted EXP |
+| | Fluidics | MAX22200 4-valve driver; pumps U11 (low or high driver) and U15 (4-channel) on I2C0 | `fld_cfg/ctl/stat`, `exp_cfg, exp_ctl, exp_stat` | scripted EXP |
+| | Motion | DRV8910 driving 2 five-phase motors, 4 optical limit inputs | `rba_ctl/stat` | scripted EXP |
 | | Burn wires, power | 2 burn-wire outputs; branches 12V_EXP / SLN_HD / MOTOR, PAC1934 ×1 | `pwr_en EXP`, `pwr_stat EXP` | `ExpModel`, EXP snapshot |
 | | Storage, links | PSRAM, FRAM, MRAM, RTC, watchdog; UART0 (OBC), UART2 (console), CAN/RS-485, PC104 | UART0 only | PTY |
-| **PDU** | Outputs | +5_TRANS fixed 5 V; VOUT programmable 5–12 V (TPS55287) | `pwr_en PDU TRANS/VOUT`, `pdu_vout` (`01/02`) | `FakePdu` |
+| **PDU** | Outputs | +5_TRANS fixed 5 V; VOUT programmable 5–12 V (TPS55287) | `pwr_en PDU TRANS/VOUT`, `pwr_adj_cfg` (`01/02`) | `FakePdu` |
 | | Measurements | PAC1934 ×1 (VOUT, +12 in, +5_TRANS, +5), board temp sensor | `pwr_stat PDU`, `gui_state.pdu` | `FakePdu` |
 | | Identity, state | product code `PDU`, FW version/build (40100–40109), mode, events, clock | `sys_info` | `FakePdu` |
 | | Link | Modbus RTU on RS-485 and RS-232 (same register map, slave 1) | RS-232 only | PTY Modbus slave |
@@ -215,7 +216,7 @@ fsw_auto/
   fake_exp.py        # scripted EXP CLI responder (command -> reply), incl. thm_/fld_/rba_ wire-stat replies
   fake_pdu.py        # minimal Modbus-RTU slave: identity regs 40100-40109, VOUT, rail states
   cases/
-    test_framing.py      test_ping_sys.py     test_power.py      test_sensors.py
+    test_framing.py      test_ping_sys.py     test_power.py      test_sensor_v12.py
     test_telemetry.py    test_data_xfer.py    test_exp_gateway.py
     test_thermal_fluid_rba.py   test_uvc.py   test_debug.py     test_negative.py
     test_console_parity.py      test_gui_console.py
@@ -234,7 +235,7 @@ tm.expect_ack(0x01, 0x02, len=8)             # raises with hex dump on mismatch
 tm.expect_err(0x01)                          # data error
 link.send_raw(bytes_)                        # for corrupted frames
 console.run("tm_obc_get", json=True)         # same command via socket
-assert_parity(link, console, "pdu_vout get") # wire payload_hex == console payload_hex
+assert_parity(link, console, "pwr_adj_cfg get") # wire payload_hex == console payload_hex
 ```
 
 Every failure prints TX frame, RX frame and the daemon's stderr tail.
@@ -273,32 +274,32 @@ IDs are stable; "A/B/C" gives the tiers where the case is meaningful.
 | T-SYS-02 | `sys_info` with payload | A | `FF/00` |
 | T-SYS-03 | PDU/EXP offline (fake silent) | A | mask bit cleared, FW `FF FF FF`, build empty |
 | T-SYS-04 | PDU/EXP online (fakes answer) | A | FW parsed from `DAL_EXP firmware vX.Y.Z (..) build ID`; PDU build 8 hex digits |
-| T-RTC-01 | `sys_rtc` get | A,B | 4 bytes, within ±2 s of host/target time |
-| T-RTC-02 | `sys_rtc` set to fixed epoch, get back | B (root) | reply = set value (±1 s); restore time afterwards; check `hwclock -f /dev/rtc2` separately via `shell` (set ACK does not confirm RTC write) |
-| T-RTC-03 | `sys_rtc` len 1/2/3/5 | A | `FF/00` |
-| T-VOUT-01 | `pdu_vout get` | A (fake PDU), C | 8 bytes (setpoint, V, I, flags) |
-| T-VOUT-02 | `pdu_vout set` boundaries 799 / 800 / 20000 / 20001 | A | 799 and 20001 → `FF/01`; others ACK and read-back = set |
+| T-RTC-01 | `sys_rtc_cfg` get | A,B | 4 bytes, within ±2 s of host/target time |
+| T-RTC-02 | `sys_rtc_cfg` set to fixed epoch, get back | B (root) | reply = set value (±1 s); restore time afterwards; check `hwclock -f /dev/rtc2` separately via `shell` (set ACK does not confirm RTC write) |
+| T-RTC-03 | `sys_rtc_cfg` len 1/2/3/5 | A | `FF/00` |
+| T-VOUT-01 | `pwr_adj_cfg get` | A (fake PDU), C | 8 bytes (setpoint, V, I, flags) |
+| T-VOUT-02 | `pwr_adj_cfg set` boundaries 799 / 800 / 20000 / 20001 | A | 799 and 20001 → `FF/01`; others ACK and read-back = set |
 | T-VOUT-03 | len 1 / 3 | A | `FF/00` |
 | T-VOUT-04 | PDU not responding | A | `FF/03` |
-| T-PEN-01 | `pwr_en <board> get` for 3,4,5 | A (LED root sim), C | 7 bytes; board echo; `on ⊆ known`, `failed ⊆ known` |
-| T-PEN-02 | board 0, 2, 6 | A | `FF/01` |
+| T-PEN-01 | `pwr_en <board> get` for 3,4,5 | A (LED root sim), C | 2 bytes with rail states and board validity |
+| T-PEN-02 | Reserved bit or invalid force mask | A | `FF/01` |
 | T-PEN-03 | `set` with select=0 | A | `FF/01` |
-| T-PEN-04 | `set` every OBC rail on→off with read-back (derive bit table from `icd-console-mapping.md`, assert 16 OBC / 7 EXP / 4 PDU names) | A, C | `on` bit follows request; unrelated bits unchanged |
+| T-PEN-04 | `set` every OBC rail on→off with read-back (derive bit table from `icd-v1p2-console-mapping.md`, assert 16 OBC / 7 EXP / 4 PDU names) | A, C | `on` bit follows request; unrelated bits unchanged |
 | T-PEN-05 | EXP `force` on an **on** request | A | `FF/01` |
 | T-PEN-06 | PDU `TRANS off` also drops VOUT; VOUT on needs a setpoint | C | per docs |
-| T-PEN-07 | len 0, 2, 5, 7 | A | `FF/00` |
+| T-PEN-07 | len 1, 3, 5, 7 | A | `FF/00` |
 | T-PST-01 | `pwr_stat` each board, mask 0 (all) | A,B | 6-byte header (board, count, epoch) + 12·N bytes; N = popcount of known sources |
 | T-PST-02 | single-source and multi-source masks | A | record count = bits set; invalid bit → `FF/01` |
 | T-PST-03 | bad board, len ≠ 3 | A | `FF/01`, `FF/00` |
 | T-PST-04 | stale/absent EXP snapshot | A | validity/age fields flag unavailable |
 
-### 4.3 Sensors and telemetry (`test_sensors.py`, `test_telemetry.py`)
+### 4.3 Sensors and telemetry (`test_sensor_v12.py`, `test_telemetry.py`)
 
 | ID | Case | Tier | Expected |
 | --- | --- | --- | --- |
-| T-SEN-01 | `sen_stat` each board × group, paging via `next_cursor` until done | A,B | ≤8 records/page, cursor strictly advances, terminates; total count matches `icd-console-mapping.md` table |
-| T-SEN-02 | single source filter | A | one record |
-| T-SEN-03 | bad board / group / source, len ≠ 4 | A | `FF/01`, `FF/00` |
+| T-SEN-01 | Five status report selectors | A,B | Group validity masks and fixed report sizes |
+| T-SEN-02 | Unavailable channels | A | Clear validity bit and INT16_MIN |
+| T-SEN-03 | Invalid selector or TC length | A | `FF/00` |
 | T-TM-01 | `tm_obc_get` with fixture snapshot (all valid) | A | 64 bytes; each field equals fixture × documented scale; mask `0x01FF` |
 | T-TM-02 | partial validity (e.g. only BME) | A | invalid fields are 0 on wire and mask bits clear |
 | T-TM-03 | snapshot older than 30 s / missing / schema ≠ 1 | A | `FF/01`; recovers within ~1 s after refresh |
@@ -324,7 +325,7 @@ file; the sim run points the file backend at it with `DAL_DATA_DIR`.
 | T-DAT-07 | `dat_get` chunk ≥ chunk_count | `FF/01` |
 | T-DAT-08 | `dat_sel` type 3; index out of range; len 4 | `FF/00`; `FF/01`; `FF/00` |
 | T-DAT-09 | `dat_sel` after file set changes without new `dat_lst` | `FF/03` (stale) |
-| T-DAT-10 | `dat_mark` 0, 254 on selected file; 255; unselected | ACK; `FF/00`; `FF/01`; `dat_lst <mark>` count reflects it |
+| T-DAT-10 | `dat_mrk` 0, 254 on selected file; 255; unselected | ACK; `FF/00`; `FF/01`; `dat_lst <mark>` count reflects it |
 | T-DAT-11 | `dat_del` non-active file | counts decrease by 1; file gone; selection cleared |
 | T-DAT-12 | `dat_del` active-day CSV | `FF/01`, file intact |
 | T-DAT-13 | Growing file during transfer | CRC mismatch detected by client; reselect succeeds (retry rule from docs) |
@@ -342,8 +343,8 @@ file; the sim run points the file backend at it with `DAL_DATA_DIR`.
 | T-EXP-05 | `exp_run` length 1, 95, 96, 0, NUL | `FF/00` for 0, 96, NUL |
 | T-EXP-06 | EXP silent | status 2 (timeout, ≈15 s) — mark `slow`; UART unset → status 3 |
 | T-EXP-07 | Output > 16 KB | status 4 |
-| T-EXP-08 | `sen_bme_cfg EXP get/set/result` | exact CLI strings `bme688_cfg_get`, `bme688_cfg_set t p h f 0 0 0`, `bme688_result N`; assert via fake's command log; set→`QUEUED id=N`→result N |
-| T-EXP-09 | `sen_imu_cfg EXP get/set accel/gyro/freefall/wakeup/reset/result` | exact `lsm6d_*` command strings; range errors rejected **console-side** (no UART traffic) |
+| T-EXP-08 | `sen_cfg set bme` | Verify effective BME settings and unchanged IMU configuration |
+| T-EXP-09 | `sen_cfg set imu` | Verify effective IMU settings and unchanged BME configuration |
 | T-EXP-10 | Serialisation: concurrent console + RS-422 `exp_run` | no interleaved UART commands (fake logs strictly alternate prompt/command) |
 | T-EXP-11 | `DAL_EXP_UART_POLL` unset → no periodic traffic; `=1` → periodic `tlm_json` | fake command log |
 
@@ -356,12 +357,12 @@ the exact EXP command string generated.
 
 | ID | Case | Expected |
 | --- | --- | --- |
-| T-THM-01 | `thm_cfg get` | 32 bytes, `p[0]=1`, `p[1]=0x3F`; EXP cmd `thm_cfg` |
-| T-THM-02 | set each heater 0-3 and IR 0-1 with valid limits | echo; EXP cmd `thm_cfg <64 hex>` bit-exact |
-| T-THM-03 | boundary table: duty 100/101, slew 100/101, on-time 0/1/60000/60001, IR duty 25/26, pulse 0/1/100/101, hz 99/100/100000/100001, mask 0 / `0xC0` / `p[0]=0` | boundary-in → ACK; out → `FF/01`; no EXP traffic on reject |
+| T-THM-01 | `thm_cfg get` | 32 bytes, `p[0]=2`, `p[1]=0x3F`; EXP cmd `thm_cfg` |
+| T-THM-02 | Single and full SET on heater 4 and LED 2 | Forward `thm_cfg set <64 hex>` and verify all six records, including untouched channels |
+| T-THM-03 | Invalid index, selector, limits, duty above max, PWM, time or reserved bytes | Reject before EXP traffic |
 | T-THM-04 | len ≠ 0/32 | `FF/00` |
 | T-THM-05 | `thm_ctl` heater/IR on, off, feedback_start; ranges | ACK = 4-byte uptime; invalid combos `FF/01` (see handler conditions at `bee_dal_tmtc_service.c:769-773`) |
-| T-THM-06 | `thm_stat` | 6 bytes; each `(b&0x7F)≤100`, bit7⇒nonzero duty; garbage reply → `FF/01` |
+| T-THM-06 | `thm_stat` | Eight bytes, six channel states plus two zeros. Running with zero duty is allowed on IR LEDs |
 | T-FLD-01 | `fld_cfg get` + paging 0..N | 28 B/page, reassembled JSON valid; offset ≥ total → `FF/01`; `CHUNK_REQUIRED` path |
 | T-FLD-02 | each set sub-op 1–9 (valve map, pulse, flow ch/interval, route standby/test/replace/circulation/ground, profile, resume, pump_type, pump detect/result) with valid values | echo of request; EXP command string exact |
 | T-FLD-03 | invalid: duplicate valve map entries, pulse 0/101, flow ch 2, route mask >15, profile field/target combos the handler rejects, `p[8..31]≠0` on pump ops | `FF/01` |
@@ -386,8 +387,8 @@ the exact EXP command string generated.
 | T-UVC-02 | set each field (format, resolution, fps, exposure, exposure_time, gain, autofocus, focus, white_balance, white_balance_temp, brightness, led_pwm) | fake tool receives the exact 64-hex string; reply echoes |
 | T-UVC-03 | camera 0 / 5; set with `p[1]≠1`, PWM >100 or nonzero without bit 12, mask bits 13–15 | `FF/01` |
 | T-UVC-04 | tool exits non-zero or prints < 64 chars | `FF/01` |
-| T-UVC-05 | `uvc_ctl` capture → `uvc_stat` polls queued→capturing→saved | 8-byte replies; file `…/USB{camera-1}_{request_id:08}.jpg` exists, starts `FF D8` |
-| T-UVC-06 | stat for unknown ID; ctl with op ≠ 1 | `FF/01` |
+| T-UVC-05 | `uvc_ctl` capture → `uvc_stat` polls until camera reports saved | 6-byte replies; file `…/USB{camera-1}_{request_id:08}.jpg` exists, starts `FF D8` |
+| T-UVC-06 | stat with nonempty payload; ctl with op ≠ 1 | `FF/00` for status, `FF/01` for control |
 | T-UVC-07 | Capture does not block other RS-422 commands (ping during capture) | ping answers < 200 ms |
 | T-UVC-08 | Real camera capture, JPEG decodes | C |
 | T-UVC-09 | Save `led_pwm 40` for camera 2, then capture by RS-422 | PWM is enabled at 40% before the camera tool runs and disabled after it exits |
@@ -395,8 +396,7 @@ the exact EXP command string generated.
 ### 4.7b MIPI cameras (`test_mipi.py`) — A (stubbed tools), B/C (hardware)
 
 Scope: `dal_obc_fsw --gui-hw mipi-power|mipi-route|mipi-capture|camera-led` and the unmodified
-`tools/camera_tools/capture_ar2020.sh`. These are reached from the console only (`gui_shell`) and from the OBC GUI; there is no
-RS-422 TYPE/ADDR. The USB cameras (`uvc_*`, 4.7) are a separate peripheral.
+`tools/camera_tools/capture_ar2020.sh`. Native console and RS-422 select the MIPI board/sensor using uvc_ctl operations 2 and 3. Poll uvc_stat for completion.
 
 **Commands the hardware path needs**
 
@@ -436,7 +436,7 @@ file reproduces a failed write); the existing fake LED-class files; `DAL_GUI_MIP
 | T-MIP-17 | `DAL_GUI_MIPI_CAPTURE` override | A | the configured script is the one executed, with the output path as the only argument |
 | T-MIP-18 | board switch | A | route 1 then route 2: board 1's I2C switch off, selector flips; board 1 power stays on (D20) |
 | T-MIP-19 | camera LED | A | duty 0 / 50 / 100 write `enable`, `period`, `duty_cycle` (0, 500000, 1000000); 101 and non-numeric rejected; missing PWM directory is exported first |
-| T-MIP-20 | through the console | A | `gui_shell 90 <fsw> --gui-hw mipi-capture 1 2` returns JSON with `ok`, `exit`, `timeout`, `text`; a 3 s timeout kills a stalled capture (`timeout:true`) |
+| T-MIP-20 | through the console | A | `uvc_ctl mipi 1 2 capture 1001` returns an uptime ACK. Poll `uvc_stat` for the same board, sensor, operation and tag. |
 | T-MIP-21 | concurrency | A | `gui_state` and RS-422 `ping` stay responsive during a capture (the capture runs in a separate worker) |
 | T-MIP-22 | converter | A (if libjpeg present) | `raw_jpeg` on the stub frame writes `_high.jpg` (5120×3840) and `_low.jpg` (÷4); decodable; a short input prints the size warning |
 | T-MIP-30 | preflight | B | `which media-ctl v4l2-ctl bash`; `/dev/media0`, `/dev/video0` exist; `media-ctl -p` lists the four entities (D14); `i2cdetect -y 1` shows 0x20 and 0x70 |
@@ -461,7 +461,7 @@ file reproduces a failed write); the existing fake LED-class files; `DAL_GUI_MIP
 | T-DBG-02 | Correct handoff | ACK `FE` with uptime; daemon exits 0; systemd does **not** restart (target) — **destructive**, run last, restores with `systemctl start` |
 | T-NEG-01 | All unimplemented entries in 2.2, exhaustive TYPE×ADDR sweep (256×256 = 65 536 pings is too slow at 921600 → sweep TYPE 0-6 × ADDR 0-255 plus `0xFF/0x02..0xFF`) | each returns exactly the code in table 2.2; **no hang**; link still answers ping afterwards; sweep skips `FF/00`, `FF/01`, `01/01`, `01/03`, `01/14`, `01/17`, `01/1A` with empty payload to avoid side-effects (they are length-rejected anyway — assert that) |
 | T-NEG-02 | Every implemented command with payload length 0 and with length 33 000 | no crash (daemon PID unchanged, no new `[BEE-DAL]` crash line), a defined reply |
-| T-NEG-03 | `01/19 rba_cfg` | `FF/03` |
+| T-NEG-03 | Invalid motor, field, value or reserved SET bytes for `01/19 rba_cfg` | `FF/01`; incorrect length returns `FF/00` |
 | T-NEG-04 | Fuzz: 5 000 random frames (valid CRC, random TYPE/ADDR/len ≤ 64, random bytes), seeded, destructive set excluded | daemon alive; replies well-formed; ping afterwards answers |
 | T-CON-01 | `help` lists every command in 2.1 | name set equal (drift detector between docs and code) |
 | T-CON-02 | Console parser rejects bad syntax | `{"ok":false,"error":"invalid command or arguments"}`; extra trailing tokens rejected |
@@ -532,20 +532,20 @@ run with `make -C service/dal_obc_fsw fsw-sim-test`. Latest full run: **198 case
 | Negative/robustness | T-NEG-01, 02, 04 and a 32 KB garbage-payload pass over every command (T-NEG-02) |
 | Debug shell/handoff | T-SHL-01…07, T-DBG-01/02 (handoff runs against the stub `systemctl`) |
 | File transfer | T-DAT-01…08, 10…15 (new `DAL_DATA_DIR` override; production default unchanged) |
-| `pc_ctl` / `pc_cfg` | new T-PC-01…05 (every opcode → exact EXP command, rejects touch no UART), T-PC-10…12 |
+| `exp_ctl` / `exp_cfg` | new T-PC-01…05 (every opcode → exact EXP command, rejects touch no UART), T-PC-10…12 |
 | System and power | T-SYS-01…05, T-RTC-01/03, T-VOUT-01…07, T-PEN-01…07/10…12/20/21, T-PST-01…05/10…12, T-CON-07 (`gui_state`), against `FakePdu`, `ExpModel` and fake LED files |
-| `pc_stat` | T-PC-20…24 |
+| `exp_stat` | T-PC-20…24 |
 | `thp_cfg` | T-THP-01…08 (wire, against `ThermalProfiles`, which copies the firmware's validation), T-THP-10…14 (console parser, D18) |
 | Thermal manual control | T-THM-01…06 (`thm_cfg` get/merge/ranges/lengths/refusal/bad replies), T-THM-10…15 (`thm_ctl` heater and IR, shape rules, power and ceiling refusals, `thm_stat` consistency) against `Actuators` in `fake_actuators.py` |
 | Fluidics | T-FLD-01…08 (valve mask, pump type gate, value ranges, `fld_stat` layout and malformed replies, pump detect/result tickets) |
-| Motors | T-RBA-01…06, 10…14 (init/move/goto/run/home/stop/disable/result, refusal states, request shape, `rba_stat` layout and malformed replies, `rba_cfg` reserved) |
+| Motors | T-RBA-01…06, 10…14 (init/move/goto/run/home/stop/disable/result, refusal states, request shape, `rba_stat` layout and malformed replies, `rba_cfg` GET/SET) |
 | MIPI cameras | T-MIP-01…05 (real `capture_ar2020.sh` against stub tools), 10…19, 20/20b/21 (through `gui_shell`); T-MIP-22 (`raw_jpeg`) not built |
-| `thp_ctl` | T-THP-20…31: status, start/stop, resume rules, power and sensor refusals, IR single-channel rule, selector and length checks, bad MCU replies, console selector build |
+| `thp_en` | T-THP-20…31: status, start/stop, resume rules, power and sensor refusals, IR single-channel rule, selector and length checks, bad MCU replies, console selector build |
 | MCU oracle | T-ORC-01…04 EXP reply literals, registered CLI commands and limits against `service/ref` firmware source; T-ORC-10/11 PDU register map and rules against its Modbus doc |
 | Console | T-CON-02…07, 09, 10, 11; parity (T-CON-04/05) |
 | Drift | `test_inv_01` (dispatcher vs `inventory.py`), `test_inv_02` (`help` vs inventory) — replaces T-CON-01 |
 
-Not done yet: EXP-only motor commands that the OBC does not bridge (`motor5_calibrate`, `motor5_hold`, `motor5_reset`, `motor5_limits_set`/`limit_set` with `pmu|pml`, `travel_steps`), EXP-snapshot writer for `sen_stat` (T-SEN), EXP gateway scripting (T-EXP), `fld_cfg`/`pc_cfg` paging (the `cfg_json_pc` JSON path) and the profile sub-operations, UVC cameras (needs only the existing `usb_cam` stub), the `raw_jpeg` converter (T-MIP-22), tier B serial
+Not done yet: EXP-only motor commands that the OBC does not bridge (`motor5_calibrate`, `motor5_hold`, `motor5_reset`, `motor5_limits_set`/`limit_set` with `pmu|pml`, `travel_steps`), EXP-snapshot writer for `sen_stat` (T-SEN), EXP gateway scripting (T-EXP), `fld_cfg`/`exp_cfg` paging (the `cfg_json_pc` JSON path) and the profile sub-operations, UVC cameras (needs only the existing `usb_cam` stub), the `raw_jpeg` converter (T-MIP-22), tier B serial
 transport, tier C. Pending oracle work: replay the PDU repo's own `tests/test_pdu_modbus.py` register expectations and the EXP
 repo's CLI reference against the fakes, so the fakes cannot drift from the real firmware.
 

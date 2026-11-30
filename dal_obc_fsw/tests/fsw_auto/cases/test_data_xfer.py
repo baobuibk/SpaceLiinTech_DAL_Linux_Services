@@ -75,6 +75,19 @@ class DataTransfer(FswTestCase):
     def test_dat_01_list_counts(self):
         self.assertEqual(self.lst(), (5, 0, 0))
 
+    def test_dat_short_name_and_native_chunks(self):
+        name = "B0000040000007M.bin"
+        folder = self.fsw.data_dir / "images/exp"
+        folder.mkdir(parents=True)
+        (folder / name).write_bytes(b"test image")
+        self.lst()
+        meta = self.sel(0, 64, type_=1)
+        self.assertEqual(meta["name"], name)
+        self.assertEqual(self.get(0).expect_ack(3, GET), b"test image")
+        for address in (6, 7):
+            self.link.txrx(3, address).expect_err(0)
+        self.link.txrx(3, DES).expect_ack(3, DES, 4)
+
     def test_dat_02_mark_filter_and_strict_payload_length(self):
         i = self.index_of("HK0_20250101.csv")
         self.sel(i, 1024)
@@ -235,7 +248,7 @@ class DataTransfer(FswTestCase):
         self.assertTrue(chunk["ok"])
         self.assertEqual(bytes.fromhex(chunk["payload_hex"]), self.files[self.names[idx]][1][:32768])
         self.assertTrue(console("dat_mrk", "7")["ok"])
-        self.assertTrue(console("dat_mark", "0")["ok"])
+        self.assertTrue(console("dat_mrk", "0")["ok"])
         # Large U32 indices reach the backend and return DATA, rather than wrapping to 0.
         for index in (65535, 65536, 0xFFFFFFFF):
             reply = console("dat_sel", "0", str(index), "64")

@@ -2,6 +2,7 @@
 #define EXP_CSP_SERVICE_H
 
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include "services/exp_csp_can.h"
 
@@ -25,6 +26,7 @@ int exp_csp_icd_status(unsigned group, uint8_t *output, size_t output_size);
 int exp_csp_identity(uint8_t firmware[3], uint8_t hardware[3],
                      char *build_id, size_t build_size);
 /* Current EXP power rail feedback from the one-second table 2 poll. */
+bool exp_csp_flow_summary(uint8_t out[2]);
 int exp_csp_rail_state(uint16_t *known, uint16_t *on);
 /* Fresh table-6 inventory for the UART data collector; no transport I/O. */
 int exp_csp_inventory(HkExpInventory *out);

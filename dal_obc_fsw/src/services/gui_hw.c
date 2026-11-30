@@ -20,6 +20,13 @@
 #define PWM_PATH "/sys/class/pwm/pwmchip0/pwm3"
 #define MIPI_RAW_BYTES (5120LL * 3840LL * 2LL)
 
+static double mipi_seconds(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+
 static bool valid_png(const char *path, struct stat *st)
 {
     static const unsigned char signature[8] = {137, 80, 78, 71, 13, 10, 26, 10};
@@ -181,7 +188,10 @@ int gui_hw_route_mipi(unsigned board,unsigned sensor)
 {
     if (board<1 || board>2 || sensor>3) return -1;
     int lock=hardware_lock();if (lock<0) return -1;
+    double stage=mipi_seconds();
+    printf("[MIPI] START route camera=%u sensor=%u\n",board,sensor);
     int result=mipi_route(board,sensor);
+    printf("[MIPI] %s route: wall=%.3fs\n",result?"FAIL":"DONE",mipi_seconds()-stage);
     close(lock);
     return result;
 }
@@ -190,7 +200,10 @@ int gui_hw_capture_mipi(unsigned board,unsigned sensor,char *saved_path,
 {
     if (board<1 || board>2 || sensor>3) return -1;
     int lock=hardware_lock();if (lock<0) return -1;
+    double started=mipi_seconds(), stage=started;
+    printf("[MIPI] START route camera=%u sensor=%u\n",board,sensor);
     int result=mipi_route(board,sensor);
+    printf("[MIPI] %s route: wall=%.3fs\n",result?"FAIL":"DONE",mipi_seconds()-stage);
     char path[PATH_MAX]={0},png[PATH_MAX]={0},high[PATH_MAX]={0},low[PATH_MAX]={0};
     if (!result) {
         const char *directory=setting("DAL_GUI_MIPI_DATA_DIR",BEEIF_DATA_DIR "/images/mipi");
@@ -202,13 +215,13 @@ int gui_hw_capture_mipi(unsigned board,unsigned sensor,char *saved_path,
         if (!result) {
             unsigned sequence;
             for (sequence=1;sequence<=999999;sequence++) {
-                if (snprintf(path,sizeof(path),"%s/MIPI%u.%u_H_%06u.raw",
+                if (snprintf(path,sizeof(path),"%s/M%u%u_%06u.raw",
                              directory,board-1,sensor,sequence)>=(int)sizeof(path)) {result=-1;break;}
-                if (snprintf(png,sizeof(png),"%s/MIPI%u.%u_H_%06u.png",
+                if (snprintf(png,sizeof(png),"%s/M%u%u_%06u.png",
                              directory,board-1,sensor,sequence)>=(int)sizeof(png) ||
-                    snprintf(high,sizeof(high),"%s/MIPI%u.%u_H_%06u_high.png",
+                    snprintf(high,sizeof(high),"%s/M%u%u_%06u_high.png",
                              directory,board-1,sensor,sequence)>=(int)sizeof(high) ||
-                    snprintf(low,sizeof(low),"%s/MIPI%u.%u_H_%06u_low.png",
+                    snprintf(low,sizeof(low),"%s/M%u%u_%06u_low.png",
                              directory,board-1,sensor,sequence)>=(int)sizeof(low)) {result=-1;break;}
                 if (access(path,F_OK)!=0 && errno==ENOENT &&
                     access(png,F_OK)!=0 && errno==ENOENT &&
@@ -219,7 +232,10 @@ int gui_hw_capture_mipi(unsigned board,unsigned sensor,char *saved_path,
         }
         if (!result) {
             char *const args[]={"bash",(char *)setting("DAL_GUI_MIPI_CAPTURE","/home/root/tools/camera_tools/capture_ar2020.sh"),path,NULL};
+            stage=mipi_seconds();
+            printf("[MIPI] START RAW capture: %s\n",path);
             result=run(args);
+            printf("[MIPI] %s RAW capture command: wall=%.3fs\n",result?"FAIL":"DONE",mipi_seconds()-stage);
             struct stat st;
             if (result || stat(path,&st)!=0 || !S_ISREG(st.st_mode) || st.st_size!=MIPI_RAW_BYTES) {
                 unlink(path);fprintf(stderr,"MIPI capture failed or incomplete RAW frame\n");result=-1;
@@ -228,7 +244,11 @@ int gui_hw_capture_mipi(unsigned board,unsigned sensor,char *saved_path,
                 const char *converter=setting("DAL_GUI_MIPI_PNG","/home/root/tools/bin/raw_png");
                 char *const png_args[]={(char *)converter,"-H","3840","-W","5120",
                     "-b","grbg","-o",path,path,NULL};
-                if (run(png_args)!=0 || !valid_png(high,&st) || rename(high,png)!=0) {
+                stage=mipi_seconds();
+                printf("[MIPI] START RAW-to-PNG converter\n");
+                int converted=run(png_args);
+                printf("[MIPI] %s RAW-to-PNG command: wall=%.3fs\n",converted?"FAIL":"DONE",mipi_seconds()-stage);
+                if (converted!=0 || !valid_png(high,&st) || rename(high,png)!=0) {
                     unlink(high);unlink(low);
                     fprintf(stderr,"MIPI PNG conversion failed; RAW retained at %s\n",path);
                     result=-1;
@@ -241,11 +261,13 @@ int gui_hw_capture_mipi(unsigned board,unsigned sensor,char *saved_path,
             }
         }
     }
+    printf("[MIPI] %s capture total: wall=%.3fs\n",result?"FAIL":"DONE",mipi_seconds()-started);
     close(lock);
     return result;
 }
 int gui_hw_main(int argc,char **argv)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);
     if (argc<3 || strcmp(argv[1],"--gui-hw")) return 2;
     unsigned board,sensor;
     if (!strcmp(argv[2],"gpio-list") && argc==3) {

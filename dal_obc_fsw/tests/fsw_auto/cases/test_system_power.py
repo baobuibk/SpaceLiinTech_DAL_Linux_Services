@@ -13,7 +13,7 @@ from fsw_auto import fixtures
 from fsw_auto.fake_exp import ExpModel
 from fsw_auto.fixtures import FswTestCase
 
-SYS_INFO, SYS_RTC, VOUT, PEN, PST = 0x00, 0x01, 0x02, 0x32, 0x04
+SYS_INFO, SYS_RTC, VOUT, PEN, PST = 0x00, 0x01, 0x02, 0x03, 0x04
 
 
 class RtcSandbox(unittest.TestCase):
@@ -22,11 +22,14 @@ class RtcSandbox(unittest.TestCase):
         try:
             host_before = time.time()
             epoch = 1_700_000_000
-            reply = json.loads(fsw.console.run("--json", "sys_rtc", str(epoch)))
+            reply = json.loads(fsw.console.run("--json", "sys_rtc_cfg", str(epoch)))
             self.assertTrue(reply["ok"], reply)
             self.assertEqual(bytes.fromhex(reply["payload_hex"]), struct.pack("<I", epoch))
             readback = fsw.link.txrx(1, SYS_RTC).expect_ack(1, SYS_RTC, 4)
             self.assertAlmostEqual(struct.unpack("<I", readback)[0], epoch, delta=2)
+            self.assertTrue(json.loads(fsw.console.run("--json", "sys_rtc_cfg", "rtc", "set", str(epoch+30)))["ok"])
+            readback = fsw.link.txrx(1, SYS_RTC, bytes.fromhex("0100000000000000")).expect_ack(1, SYS_RTC, 4)
+            self.assertAlmostEqual(struct.unpack("<I", readback)[0], epoch+30, delta=2)
             self.assertAlmostEqual(time.time(), host_before, delta=5)
         finally:
             fsw.stop()
@@ -119,9 +122,20 @@ class Rtc(Base):
         p = self.link.txrx(1, SYS_RTC).expect_ack(1, SYS_RTC, 4)
         self.assertAlmostEqual(struct.unpack("<I", p)[0], time.time(), delta=3)
 
+    def test_object_actions_and_reserved_bytes(self):
+        for obj, action, reserved, arg in [(0,1,0,0),(2,2,0,0),(3,1,1,0),(4,1,0,1)]:
+            self.link.txrx(1, SYS_RTC, struct.pack("<BBHI", obj, action, reserved, arg)).expect_err(1)
+        for args in [("rtc","get"), ("obc","reboot"), ("exp","reset"), ("pdu","reset"), ("pdu","bootloader")]:
+            reply = json.loads(self.fsw.console.run("--json", "sys_rtc_cfg", *args))
+            self.assertTrue(reply["ok"], reply)
+            self.assertEqual(len(bytes.fromhex(reply["payload_hex"])), 4)
+        self.assertIn("reset", self.fsw.exp.commands)
+        self.assertIn((6,59,0xA501), self.fsw.pdu.requests)
+        self.assertIn((6,59,0xB007), self.fsw.pdu.requests)
+
     def test_rtc_03_bad_lengths(self):
         # never a 4-byte payload here: that sets the host clock
-        for n in (1, 2, 3, 5, 8):
+        for n in (1, 2, 3, 5, 7, 9):
             self.link.txrx(1, SYS_RTC, bytes(n)).expect_err(0)
 
 
@@ -176,33 +190,29 @@ class Vout(Base):
 
 class PowerEnable(Base):
     def pen(self, board, select=None, on=0, flags=0, timeout=10):
-        payload = bytes((board,)) if select is None else struct.pack("<BHHB", board, select, on, flags)
-        tm = self.link.txrx(1, PEN, payload, timeout=timeout)
-        return tm
+        shift = {OBC: 0, EXP: 8, PDU: 11}[board]
+        word = 0 if select is None else (select << shift) | (bool(on) << 13) | (flags << 14)
+        payload = b"" if select is None else struct.pack("<H", word)
+        return self.link.txrx(1, PEN, payload, timeout=timeout)
 
-    def state(self, tm):
-        return struct.unpack("<BHHH", tm.expect_ack(1, PEN, 7))
+    def rails(self, board, reply):
+        word, = struct.unpack("<H", reply.expect_ack(1, PEN, 2))
+        shift, mask = {OBC: (0, 255), EXP: (8, 7), PDU: (11, 3)}[board]
+        return (word >> shift) & mask
 
     def test_pen_01_get_all_boards(self):
-        self.assertEqual(self.state(self.pen(OBC)), (OBC, 0, 0xFF, 0))
-        self.assertEqual(self.state(self.pen(PDU)), (PDU, 0, 2, 0))
-        self.assertEqual(self.state(self.pen(EXP)), (EXP, 0, 7, 0))
+        word, = struct.unpack("<H", self.pen(OBC).expect_ack(1, PEN, 2))
+        self.assertTrue(word & 0x2000)
+        self.assertEqual(word & 0xff, 0)
 
-    def test_pen_02_bad_boards_and_lengths(self):
-        for board in (0, 1, 2, 6, 255):
-            self.pen(board).expect_err(1)
-        for n in (0, 2, 5, 7):
-            self.link.txrx(1, PEN, bytes((OBC,)) + bytes(max(n - 1, 0)) if n else b"").expect_err(0)
+    def test_pen_02_bad_lengths_and_retired_address(self):
+        for n in (1, 3, 5, 6, 7):
+            self.link.txrx(1, PEN, bytes(n)).expect_err(0)
+        self.link.txrx(1, 0x32, bytes([OBC])).expect_err(3)
 
     def test_pen_03_select_rules(self):
-        self.pen(OBC, 0, 0).expect_err(1)                  # empty select
-        self.pen(OBC, 0x100, 0).expect_err(1)              # beyond the 8 OBC outputs
-        self.pen(OBC, 1, 2).expect_err(1)                  # on-bit outside select
-        self.pen(OBC, 1, 1, flags=1).expect_err(1)         # force is EXP-only
-        self.pen(EXP, 1, 1, flags=1).expect_err(1)         # force only with off
-        self.pen(EXP, 8, 0).expect_err(1)
-        self.pen(PDU, 4, 0).expect_err(1)
-        self.pen(PDU, 3, 1).expect_err(1)                  # VOUT on with TRANS off is impossible
+        for word in (0, 0x8001, 0x4001, 0x6100, 0x4900):
+            self.link.txrx(1, PEN, struct.pack("<H", word)).expect_err(1)
         self.assertEqual(self.fsw.pdu.writes(), [])
 
     def test_pen_04_every_obc_output_switches_its_led(self):
@@ -210,10 +220,10 @@ class PowerEnable(Base):
                  "usb_3_pwr_en", "usb_4_pwr_en", "pow_mipicam_1", "pow_mipicam_2"]
         for bit, name in enumerate(names):
             with self.subTest(name):
-                self.assertEqual(self.state(self.pen(OBC, 1 << bit, 1 << bit)), (OBC, 1 << bit, 0xFF, 0))
+                self.assertEqual(self.rails(OBC, self.pen(OBC, 1 << bit, 1 << bit)), 1 << bit)
                 self.assertEqual(self.led(name), "1")
                 self.assertEqual(sum(self.led(n) == "1" for n in names), 1)
-                self.assertEqual(self.state(self.pen(OBC, 1 << bit, 0)), (OBC, 0, 0xFF, 0))
+                self.assertEqual(self.rails(OBC, self.pen(OBC, 1 << bit, 0)), 0)
                 self.assertEqual(self.led(name), "0")
 
     def test_pen_05_camera_off_also_disables_its_i2c_switch(self):
@@ -224,34 +234,34 @@ class PowerEnable(Base):
         self.assertEqual((self.led("pow_mipicam_2"), self.led("en_i2c_mipicam_2")), ("0", "0"))
 
     def test_pen_06_obc_multiple_outputs_in_one_request(self):
-        self.assertEqual(self.state(self.pen(OBC, 0x3F, 0x15)), (OBC, 0x15, 0xFF, 0))
-        self.assertEqual(self.state(self.pen(OBC, 0xFF, 0)), (OBC, 0, 0xFF, 0))
+        self.assertEqual(self.rails(OBC, self.pen(OBC, 0x3F, 0x3F)), 0x3F)
+        self.assertEqual(self.rails(OBC, self.pen(OBC, 0xFF, 0)), 0)
 
     def test_pen_07_obc_led_missing_is_reported_as_failed(self):
         led = self.fsw.leds / "usb_3_pwr_en"            # bit 4; removing the directory, not just the
         (led / "brightness").unlink()                   # file: the OBC would re-create a bare file
         led.rmdir()
         try:
-            board, on, known, failed = self.state(self.pen(OBC, 0x10, 0x10))
-            self.assertEqual((known, failed), (0xFF & ~0x10, 0x10))
+            self.pen(OBC, 0x10, 0x10).expect_err(1)
         finally:
             led.mkdir()
             (led / "brightness").write_text("0\n")
 
     def test_pen_10_pdu_vout_needs_a_setpoint(self):
-        self.assertEqual(self.state(self.pen(PDU, 1, 1)), (PDU, 0, 2, 1))     # PDU refuses, bit 0 failed
+        self.pen(PDU, 1, 1).expect_err(1)     # PDU refuses, bit 0 failed
 
     def test_pen_11_pdu_sequence(self):
         self.link.txrx(1, VOUT, struct.pack("<H6x", 5000)).expect_ack(1, VOUT, 8)
-        self.assertEqual(self.state(self.pen(PDU, 1, 1)), (PDU, 3, 3, 0))     # VOUT on pulled TRANS on
-        self.assertEqual(self.state(self.pen(PDU, 2, 0)), (PDU, 0, 2, 0))     # TRANS off dropped VOUT too
-        self.assertEqual(self.state(self.pen(PDU, 3, 3)), (PDU, 3, 3, 0))
-        self.assertEqual(self.state(self.pen(PDU, 1, 0)), (PDU, 2, 3, 0))     # VOUT off, TRANS stays
+        self.assertEqual(self.rails(PDU, self.pen(PDU, 1, 1)), 3)     # VOUT on pulled TRANS on
+        self.assertEqual(self.rails(PDU, self.pen(PDU, 2, 0)), 0)     # TRANS off dropped VOUT too
+        self.assertEqual(self.rails(PDU, self.pen(PDU, 3, 3)), 3)
+        self.assertEqual(self.rails(PDU, self.pen(PDU, 1, 0)), 2)     # VOUT off, TRANS stays
 
     def test_pen_12_pdu_down_is_a_hardware_error(self):
         self.fsw.pdu.online = False
-        self.pen(PDU).expect_err(3)
-        self.pen(PDU, 2, 2).expect_err(3)
+        word, = struct.unpack("<H", self.pen(PDU).expect_ack(1, PEN, 2))
+        self.assertTrue(word & 0x2000)  # OBC rail status remains available
+        self.pen(PDU, 2, 2).expect_err(1)
 
     def test_pdu_fault_clear_console_and_rs422(self):
         self.fsw.pdu.latched_fault = True
@@ -291,29 +301,29 @@ class PowerEnable(Base):
         self.assertIn((16, 21, 2), self.fsw.pdu.writes())
 
     def test_pdu_bootloader_accepts_key_and_then_goes_offline(self):
-        self.link.txrx(1, 0x1e, b"\x01").expect_err(0)
-        response = json.loads(self.fsw.console.run("--json", "pdu_bootloader", "enter"))
+        self.link.txrx(1, 0x1e, b"\x01").expect_err(3)
+        response = json.loads(self.fsw.console.run("--json", "sys_rtc_cfg", "pdu", "bootloader"))
         self.assertTrue(response["ok"], response)
-        self.assertEqual(response["payload_hex"], "01")
+        self.assertEqual(len(bytes.fromhex(response["payload_hex"])), 4)
         self.assertIn((6, 59, 0xB007), self.fsw.pdu.writes())
         self.assertTrue(self.fsw.pdu.bootloader_requested)
         self.assertFalse(self.fsw.pdu.online)
 
     def test_pen_20_exp_switching_and_force(self):
         model = self.exp_responder
-        self.assertEqual(self.state(self.pen(EXP, 1, 1)), (EXP, 1, 7, 0))
-        self.assertEqual(self.state(self.pen(EXP, 7, 7)), (EXP, 7, 7, 0))
+        self.assertEqual(self.rails(EXP, self.pen(EXP, 1, 1)), 1)
+        self.assertEqual(self.rails(EXP, self.pen(EXP, 7, 7)), 7)
         model.refuse_normal_off = {"motor"}
-        self.assertEqual(self.state(self.pen(EXP, 4, 0)), (EXP, 7, 7, 4))     # refused: motor stays on, bit 2 failed
-        self.assertEqual(self.state(self.pen(EXP, 4, 0, flags=1)), (EXP, 3, 7, 0))
+        self.pen(EXP, 4, 0).expect_err(1)     # refused: motor stays on, bit 2 failed
+        self.assertEqual(self.rails(EXP, self.pen(EXP, 4, 0, flags=1)), 3)
         self.assertIn("power_motor_off force", self.fsw.exp.commands)
 
     def test_pen_21_exp_unreachable(self):
         self.exp_responder.extra["power_all_get"] = ""
-        self.pen(EXP).expect_err(3)
+        self.pen(EXP, 4, 4).expect_err(1)
 
     def test_pen_22_exp_readback_clears_missing_uart_ack(self):
-        self.assertEqual(self.state(self.pen(EXP, 4, 4)), (EXP, 4, 7, 0))
+        self.assertEqual(self.rails(EXP, self.pen(EXP, 4, 4)), 4)
         model = self.exp_responder
         def missing_ack(command):
             if command == "power_motor_off":
@@ -321,20 +331,20 @@ class PowerEnable(Base):
                 return "power_motor_off"  # command applied, expected OK line lost
             return model(command)
         self.fsw.exp.responder = missing_ack
-        self.assertEqual(self.state(self.pen(EXP, 4, 0)), (EXP, 0, 7, 0))
+        self.assertEqual(self.rails(EXP, self.pen(EXP, 4, 0)), 0)
 
     def test_pen_23_exp_all_uses_one_mcu_command(self):
         before = len(self.fsw.exp.commands)
-        self.assertEqual(self.state(self.pen(EXP, 7, 7)), (EXP, 7, 7, 0))
+        self.assertEqual(self.rails(EXP, self.pen(EXP, 7, 7)), 7)
         self.assertEqual(self.fsw.exp.commands[before:],
                          ["power_all_on", "power_all_get"])
         self.exp_responder.refuse_normal_off = {"motor"}
         before = len(self.fsw.exp.commands)
-        self.assertEqual(self.state(self.pen(EXP, 7, 0)), (EXP, 4, 7, 4))
+        self.pen(EXP, 7, 0).expect_err(1)
         self.assertEqual(self.fsw.exp.commands[before:],
                          ["power_all_off", "power_all_get"])
         before = len(self.fsw.exp.commands)
-        self.assertEqual(self.state(self.pen(EXP, 7, 0, flags=1)), (EXP, 0, 7, 0))
+        self.assertEqual(self.rails(EXP, self.pen(EXP, 7, 0, flags=1)), 0)
         self.assertEqual(self.fsw.exp.commands[before:],
                          ["power_all_off force", "power_all_get"])
 
@@ -421,7 +431,7 @@ class PowerStatus(Base):
             self.assertEqual((recs[i][1], recs[i][2], recs[i][3], recs[i][4]), (0, 0xFFFF, 0, 0))
         for i in range(8, 16):
             self.assertEqual((recs[i][1], recs[i][2]), (CONTROL_KNOWN | FRESH, 0))
-        self.link.txrx(1, PEN, struct.pack("<BHHB", OBC, 0x02, 0x02, 0)).expect_ack(1, PEN, 7)
+        self.link.txrx(1, PEN, struct.pack("<H", 0x2002)).expect_ack(1, PEN, 2)
         _, _, recs = self.stat(OBC, 1 << 9)
         self.assertEqual(recs[0][:2], (9, CONTROL_KNOWN | CONTROL_ON | FRESH))
 

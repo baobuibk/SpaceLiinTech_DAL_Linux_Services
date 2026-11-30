@@ -87,7 +87,7 @@ def main():
     thm_state = bytearray(32)
     thm_outputs = {}
     thm_next_id = [100]
-    thm_state[:2] = bytes((1, 0x3f))
+    thm_state[:2] = bytes((2, 0x3f))
     for ch in range(4):
         thm_state[2+4*ch:6+4*ch] = bytes((100, 0, 0xb8, 0x0b))
     for ch in range(2):
@@ -280,13 +280,13 @@ def main():
                                  else "OK " + command.split()[0])
                     elif command == "thm_cfg" or command.startswith("thm_cfg "):
                         if command.startswith("thm_cfg "):
-                            data = bytes.fromhex(command.split()[1])
-                            for ch in range(4):
-                                if data[1] & (1 << ch):
-                                    thm_state[2+4*ch:6+4*ch] = data[2+4*ch:6+4*ch]
-                            for ch in range(2):
-                                if data[1] & (1 << (ch+4)):
-                                    thm_state[18+7*ch:25+7*ch] = data[18+7*ch:25+7*ch]
+                            data=bytes.fromhex(command.split()[2])
+                            if data[0]==0xa1:
+                                o=2+4*(data[1]-1)
+                                thm_state[o:o+4]=data[2:4]+(int.from_bytes(data[4:8],"little")//10).to_bytes(2,"little")
+                            elif data[0]==0xa2:
+                                o=18+7*(data[1]-1)
+                                thm_state[o:o+7]=data[2:7]+data[8:10]
                         reply = "THM_CFG " + thm_state.hex()
                     elif command.startswith("thm_wire_ctl "):
                         _, kind, channel, action, duty, duration = command.split()
@@ -314,6 +314,12 @@ def main():
                         record[8:12] = (request_id or last_id).to_bytes(4, "little")
                         record[12:16] = (0xffffffff if kind and action else 5000 if action else 0).to_bytes(4, "little")
                         reply = "THM_STAT " + record.hex()
+                    elif command == "dose_status":
+                        reply = "dose id=7 state=DONE busy=0 error=NONE elapsed_ms=1500 volume_uL=23.000 flow_uL_min=0.000 valid=1 configured=1 step=2 measuring=1\nv1=1 v2=2 pump=0 air=1 flow=1 Hz=200 Vpp=100 prime=100 drop=23 delivery_ms=1000 timeout_ms=3000\nsteps B1=DONE B2=DONE B3=WAITING next=3"
+                    elif command.startswith("dose_start "):
+                        reply = "QUEUED dose id=7; query dose_status"
+                    elif command.startswith("dose_config ") or command == "dose_stop":
+                        reply = "OK dose"
                     elif command == "bme688_cfg_get":
                         reply = "BME688 CFG source=SENSOR_READBACK heater_profile=STORED_ONLY gas_support=0 t_os=2x p_os=4x h_os=1x filter=3 gas=0 heater_temp_c=320 heater_duration_ms=100"
                     elif command.startswith("bme688_cfg_set "):
@@ -445,46 +451,39 @@ def main():
 
             output = call(path, "ping")
             assert "OK ping: uptime=" in output, output
-            ports = json.loads(call(path, "--json", "port_cfg", "get"))
-            assert ports["ok"] and "DAL_EXP_UART_PORT=/dev/ttyS4" in ports["text"], ports
-            saved = json.loads(call(path, "--json", "port_cfg", "set", "DAL_EXP_UART_PORT", "/dev/ttyS5"))
-            assert saved["ok"], saved
-            ports = json.loads(call(path, "--json", "port_cfg", "get"))
-            assert "DAL_EXP_UART_PORT=/dev/ttyS5" in ports["text"], ports
-            rejected = json.loads(call(path, "--json", "port_cfg", "set", "DAL_GUI_PDU_PORT", "/dev/ttyS2"))
-            assert not rejected["ok"], rejected
-            output = call(path, "pdu_vout", "get")
+            assert not json.loads(call(path,"--json","port_cfg","get"))["ok"]
+            assert not json.loads(call(path,"--json","port_cfg","set","DAL_EXP_UART_PORT","/dev/ttyS5"))["ok"]
+            output = call(path, "pwr_adj_cfg", "get")
             uvc = json.loads(call(path, "--json", "uvc_cfg", "2", "get"))
-            assert uvc["ok"] and uvc["length"] == 32 and uvc["payload_hex"].startswith("0201"), uvc
+            assert not uvc["ok"], uvc
             uvc = json.loads(call(path, "--json", "uvc_cfg", "2", "set", "format", "MJPG",
                                   "resolution", "1280x720", "exposure", "manual"))
             assert uvc["ok"] and uvc["length"] == 32, uvc
-            assert bytes.fromhex(uvc["payload_hex"])[4:8] == b"MJPG", uvc
+            assert bytes.fromhex(uvc["payload_hex"])[6] == 1, uvc
             capture = json.loads(call(path, "--json", "uvc_ctl", "2", "capture", "1042"))
             assert capture["ok"] and capture["length"] == 4, capture
             for _ in range(100):
-                state = json.loads(call(path, "--json", "uvc_stat", "2", "get", "1042"))
-                if bytes.fromhex(state["payload_hex"])[1] == 3:
+                state = json.loads(call(path, "--json", "uvc_stat"))
+                assert state["ok"] and state["address"] == 0x12 and state["length"] == 6, state
+                if bytes.fromhex(state["payload_hex"])[0] >> 4 == 3:
                     break
                 time.sleep(0.02)
             else:
                 raise AssertionError(state)
             assert (pathlib.Path(tmp) / "uvc/USB1_00001042.jpg").read_bytes().startswith(b"\xff\xd8")
-            payload = bytes((2,)) + (1042).to_bytes(4, "little")
-            frame = bytes.fromhex("a5 01 31 05 00") + payload + binascii.crc_hqx(payload, 0xffff).to_bytes(2, "little")
-            os.write(master, frame)
-            header = read_exact(master, 5)
-            assert header == bytes.fromhex("a5 01 31 08 00"), header.hex()
-            answer = read_exact(master, 10)
-            assert answer[:8] == bytes((2, 3, 0, 0)) + (1042).to_bytes(4, "little"), answer.hex()
-            assert binascii.crc_hqx(answer[:8], 0xffff) == int.from_bytes(answer[8:], "little"), answer.hex()
+            assert not json.loads(call(path, "--json", "uvc_stat", "2", "get", "1042"))["ok"]
+            os.write(master, bytes.fromhex("a5 01 12 00 00 ff ff"))
+            assert read_exact(master, 5) == bytes.fromhex("a5 01 12 06 00")
+            answer = read_exact(master, 8)
+            assert answer[:6] == bytes.fromhex(state["payload_hex"]), answer.hex()
+            assert binascii.crc_hqx(answer[:6], 0xffff) == int.from_bytes(answer[6:], "little")
             assert "TRANS=off" in output and "setpoint=unavailable" in output, output
             no_setpoint = json.loads(call(path, "--json", "pwr_en", "PDU", "VOUT", "on"))
-            assert not no_setpoint["ok"] and bytes.fromhex(no_setpoint["payload_hex"])[5:7] == b"\x01\0", no_setpoint
-            output = call(path, "pdu_vout", "set", "12000")
+            assert not no_setpoint["ok"] and no_setpoint["code"] == 1, no_setpoint
+            output = call(path, "pwr_adj_cfg", "set", "12000")
             assert "TRANS=on" in output and "setpoint=12000 mV" in output, output
             assert "measured=11800 mV" in output and pdu_vout_writes == [12000], output
-            readback = json.loads(call(path, "--json", "pdu_vout", "get"))
+            readback = json.loads(call(path, "--json", "pwr_adj_cfg", "get"))
             assert readback["ok"] and readback["length"] == 8, readback
             assert bytes.fromhex(readback["payload_hex"]) == bytes.fromhex(
                 "e0 2e 18 2e f0 00 3d 00"), readback
@@ -502,26 +501,25 @@ def main():
             assert answer[:8] == bytes.fromhex("e0 2e 18 2e f0 00 3d 00"), answer.hex()
             assert pdu_vout_writes == [12000, 12000]
             power = json.loads(call(path, "--json", "pwr_en", "PDU", "VOUT", "on"))
-            assert power["ok"] and bytes.fromhex(power["payload_hex"]) == bytes.fromhex(
-                "05 03 00 03 00 00 00"), power
+            assert power["ok"] and power["address"] == 3 and int.from_bytes(bytes.fromhex(power["payload_hex"]), "little") & 0x9800 == 0x9800, power
             assert pdu_coil_writes[-1] == (0, True)
             bad_power = json.loads(call(path, "--json", "pwr_en", "PDU", "set", "3", "1"))
-            assert not bad_power["ok"] and bad_power["code"] == 1, bad_power
+            assert not bad_power["ok"], bad_power
             power = json.loads(call(path, "--json", "pwr_en", "PDU", "TRANS", "off"))
-            assert power["ok"] and bytes.fromhex(power["payload_hex"])[1:3] == b"\0\0", power
+            assert power["ok"] and not (int.from_bytes(bytes.fromhex(power["payload_hex"]), "little") & 0x1800), power
             assert pdu_coil_writes[-1] == (1, False)
             power = json.loads(call(path, "--json", "pwr_en", "EXP", "SLN_HD", "on"))
             assert power["ok"] and exp_power["sln_hd"], power
             assert "power_sln_hd_on" in exp_commands, exp_commands
             exp_refuse_normal_off[0] = True
             refused = json.loads(call(path, "--json", "pwr_en", "EXP", "SLN_HD", "off"))
-            assert not refused["ok"] and bytes.fromhex(refused["payload_hex"])[5:7] == b"\x02\0", refused
+            assert not refused["ok"] and refused["code"] == 1, refused
             power = json.loads(call(path, "--json", "pwr_en", "EXP", "SLN_HD", "off", "force"))
             assert power["ok"] and not exp_power["sln_hd"], power
             assert "power_sln_hd_off force" in exp_commands, exp_commands
             exp_refuse_normal_off[0] = False
             power = json.loads(call(path, "--json", "pwr_en", "OBC", "set", "0x41", "0x41"))
-            assert power["ok"] and bytes.fromhex(power["payload_hex"])[1:3] == b"\x41\0", power
+            assert power["ok"] and bytes.fromhex(power["payload_hex"])[0] == 0x41, power
             assert (leds / "pow_onoff_ai/brightness").read_text().strip() == "1"
             assert (leds / "pow_mipicam_1/brightness").read_text().strip() == "1"
             power = json.loads(call(path, "--json", "pwr_en", "OBC", "MIPI1_power", "off"))
@@ -533,10 +531,7 @@ def main():
             payload = bytes.fromhex("03 01 00 01 00 00")
             frame = bytes.fromhex("a5 01 32 06 00") + payload + binascii.crc_hqx(payload, 0xffff).to_bytes(2, "little")
             os.write(master, frame)
-            header = read_exact(master, 5)
-            assert header == bytes.fromhex("a5 01 32 07 00"), header.hex()
-            answer = read_exact(master, 9)
-            assert answer[:3] == b"\x03\x01\0" and answer[3:5] == b"\xff\0", answer.hex()
+            assert read_exact(master, 7) == bytes.fromhex("a5 ff 03 00 00 ff ff")
             status = json.loads(call(path,"--json","pwr_stat","all"))
             assert status["ok"] and status["length"]==184,status
             raw=bytes.fromhex(status["payload_hex"])
@@ -557,11 +552,8 @@ def main():
             for payload in (b"",b"\x04",bytes(2),bytes(3)):
                 os.write(master,bytes([0xa5,1,4])+len(payload).to_bytes(2,"little")+payload+binascii.crc_hqx(payload,0xffff).to_bytes(2,"little"))
                 assert read_exact(master,7)==bytes.fromhex("a5 ff 00 00 00 ff ff")
-            sensor = json.loads(call(path, "--json", "sen_stat", "PDU", "get", "temperature"))
-            assert sensor["ok"] and sensor["type"] == 1 and sensor["address"] == 7, sensor
-            assert sensor["length"] == 22, sensor
-            record = bytes.fromhex(sensor["payload_hex"])[10:]
-            assert record[:4] == b"\x01\x00\x01\x01", record.hex()
+            sensor = json.loads(call(path, "--json", "sen_stat", "temperature"))
+            assert sensor["ok"] and sensor["address"] == 6 and sensor["length"] == 24, sensor
             exp_snapshot.write_text(json.dumps({
                 "online": 1, "data_valid": 1, "obc_timestamp": int(time.time()),
                 "sensor_valid_mask": 1023,
@@ -591,39 +583,24 @@ def main():
             for payload in (b"", b"\x05", b"\x02\x00"):
                 os.write(master,bytes([0xa5,1,6])+len(payload).to_bytes(2,"little")+payload+binascii.crc_hqx(payload,0xffff).to_bytes(2,"little"))
                 assert read_exact(master,7)==bytes.fromhex("a5 ff 00 00 00 ff ff")
-            sensor = json.loads(call(path, "--json", "sen_stat", "EXP", "get", "flow", "flow2"))
-            assert sensor["ok"] and sensor["length"] == 34, sensor
-            records = bytes.fromhex(sensor["payload_hex"])[10:]
-            assert records[:4] == b"\x06\x01\x01\x07", records.hex()
-            assert int.from_bytes(records[8:12], "little", signed=True) == 5678, records.hex()
-            sensor = json.loads(call(path, "--json", "sen_stat", "EXP", "get", "all"))
-            assert sensor["ok"] and sensor["length"] == 106, sensor
-            assert bytes.fromhex(sensor["payload_hex"])[5] == 8, sensor
-            sensor = json.loads(call(path, "--json", "sen_stat", "EXP", "get", "all", "cursor", "8"))
-            assert sensor["ok"] and sensor["length"] == 106, sensor
-            sensor = json.loads(call(path, "--json", "sen_stat", "EXP", "get", "camera", "camera1"))
-            assert sensor["ok"] and sensor["length"] == 22, sensor
-            assert bytes.fromhex(sensor["payload_hex"])[12] == 0x20, sensor
+            sensor = json.loads(call(path, "--json", "sen_stat", "flow"))
+            assert sensor["ok"] and sensor["length"] == 10, sensor
+            assert int.from_bytes(bytes.fromhex(sensor["payload_hex"])[6:8], "little", signed=True) == 56
+            sensor = json.loads(call(path, "--json", "sen_stat", "all"))
+            assert sensor["ok"] and sensor["length"] == 58, sensor
             fresh_exp = exp_snapshot.read_text()
             stale_exp = json.loads(fresh_exp)
             stale_exp["obc_timestamp"] = int(time.time()) - 60
             exp_snapshot.write_text(json.dumps(stale_exp))
-            sensor = json.loads(call(path, "--json", "sen_stat", "EXP", "get", "bme"))
-            assert sensor["ok"] and sensor["length"] == 10, sensor
-            assert bytes.fromhex(sensor["payload_hex"])[3:6] == b"\x01\x00\xff", sensor
             native=json.loads(call(path,"--json","sen_stat","bme"))
             assert native["ok"] and native["payload_hex"]=="0000008000800080",native
             exp_snapshot.write_text(fresh_exp)
             payload = bytes.fromhex("04 04 06 00")
             frame = bytes.fromhex("a5 01 07 04 00") + payload + binascii.crc_hqx(payload, 0xffff).to_bytes(2, "little")
             os.write(master, frame)
-            header = read_exact(master, 5)
-            assert header == bytes.fromhex("a5 01 07 22 00"), header.hex()
-            answer = read_exact(master, 36)
-            assert answer[:6] == bytes.fromhex("04 04 06 00 02 ff"), answer.hex()
-            assert binascii.crc_hqx(answer[:-2], 0xffff) == int.from_bytes(answer[-2:], "little"), answer.hex()
+            assert read_exact(master, 7) == bytes.fromhex("a5 ff 03 00 00 ff ff")
             invalid_sensor = json.loads(call(path, "--json", "sen_stat", "EXP", "get", "flow", "imu"))
-            assert not invalid_sensor["ok"] and invalid_sensor["code"] == 1, invalid_sensor
+            assert not invalid_sensor["ok"], invalid_sensor
             invalid_status = json.loads(call(path, "--json", "raw", "1", "4", "5", "16", "0"))
             assert not invalid_status["ok"] and invalid_status["code"] == 0, invalid_status
             payload=b"\x00"
@@ -639,7 +616,7 @@ def main():
                                          "224", "46"))
             assert not old_length["ok"] and old_length["code"] == 0, old_length
             before = int(time.time())
-            rtc = json.loads(call(path, "--json", "sys_rtc"))
+            rtc = json.loads(call(path, "--json", "sys_rtc_cfg"))
             after = int(time.time())
             assert rtc["ok"] and rtc["length"] == 4, rtc
             assert before <= int.from_bytes(bytes.fromhex(rtc["payload_hex"]), "little") <= after, rtc
@@ -673,36 +650,32 @@ def main():
             output = call(path, "sys_info", timeout=25)
             assert "PDU online hardware=1.0.0" in output, output
             assert "EXP offline hardware=255.255.255" in output, output
-            output = json.loads(call(path, "--json", "exp_tlm", "sensors"))
-            assert output["ok"] and json.loads(output["text"].split("\n", 1)[1])["section"] == "sensors", output
-            for camera, seconds in ((0, 1), (1, 3600), (0, 45)):
-                output = json.loads(call(path, "--json", "exp_camera_monitor_period", str(camera), str(seconds)))
-                assert output["ok"] and exp_commands[-1] == f"camera_monitor_period {camera} {seconds}", output
-            for camera, seconds in ((2, 10), (0, 0), (0, 3601), (0, -1)):
-                count = len(exp_commands)
-                output = json.loads(call(path, "--json", "exp_camera_monitor_period", str(camera), str(seconds)))
-                assert not output["ok"] and len(exp_commands) == count, output
-            output = json.loads(call(path, "--json", "exp_run", "pc_status"))
-            assert output["ok"] and "PC state=IDLE" in output["text"], output
+            for retired in ("exp_tlm sensors","exp_camera_monitor_period 0 2","exp_run pc_status"):
+                assert not json.loads(call(path, "--json", *retired.split()))["ok"]
             output = json.loads(call(path, "--json", "thm_cfg", "get"))
             assert output["ok"] and output["length"] == 32, output
             output = json.loads(call(path, "--json", "fld_cfg", "get"))
             assert output["ok"] and output["length"] == 32 and "config JSON offset=0" in output["text"], output
             output = json.loads(call(path, "--json", "fld_cfg", "get", "1"))
-            assert output["ok"] and "config JSON offset=28" in output["text"], output
+            assert not output["ok"], output
             assert "configuration accepted" in call(path, "fld_cfg", "valve", "map", "0", "1", "2", "3")
             assert exp_commands[-1] == "pc_valve_conf_channel 0 1 2 3"
-            pc = json.loads(call(path,"--json","pc_cfg","profile","test","flow_check","1"))
+            for obsolete in ("pc_cfg", "sys_rtc", "pdu_vout", "pc_stat", "pc_ctl", "thp_ctl", "dat_mark", "rba_job", "fld_job", "uvc_job"):
+                assert "invalid command" in json.loads(call(path, "--json", obsolete))["error"]
+            native = json.loads(call(path, "--json", "exp_cfg", "get"))
+            assert native["ok"] and native["type"] == 2 and native["address"] == 1, native
+            assert native["length"] == 32 and "config JSON offset=0" in native["text"], native
+            pc = json.loads(call(path,"--json","exp_cfg","profile","test","flow_check","1"))
             assert pc["ok"] and pc["length"] == 32 and exp_commands[-1] == "pc_profile_set test flow_check 1", pc
-            pc = json.loads(call(path,"--json","pc_cfg","profile","global","name","PC_TEST"))
+            pc = json.loads(call(path,"--json","exp_cfg","profile","global","name","PC_TEST"))
             assert pc["ok"] and exp_commands[-1] == "pc_profile_set global name PC_TEST", pc
-            pc = json.loads(call(path,"--json","pc_cfg","datalog","on"))
+            pc = json.loads(call(path,"--json","exp_cfg","datalog","on"))
             assert pc["ok"] and exp_commands[-1] == "pc_datalog_enable", pc
-            pc = json.loads(call(path,"--json","pc_cfg","defaults"))
+            pc = json.loads(call(path,"--json","exp_cfg","defaults"))
             assert pc["ok"] and exp_commands[-1] == "pc_profile_load_default", pc
-            pc = json.loads(call(path,"--json","pc_cfg","get","1"))
-            assert pc["ok"] and pc["length"] == 32, pc
-            assert not json.loads(call(path,"--json","pc_cfg","pump","detect","u11"))["ok"]
+            pc = json.loads(call(path,"--json","exp_cfg","get","1"))
+            assert not pc["ok"], pc
+            assert not json.loads(call(path,"--json","exp_cfg","pump","detect","u11"))["ok"]
             heater_args = ("thp_cfg", "heater", "set", "0", "0", "1", "3500", "200",
                            "4500", "1000", "0", "5", "5", "1.0", "0.1", "0.0")
             thp = json.loads(call(path, "--json", *heater_args))
@@ -715,17 +688,17 @@ def main():
             thp = json.loads(call(path, "--json", *ir_args))
             assert thp["ok"] and thp["length"] == 32 and "ir led=1" in thp["text"], thp
             thp = json.loads(call(path, "--json", "thp_cfg", "ir", "get", "1"))
-            assert thp["ok"] and "target_cC=3500" in thp["text"], thp
+            assert not thp["ok"], thp
             assert not json.loads(call(path, "--json", "thp_cfg", "ir", "get", "2"))["ok"]
-            ctl = json.loads(call(path, "--json", "thp_ctl", "heater", "0", "start"))
+            ctl = json.loads(call(path, "--json", "thp_en", "heater", "0", "start"))
             assert ctl["ok"] and ctl["payload_hex"] == "c1" and "phase=soak" in ctl["text"], ctl
-            ctl = json.loads(call(path, "--json", "thp_ctl", "heater", "0", "status"))
+            ctl = json.loads(call(path, "--json", "thp_en", "heater", "0", "status"))
             assert ctl["ok"] and exp_commands[-1] == "thp_wire_ctl 00", ctl
-            ctl = json.loads(call(path, "--json", "thp_ctl", "heater", "0", "stop"))
+            ctl = json.loads(call(path, "--json", "thp_en", "heater", "0", "stop"))
             assert ctl["ok"] and ctl["payload_hex"] == "40", ctl
-            ctl = json.loads(call(path, "--json", "thp_ctl", "ir", "1", "start"))
+            ctl = json.loads(call(path, "--json", "thp_en", "ir", "1", "start"))
             assert ctl["ok"] and ctl["payload_hex"] == "c3" and "phase=running" in ctl["text"], ctl
-            assert not json.loads(call(path, "--json", "thp_ctl", "ir", "1", "resume"))["ok"]
+            assert not json.loads(call(path, "--json", "thp_en", "ir", "1", "resume"))["ok"]
             selector = bytes((0x0c,))  # IR LED 0 start.
             os.write(master, bytes.fromhex("a5 02 04 01 00") + selector +
                      binascii.crc_hqx(selector, 0xffff).to_bytes(2, "little"))
@@ -733,7 +706,7 @@ def main():
             ctl_reply = read_exact(master, 3)
             assert ctl_reply[0] == 0xc3
             assert binascii.crc_hqx(ctl_reply[:1], 0xffff) == int.from_bytes(ctl_reply[1:], "little")
-            pc_payload = bytes((1, 6, 1, 13, 1)) + bytes(27)
+            pc_payload = bytes((2, 1, 6, 1, 13, 1)) + bytes(26)
             os.write(master, bytes.fromhex("a5 02 01 20 00") + pc_payload +
                      binascii.crc_hqx(pc_payload, 0xffff).to_bytes(2, "little"))
             assert read_exact(master, 5) == bytes.fromhex("a5 02 01 20 00")
@@ -746,24 +719,24 @@ def main():
                     ("ground precip_rsvb", "pc_onground precip_rsvb"),
                     ("standby", "pc_standby"), ("stop", "pc_stop"),
                     ("reset_error", "pc_reset_error"), ("deactivate", "pc_deactivate")):
-                ctl = json.loads(call(path,"--json","pc_ctl",*console_args.split()))
+                ctl = json.loads(call(path,"--json","exp_ctl",*console_args.split()))
                 assert ctl["ok"] and ctl["length"] == 4 and exp_commands[-1] == expected_cli, ctl
-            assert not json.loads(call(path,"--json","pc_ctl","ground","unknown"))["ok"]
-            ctl_payload = bytes((3, 1)) + bytes(6)
+            assert not json.loads(call(path,"--json","exp_ctl","ground","unknown"))["ok"]
+            ctl_payload = bytes((2, 1, 3, 1)) + bytes(4)
             os.write(master, bytes.fromhex("a5 02 02 08 00") + ctl_payload +
                      binascii.crc_hqx(ctl_payload, 0xffff).to_bytes(2, "little"))
             assert read_exact(master, 5) == bytes.fromhex("a5 02 02 04 00")
             ctl_ack = read_exact(master, 6)
             assert binascii.crc_hqx(ctl_ack[:4], 0xffff) == int.from_bytes(ctl_ack[4:], 'little')
-            pc_status = json.loads(call(path,"--json","pc_stat"))
-            assert pc_status["ok"] and pc_status["length"] == 1 and pc_status["payload_hex"] == "29", pc_status
-            assert "state=test activated=yes" in pc_status["text"], pc_status
+            pc_status = json.loads(call(path,"--json","exp_stat"))
+            assert pc_status["ok"] and pc_status["length"] == 1 and pc_status["payload_hex"] == "e9", pc_status
+            assert "PC=test activated=1" in pc_status["text"], pc_status
             assert "pc_wire_stat" in exp_commands, exp_commands
-            assert not json.loads(call(path,"--json","pc_stat","extra"))["ok"]
+            assert not json.loads(call(path,"--json","exp_stat","extra"))["ok"]
             os.write(master, bytes.fromhex("a5 02 00 00 00 ff ff"))
             assert read_exact(master, 5) == bytes.fromhex("a5 02 00 01 00")
             pc_status_frame = read_exact(master, 3)
-            assert pc_status_frame[:1] == bytes.fromhex("29")
+            assert pc_status_frame[:1] == bytes.fromhex("e9")
             assert binascii.crc_hqx(pc_status_frame[:1], 0xffff) == int.from_bytes(pc_status_frame[1:], "little")
             assert "configuration accepted" in call(path, "fld_cfg", "route", "test", "b", "1", "0", "1", "0")
             assert exp_commands[-1] == "pc_test_conf_dir b 1 0 1 0"
@@ -782,32 +755,31 @@ def main():
             assert not json.loads(call(path, "--json", "fld_cfg", "valve", "map", "0", "0", "2", "3"))["ok"]
             output = json.loads(call(path, "--json", "fld_ctl", "valve", "mask", "5"))
             assert output["ok"] and exp_commands[-1] == "pc_onground_control 1 0 1 0", output
-            output = json.loads(call(path, "--json", "fld_job", "pump", "u11", "frequency", "500"))
-            assert output["ok"] and output["length"] == 4 and "id=44" in output["text"] and exp_commands[-1] == "pump_set_freq 500", output
-            output = json.loads(call(path, "--json", "fld_job", "pump", "u15", "voltage", "2", "100"))
+            output = json.loads(call(path, "--json", "fld_ctl", "pump", "u11", "frequency", "500"))
+            assert output["ok"] and output["length"] == 4 and exp_commands[-1] == "pump_set_freq 500", output
+            output = json.loads(call(path, "--json", "fld_ctl", "pump", "u15", "voltage", "2", "100"))
             assert output["ok"] and exp_commands[-1] == "pump4_set_volt 2 100", output
-            assert not json.loads(call(path, "--json", "fld_job", "pump", "u15", "voltage", "4", "100"))["ok"]
+            assert not json.loads(call(path, "--json", "fld_ctl", "pump", "u15", "voltage", "4", "100"))["ok"]
             output = json.loads(call(path, "--json", "fld_stat"))
             assert output["ok"] and output["length"] == 16, output
             assert bytes.fromhex(output["payload_hex"]) == bytes.fromhex("050f4f02f40178900119324b64000000"), output
             assert "fld_wire_stat" in exp_commands, output
-            motor = json.loads(call(path,"--json","rba_job","move","0","-120","80"))
-            assert motor["ok"] and motor["length"] == 4 and "id=71" in motor["text"], motor
+            motor = json.loads(call(path,"--json","rba_ctl","move","0","-120","80"))
+            assert motor["ok"] and motor["length"] == 4, motor
             assert exp_commands[-1] == "motor5_move 0 -120 80", exp_commands[-1]
-            motor = json.loads(call(path,"--json","rba_job","result","71"))
-            assert motor["ok"] and motor["length"] == 12 and "state=done position=123" in motor["text"], motor
-            assert exp_commands[-1] == "motor5_result 71", exp_commands[-1]
-            motor = json.loads(call(path,"--json","rba_job","jog","1","ccw"))
+            motor = json.loads(call(path,"--json","rba_ctl","result","71"))
+            assert not motor["ok"], motor
+            motor = json.loads(call(path,"--json","rba_ctl","jog","1","ccw"))
             assert motor["ok"] and exp_commands[-1] == "motor5_run 1 ccw 0", motor
-            assert json.loads(call(path,"--json","rba_job","stop","all"))["ok"]
+            assert json.loads(call(path,"--json","rba_ctl","stop","all"))["ok"]
             assert exp_commands[-1] == "motor5_stop all", exp_commands[-1]
-            assert json.loads(call(path,"--json","rba_job","stop_hold","0"))["ok"]
+            assert json.loads(call(path,"--json","rba_ctl","stop_hold","0"))["ok"]
             assert exp_commands[-1] == "motor5_stop 0 hold", exp_commands[-1]
-            assert not json.loads(call(path,"--json","rba_job","stop_hold","all"))["ok"]
-            assert json.loads(call(path,"--json","rba_job","disable"))["ok"]
+            assert not json.loads(call(path,"--json","rba_ctl","stop_hold","all"))["ok"]
+            assert json.loads(call(path,"--json","rba_ctl","disable"))["ok"]
             assert exp_commands[-1] == "motor5_disable", exp_commands[-1]
-            assert not json.loads(call(path,"--json","rba_job","move","2","10"))["ok"]
-            assert not json.loads(call(path,"--json","rba_job","home","0","20"))["ok"]
+            assert not json.loads(call(path,"--json","rba_ctl","move","2","10"))["ok"]
+            assert not json.loads(call(path,"--json","rba_ctl","home","0","20"))["ok"]
             rba_status = json.loads(call(path,"--json","rba_stat"))
             assert rba_status["ok"] and rba_status["length"] == 16, rba_status
             assert "motor0 state=moving position=123" in rba_status["text"], rba_status
@@ -819,37 +791,37 @@ def main():
             rba_frame = read_exact(master, 18)
             assert rba_frame[:16] == bytes.fromhex(rba_status["payload_hex"])
             assert binascii.crc_hqx(rba_frame[:16], 0xffff) == int.from_bytes(rba_frame[16:], "little")
-            rba_payload = bytes((2, 0, 80, 0)) + (-120).to_bytes(4, "little", signed=True)
+            rba_payload = bytes((1, 1, 2, 80)) + (-120).to_bytes(4, "little", signed=True)
             os.write(master, bytes.fromhex("a5 01 1a 08 00") + rba_payload +
                      binascii.crc_hqx(rba_payload, 0xffff).to_bytes(2, "little"))
             assert read_exact(master, 5) == bytes.fromhex("a5 01 1a 04 00")
             rba_answer = read_exact(master, 6)
             assert int.from_bytes(rba_answer[:4], "little") > 0  # uptime ACK, not ticket 71
             assert binascii.crc_hqx(rba_answer[:4], 0xffff) == int.from_bytes(rba_answer[4:], "little")
-            output = call(path, "thm_cfg", "heater", "0", "set", "max_duty", "60",
+            output = call(path, "thm_cfg", "heater", "1", "set", "max_duty", "60",
                           "slew", "5", "max_on_ms", "30000")
-            assert "heater0 max_duty=60% slew=5 pct/s max_on_ms=30000" in output, output
-            output = call(path, "thm_cfg", "ir", "0", "set", "max_duty", "10",
-                          "max_on_ms", "20", "pwm_hz", "100000", "min_off_ms", "500")
-            assert "ir0 max_duty=10% max_on_ms=20 pwm_hz=100000 min_off_ms=500" in output, output
-            assert not json.loads(call(path,"--json","thm_cfg","heater","0","set",
+            assert "heater1 max_duty=60% slew=5 pct/s max_on_ms=30000" in output, output
+            output = call(path, "thm_cfg", "ir", "1", "set", "max_duty", "10",
+                          "duty", "5", "pwm_hz", "100000", "on_ms", "500")
+            assert "ir1 max_duty=10% duty=5% pwm_hz=100000 on_ms=500" in output, output
+            assert not json.loads(call(path,"--json","thm_cfg","heater","1","set",
                                       "max_duty","60","slew","5","max_on_ms","30001"))["ok"]
-            output = call(path,"thm_ctl","heater","0","set","40","5000")
+            output = call(path,"thm_ctl","heater","1","set","40","5000")
             assert "accepted uptime=" in output, output
-            output = wait_cached_text(path,"heater0 running duty=40%","thm_stat")
-            assert "heater0 running duty=40%" in output, output
-            output = call(path,"thm_ctl","ir","1","set","10")
+            output = wait_cached_text(path,"heater1 running duty=40%","thm_stat")
+            assert "heater1 running duty=40%" in output, output
+            output = call(path,"thm_ctl","ir","2","set","10")
             assert "accepted uptime=" in output, output
-            output = wait_cached_text(path,"ir1 running duty=10%","thm_stat","get")
-            assert "ir1 running duty=10%" in output, output
-            output = call(path,"thm_ctl","ir","0","feedback_start")
+            output = wait_cached_text(path,"ir2 running duty=10%","thm_stat","get")
+            assert "ir2 running duty=10%" in output, output
+            output = call(path,"thm_ctl","ir","1","feedback_start")
             assert "accepted uptime=" in output, output
             output = json.loads(call(path,"--json","thm_stat","get"))
             assert output["ok"] and output["length"]==8 and output["payload_hex"].endswith("0000"), output
-            assert "accepted uptime=" in call(path,"thm_ctl","ir","1","off")
-            assert "ir1 stopped duty=0%" in wait_cached_text(path,"ir1 stopped duty=0%","thm_stat")
-            assert not json.loads(call(path,"--json","thm_ctl","ir","1","set","10","500"))["ok"]
-            assert not json.loads(call(path,"--json","thm_stat","get","ir","1"))["ok"]
+            assert "accepted uptime=" in call(path,"thm_ctl","ir","2","off")
+            assert "ir2 stopped duty=0%" in wait_cached_text(path,"ir2 stopped duty=0%","thm_stat")
+            assert not json.loads(call(path,"--json","thm_ctl","ir","2","set","10","500"))["ok"]
+            assert not json.loads(call(path,"--json","thm_stat","get","ir","2"))["ok"]
             cfg = json.loads(call(path, "--json", "sen_cfg", "get"))
             assert cfg["ok"] and cfg["payload_hex"] == "5a11bd0394142300", cfg
             for args in (("set", "bme", "2x", "4x", "1x", "3"),
@@ -873,62 +845,13 @@ def main():
             for data in (b"\x01", bytes([3,0,0,0,0,0,0,0]), bytes([1,0,0,0,0,0,0,1])):
                 os.write(master, bytes([0xa5,1,5])+len(data).to_bytes(2,"little")+data+binascii.crc_hqx(data,0xffff).to_bytes(2,"little"))
                 assert read_exact(master,7) == bytes.fromhex("a5 ff 00 00 00 ff ff")
-            output = json.loads(call(path, "--json", "sen_bme_cfg", "EXP", "get"))
-            assert output["ok"] and "t_os=2x" in output["text"], output
-            assert exp_commands[-1] == "bme688_cfg_get", exp_commands[-1]
-            for field, value in (("duty_pct", "25"), ("burn_time_ms", "100"),
-                                 ("max_total_current_ma", "1000")):
-                output = json.loads(call(path, "--json", "burn_cfg_set", "0", field, value))
-                assert output["ok"] and exp_commands[-1] == f"burn_cfg_set 0 {field} {value}", output
-            assert not json.loads(call(path, "--json", "burn_cfg_set", "0", "pulse_ms", "100"))["ok"]
-            assert not json.loads(call(path, "--json", "burn_cfg_set", "0", "max_total_current_ma", "3001"))["ok"]
-            output = json.loads(call(path, "--json", "sen_bme_cfg", "EXP", "set",
-                                     "2x", "4x", "1x", "3"))
-            assert output["ok"] and "QUEUED id=17" in output["text"], output
-            assert exp_commands[-1] == "bme688_cfg_set 2 3 1 2 0 0 0", exp_commands[-1]
-            output = json.loads(call(path, "--json", "sen_bme_cfg", "EXP", "result", "17"))
-            assert output["ok"] and "DONE id=17" in output["text"], output
-            assert exp_commands[-1] == "bme688_result 17", exp_commands[-1]
-            output = json.loads(call(path, "--json", "sen_bme_cfg", "EXP", "set",
-                                     "2x", "4x", "1x", "2"))
-            assert not output["ok"], output
-            output = json.loads(call(path, "--json", "sen_imu_cfg", "EXP", "get"))
-            assert output["ok"] and "desired xl=5/3" in output["text"], output
-            assert exp_commands[-1] == "lsm6d_conf_get", exp_commands[-1]
-            output = json.loads(call(path, "--json", "sen_imu_cfg", "EXP", "set",
-                                     "accel", "208Hz", "8g"))
-            assert output["ok"] and "QUEUED id=18" in output["text"], output
-            assert exp_commands[-1] == "lsm6d_conf_accel 5 3", exp_commands[-1]
-            output = json.loads(call(path, "--json", "sen_imu_cfg", "EXP", "set",
-                                     "gyro", "104Hz", "2000dps"))
-            assert output["ok"] and exp_commands[-1] == "lsm6d_conf_gyro 4 4", output
-            output = json.loads(call(path, "--json", "sen_imu_cfg", "EXP", "set",
-                                     "freefall", "3", "20"))
-            assert output["ok"] and exp_commands[-1] == "lsm6d_conf_ff 3 20", output
-            output = json.loads(call(path, "--json", "sen_imu_cfg", "EXP", "set",
-                                     "wakeup", "20", "2"))
-            assert output["ok"] and exp_commands[-1] == "lsm6d_conf_wu 20 2", output
-            output = json.loads(call(path, "--json", "sen_imu_cfg", "EXP", "result", "18"))
-            assert output["ok"] and "DONE id=18" in output["text"], output
-            output = json.loads(call(path, "--json", "sen_imu_cfg", "EXP", "reset"))
-            assert output["ok"] and exp_commands[-1] == "lsm6d_init", output
-            output = json.loads(call(path, "--json", "sen_imu_cfg", "EXP", "set",
-                                     "accel", "208Hz", "2000dps"))
-            assert not output["ok"], output
-            payload = b"pc_status"
-            crc = 0xffff
-            for byte in payload:
-                crc ^= byte << 8
-                for _ in range(8):
-                    crc = ((crc << 1) ^ (0x1021 if crc & 0x8000 else 0)) & 0xffff
-            frame = b"\xa5\x02\x0c" + len(payload).to_bytes(2, "little")
-            frame += payload + crc.to_bytes(2, "little")
-            os.write(master, frame)
-            header = read_exact(master, 5)
-            assert header[:3] == b"\xa5\x02\x0c", header.hex()
-            length = int.from_bytes(header[3:5], "little")
-            answer = read_exact(master, length + 2)
-            assert answer[0] == 0 and b"PC state=IDLE" in answer, answer
+            for retired in ("dose_config 1 2 0 1 1 200 100 100 23 1000 3000",
+                            "dose_start 1","dose_stop","dose_status","sen_bme_cfg","sen_imu_cfg",
+                            "burn_cfg_set 0 duty_pct 25"):
+                assert not json.loads(call(path, "--json", *retired.split()))["ok"]
+            data = b"pc_status"
+            os.write(master, bytes([0xa5,2,12,len(data),0])+data+binascii.crc_hqx(data,0xffff).to_bytes(2,"little"))
+            assert read_exact(master,7) == bytes.fromhex("a5 ff 03 00 00 ff ff")
             for bad_args in [(), ("256",), ("-1",), ("255", "0")]:
                 bad = subprocess.run([str(CLIENT), "--socket", str(path), "--json", "dat_lst", *bad_args],
                                      text=True, capture_output=True, timeout=5)
@@ -942,31 +865,9 @@ def main():
             output = json.loads(call(path, "--json", "ping"))
             assert output["ok"] and output["length"] == 4, output
             output = json.loads(call(path, "--json", "help"))
-            assert "tm_obc_get" in output["help"], output
-            output = json.loads(call(path, "gui_state"))
-            assert output["ok"] and output["obc"] is None and "gpio" in output, output
-            output = json.loads(call(path, "gui_shell", "3", "printf gui_ok"))
-            assert output["ok"] and output["text"] == "gui_ok", output
-            output = json.loads(call(path, "gui_shell", "3", str(FSW), "--gui-hw",
-                                     "gpio", "pow_onoff_fpga", "on"))
-            assert output["ok"] and "pow_onoff_fpga on" in output["text"], output
-            assert (leds / "pow_onoff_fpga/brightness").read_text().strip() == "1"
-            pending = subprocess.Popen([str(CLIENT), "--socket", str(path),
-                                        "gui_shell", "3", "sleep 1; printf finished"],
-                                       stdout=subprocess.PIPE, text=True)
-            time.sleep(0.1)
-            started = time.monotonic()
-            output = json.loads(call(path, "gui_state"))
-            assert output["ok"] and time.monotonic() - started < 0.7, output
-            assert json.loads(pending.communicate(timeout=3)[0])["text"] == "finished"
-            output = call(path, "shell", "printf", "console_ok")
-            assert "console_ok" in output and "exit=0" in output, output
-            output = json.loads(call(path, "--json", "shell", "printf", "json_ok"))
-            assert output["ok"] and "json_ok" in output["text"], output
-            output = call(path, "tm_obc_get")
-            assert "ERROR" in output, output  # no HK snapshot in the host fixture
-            output = call(path, "raw", "0x04", "0x02")
-            assert "ERROR" in output, output
+            assert "sen_stat" in output["help"] and "tm_obc_get" not in output["help"]
+            for retired in ("gui_state","gui_shell 3 printf hello","tm_obc_get","shell printf hello"):
+                assert not json.loads(call(path,"--json",*retired.split()))["ok"]
             now = int(time.time())
             snapshot.write_text(json.dumps({
                 "board": "obc", "schema_version": 1, "online": 1,
@@ -985,27 +886,10 @@ def main():
                 "pwr_curr_a": [-0.125, 0.2, 0.3, 0.4, 0.1, 0, 0, 0],
             }))
             time.sleep(1.2)
-            output = call(path, "tm_obc_get")
-            assert "onboard_temp=25.25 C" in output and "gas=123456 ohm" in output, output
-            output = json.loads(call(path, "--json", "tm_obc_get"))
-            assert output["ok"] and output["length"] == 64, output
-            sensor = json.loads(call(path, "--json", "sen_stat", "OBC", "get", "bme"))
-            assert sensor["ok"] and sensor["length"] == 58, sensor
+            sensor = json.loads(call(path, "--json", "sen_stat", "temperature"))
             values = bytes.fromhex(sensor["payload_hex"])
-            assert values[10:14] == b"\x03\x01\x01\x01", values.hex()
-            assert int.from_bytes(values[18:22], "little", signed=True) == 2400, values.hex()
-            sensor = json.loads(call(path, "--json", "sen_stat", "OBC", "get", "temperature", "ntc"))
-            assert sensor["ok"] and sensor["length"] == 58, sensor
-            values = bytes.fromhex(sensor["payload_hex"])
-            assert values[22:26] == b"\x02\x02\x10\x01", values.hex()
-            output = json.loads(call(path, "gui_state"))
-            assert output["obc"]["temp_onboard_c"] == 25.25, output
-            if GUI.exists():
-                gui_env = dict(os.environ, OBC_GUI_FLIGHT_SOCKET=str(path))
-                screen = subprocess.check_output([str(GUI), "status"], env=gui_env,
-                                                 text=True, timeout=5)
-                assert "FLIGHT SOFTWARE TELEMETRY" in screen and "25.2 C" in screen, screen
-
+            assert len(values) == 24 and int.from_bytes(values[2:4], "little", signed=True) == 2525
+            assert not (values[0] & 4) and values[6:8] == bytes.fromhex("0080")
             console_master, console_slave = pty.openpty()
             console = subprocess.Popen([str(CLIENT), "--socket", str(path)],
                                        stdin=console_slave, stdout=console_slave,
@@ -1036,7 +920,7 @@ def main():
             os.close(exp_master)
             os.close(exp_slave)
             peer.join(timeout=1)
-    print("Flight console socket, text/JSON, shell, and dispatch: OK")
+    print("Flight console socket, text/JSON, native dispatch and retired command rejection: OK")
 
 
 if __name__ == "__main__":

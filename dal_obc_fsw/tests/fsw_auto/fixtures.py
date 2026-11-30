@@ -206,6 +206,7 @@ class Fsw:
             "DAL_EXP_UART_PORT": os.ttyname(exp_slave),
             "DAL_EXP_UART_BAUD": "115200",
             "DAL_EXP_DATA_ENABLE": "0",
+            "DAL_OBC_REBOOT_SIMULATE": "1",
             "DAL_GUI_PDU_PORT": os.ttyname(pdu_slave),
             "DAL_FLIGHT_CONSOLE_SOCKET": str(self.socket_path),
             "DAL_OBC_HK_SNAPSHOT_PATH": str(self.snapshot_path),

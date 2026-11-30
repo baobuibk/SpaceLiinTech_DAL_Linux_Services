@@ -267,6 +267,8 @@ class ExpModel:
             if name == "camera_detect" and len(parts) == 2:
                 return f"CAMERA camera={i} request=1 result={'QUEUED' if c['buffer'] else 'IO_ERROR'}"
             if name == "camera_init" and len(parts) == 2:
+                c["request"] = 2
+                c["op"] = 1
                 c["initialized"] = c["buffer"]
                 c["result"] = "OK" if c["initialized"] else "IO_ERROR"
                 return f"CAMERA camera={i} request=2 result={'QUEUED' if c['buffer'] else 'IO_ERROR'}"
@@ -274,6 +276,7 @@ class ExpModel:
                 if not c["initialized"]:
                     return f"CAMERA camera={i} request=0 result=NOT_INITIALIZED"
                 c["request"] += 1
+                c["op"] = 2
                 c["object"] += 1
                 c["data_exist"] = True
                 c["result"] = "OK"
@@ -284,12 +287,13 @@ class ExpModel:
                 return (f"CAMERA camera={i} model=MLX9064{model} address=0x{c['address']:02X} "
                         f"format={fmt} hz={c['hz']} emissivity_milli={c['emissivity']} "
                         f"initialized={int(c['initialized'])} data_exist={int(c['data_exist'])} "
-                        f"request={c['request']} op=2 result={c['result']} error=0 "
+                        f"request={c['request']} op={c.get('op',2)} result={c['result']} error=0 "
                         f"object={c['object']} seq={c['request']}\r\n"
                         f"CAMERA_MONITOR camera={i} enabled={c.get('monitor_enabled',0)} running=0 valid={int(c.get('monitor_seq',0)>0)} seq={c.get('monitor_seq',0)} period_ms={c.get('monitor_period_ms', 10000)} error=0 max_cC=4100 mean_cC=1400 x=31 y=0 min_cC=-1300 min_x=0 min_y=23 point_valid={int(c.get('monitor_seq',0)>0)} point_cC=2900 point_x={c.get('pi_point',(0,0))[0]} point_y={c.get('pi_point',(0,0))[1]}\r\n"
                         f"CAMERA address camera={i} requested=0x{c['address']:02X} "
                         f"restart_required={int(c['restart_required'])} verified=1\r\n"
-                        f"CAMERA buffer={i} {'ENABLED' if c['buffer'] else 'DISABLED'} result=0\r\n"
+                        + "".join(f"CAMERA buffer={ch} {'ENABLED' if cam['buffer'] else 'DISABLED'} result=0\r\n"
+                                  for ch, cam in enumerate(self.cameras))
                         + c.get("point", ""))
             if name == "camera_point" and len(parts) == 5:
                 x, y, delta = map(int, parts[2:])

@@ -63,30 +63,38 @@ class BeeDalRepl(cmd.Cmd):
         payload = self.link.txrx(0x01, 0x00, timeout_s=self.timeout)
         if payload is None:
             return
-        expected = struct.calcsize(protocol.SYS_INFO_FMT)
-        if len(payload) != expected:
-            print(f"[!] unexpected payload length {len(payload)} (expected {expected})")
+        if len(payload) != 96:
+            print(f"[!] expected 96 bytes, received {len(payload)}")
             return
-        hw, fw = struct.unpack(protocol.SYS_INFO_FMT, payload)
-        print(f"    hw_version = {hw}  ({protocol.decode_version_byte(hw)})")
-        print(f"    fw_version = {fw}  ({protocol.decode_version_byte(fw)})")
+        for i, name in enumerate(("PDU", "EXP", "OBC")):
+            offset = 12 + 28*i
+            row = payload[offset:offset+28]
+            firmware = ".".join(str(v) for v in row[5:8])
+            print(f"    {name} online={row[1]} firmware={firmware}")
 
-    def do_sys_rtc(self, arg):
-        "sys_rtc [epoch|now] -- Get system time, or set from epoch/PC time. TYPE=0x01 ADDR=0x01"
-        arg = arg.strip()
+    def do_sys_rtc_cfg(self, arg):
+        "sys_rtc_cfg [epoch|now|rtc get|rtc set <epoch>|obc reboot|exp reset|pdu reset|pdu bootloader]"
+        args = arg.lower().split()
+        actions = {("rtc", "get"): (1, 0), ("obc", "reboot"): (2, 1),
+                   ("exp", "reset"): (3, 1), ("pdu", "reset"): (4, 1),
+                   ("pdu", "bootloader"): (4, 2)}
         epoch = None
-        if arg.lower() == "now":
-            epoch = int(time.time())
-        elif arg:
-            try:
-                epoch = int(arg, 0)
-            except ValueError:
-                print("usage: sys_rtc [epoch|now]  (omit to read; 'now' sends PC time)")
-                return
-        if epoch is not None and not 0 <= epoch <= 0xffffffff:
-            print("epoch must be an unsigned 32-bit Unix time")
+        try:
+            if tuple(args) in actions:
+                payload = struct.pack("<BBHI", *actions[tuple(args)], 0, 0)
+            elif len(args) == 3 and args[:2] == ["rtc", "set"]:
+                epoch = int(args[2], 0)
+                payload = struct.pack("<BBHI", 1, 1, 0, epoch)
+            elif len(args) == 1:
+                epoch = int(time.time()) if args[0] == "now" else int(args[0], 0)
+                payload = struct.pack(protocol.SYS_RTC_TC_FMT, epoch)
+            elif not args:
+                payload = b""
+            else:
+                raise ValueError
+        except (ValueError, struct.error, OverflowError):
+            print(self.do_sys_rtc_cfg.__doc__)
             return
-        payload = struct.pack(protocol.SYS_RTC_TC_FMT, epoch) if epoch is not None else b""
         resp = self.link.txrx(0x01, 0x01, payload, timeout_s=self.timeout)
         if resp is None:
             return
@@ -98,8 +106,8 @@ class BeeDalRepl(cmd.Cmd):
         action = "system epoch" if epoch is None else "applied epoch"
         print(f"    {action} = {reported}  ({dt.isoformat()})")
 
-    def do_pdu_vout(self, arg):
-        "pdu_vout get | set <mV> -- Read or change PDU VOUT. TYPE=0x01 ADDR=0x02"
+    def do_pwr_adj_cfg(self, arg):
+        "pwr_adj_cfg get | set <mV> -- Read or change PDU VOUT. TYPE=0x01 ADDR=0x02"
         parts = arg.split()
         if parts == ["get"]:
             payload = b""
@@ -114,7 +122,7 @@ class BeeDalRepl(cmd.Cmd):
                 return
             payload = struct.pack(protocol.PDU_VOUT_TC_FMT, millivolts)
         else:
-            print("usage: pdu_vout get | pdu_vout set <800..20000 mV>")
+            print("usage: pwr_adj_cfg get | pwr_adj_cfg set <800..20000 mV>")
             return
         resp = self.link.txrx(0x01, 0x02, payload, timeout_s=self.timeout)
         if resp is None:
@@ -143,7 +151,7 @@ class BeeDalRepl(cmd.Cmd):
             5: ("VOUT", "TRANS"),
         }[addr]
         if parts == ["get"]:
-            payload = bytes([addr])
+            payload = b""
             selected_count = 0
         elif len(parts) in (2, 3) and parts[0].lower() in (name.lower() for name in names):
             bit = [name.lower() for name in names].index(parts[0].lower())
@@ -155,7 +163,8 @@ class BeeDalRepl(cmd.Cmd):
                 return
             select = 1 << bit
             on = select if state == "on" else 0
-            payload = struct.pack("<BHHB", addr, select, on, int(force))
+            shift = {3: 0, 4: 8, 5: 11}[addr]
+            payload = struct.pack("<H", select << shift | bool(on) << 13 | force << 14)
             selected_count = 1
         elif len(parts) in (3, 4) and parts[0] == "set":
             try:
@@ -163,13 +172,14 @@ class BeeDalRepl(cmd.Cmd):
             except ValueError:
                 select, on = -1, -1
             force = len(parts) == 4 and parts[3] == "force"
-            if not 0 < select <= limit or on < 0 or on & ~select or \
+            if not 0 < select <= limit or on not in (0, select) or \
                     select & ~limit or (len(parts) == 4 and not force) or \
                     (force and (addr != 4 or on)) or \
                     (addr == 5 and select == 3 and on == 1):
                 print("invalid power mask or force option")
                 return
-            payload = struct.pack("<BHHB", addr, select, on, int(force))
+            shift = {3: 0, 4: 8, 5: 11}[addr]
+            payload = struct.pack("<H", select << shift | bool(on) << 13 | force << 14)
             selected_count = bin(select).count("1")
         else:
             print("usage: pwr_en <board> get | <output_name> on|off [force for EXP off]")
@@ -177,14 +187,15 @@ class BeeDalRepl(cmd.Cmd):
             print("for multiple outputs: set <select_mask> <on_mask> [force for EXP off]")
             return
         timeout = max(self.timeout, 15.0 * (selected_count + 1)) if addr == 4 else self.timeout
-        reply = self.link.txrx(0x01, 0x32, payload, timeout_s=timeout)
+        reply = self.link.txrx(1, 3, payload, timeout_s=timeout)
         if reply is None:
             return
-        if len(reply) != 7 or reply[0] != addr:
-            print(f"[!] unexpected power reply (expected board {addr} and 7 bytes)")
+        if len(reply) != 2:
+            print("[!] expected a two-byte power summary")
             return
-        on, known, failed = struct.unpack("<HHH", reply[1:])
-        print(f"    on=0x{on:04X} known=0x{known:04X} failed=0x{failed:04X}")
+        word, = struct.unpack("<H", reply)
+        print(f"    global_on_mask=0x{word & 0x1fff:04X} OBC_valid={word >> 13 & 1} "
+              f"EXP_valid={word >> 14 & 1} PDU_valid={word >> 15}")
 
     def do_pwr_stat(self, arg):
         "pwr_stat all|monitor|enable|error -- ICD v1.2 one-byte report selector"
@@ -242,253 +253,130 @@ class BeeDalRepl(cmd.Cmd):
 
         print_table(["Field", "Data type", "Address", "Size", "Value"], rows)
 
-    def do_tm_obc_get(self, arg):
-        "tm_obc_get -- Get the complete OBC housekeeping snapshot. TYPE=0x04 ADDR=0x02"
-        payload = self.link.txrx(0x04, 0x02, timeout_s=self.timeout)
-        if payload is None:
+    def do_sen_cfg(self, arg):
+        "sen_cfg get | set bme <temp_os> <press_os> <hum_os> <filter> | set imu <operation> <value> <value> -- Sensor configuration (01/05)"
+        parts = arg.lower().split()
+        try:
+            if parts == ["get"]:
+                payload = b""
+            elif parts[:2] == ["set", "bme"] and len(parts) == 6:
+                oversampling = ("1x", "2x", "4x", "8x", "16x")
+                filters = ("off", "1", "3", "7", "15", "31", "63", "127")
+                codes = [oversampling.index(value) + 1 for value in parts[2:5]]
+                payload = bytes([1, 0, *codes, filters.index(parts[5]), 0, 0])
+            elif parts[:2] == ["set", "imu"] and len(parts) == 5:
+                op = ("accel", "gyro", "freefall", "wakeup").index(parts[2])
+                if op < 2:
+                    rates = ("off", "12.5hz", "26hz", "52hz", "104hz", "208hz", "416hz", "833hz")
+                    scales = (("2g", "16g", "4g", "8g"), ("125dps", "250dps", "500dps", "1000dps", "2000dps"))
+                    a, b = rates.index(parts[3]), scales[op].index(parts[4])
+                else:
+                    a, b = (int(value, 0) for value in parts[3:])
+                    max_a, max_b = (7, 63) if op == 2 else (63, 3)
+                    if not (0 <= a <= max_a and 0 <= b <= max_b):
+                        raise ValueError
+                payload = bytes([2, op, a, b, 0, 0, 0, 0])
+            else:
+                raise ValueError
+        except ValueError:
+            print(self.do_sen_cfg.__doc__)
             return
-        if len(payload) != 64:
-            print(f"[!] unexpected payload length {len(payload)} (expected 64)")
-            return
-        valid, epoch, boot, onboard = struct.unpack_from("<HIIh", payload, 0)
-        ntc = struct.unpack_from("<4h", payload, 12)
-        bme_temp, pressure, humidity, gas = struct.unpack_from("<hIHI", payload, 20)
-        voltage = struct.unpack_from("<8H", payload, 32)
-        current = struct.unpack_from("<8h", payload, 48)
-        names = ("5V_SAMA7", "5V_FPGA", "3V3", "5V_AI", "PMIC_3V3",
-                 "PMIC_DDR_1V35", "PMIC_CORE_1V15", "PMIC_CPU_1V15")
-        print(f"    snapshot = {epoch}  boot_count = {boot}  valid_mask = 0x{valid:04X}")
-        print(f"    onboard = {onboard / 100:.2f} C"
-              + ("" if valid & 1 else " (invalid)"))
-        for i, value in enumerate(ntc):
-            print(f"    NTC{i + 1} = {value / 100:.2f} C"
-                  + ("" if valid & (1 << (i + 1)) else " (invalid)"))
-        print(f"    BME = {bme_temp / 100:.2f} C, {pressure} Pa, "
-              f"{humidity / 100:.2f} %RH"
-              + ("" if valid & (1 << 5) else " (invalid)"))
-        print(f"    gas = {gas} ohm"
-              + ("" if valid & (1 << 6) else " (invalid)"))
-        for i, name in enumerate(names):
-            chip_valid = valid & (1 << (7 if i < 4 else 8))
-            print(f"    {name} = {voltage[i]} mV, {current[i]} mA"
-                  + ("" if chip_valid else " (invalid)"))
-
-    def _exp_reply(self, addr, payload):
-        reply = self.link.txrx(0x02, addr, payload, timeout_s=25.0)
+        reply = self.link.txrx(1, 5, payload, timeout_s=max(self.timeout, 15))
         if reply is None:
             return
-        if len(reply) < 3:
-            print("[!] short EXP gateway reply")
+        if len(reply) != 8:
+            print("[!] invalid sen_cfg length")
             return
-        status, length = struct.unpack_from("<BH", reply)
-        if len(reply) != length + 3:
-            print("[!] malformed EXP gateway reply length")
-            return
-        print(f"    EXP gateway status = {status}")
-        print(reply[3:].decode("utf-8", errors="replace"))
-
-    def do_exp_ping(self, arg):
-        "exp_ping -- Check EXP UART using tlm_json system. TYPE=0x02 ADDR=0x0A"
-        self._exp_reply(0x0A, b"")
-
-    def do_exp_tlm(self, arg):
-        "exp_tlm <section> -- Get EXP schema-2 telemetry. TYPE=0x02 ADDR=0x0B"
-        section = arg.strip()
-        allowed = {"system", "sensors", "power", "pc", "heaters", "pump",
-                   "valves", "motors", "burn", "ir", "cameras", "data", "all"}
-        if section not in allowed:
-            print("usage: exp_tlm <system|sensors|power|pc|heaters|pump|valves|motors|burn|ir|cameras|data|all>")
-            return
-        self._exp_reply(0x0B, section.encode("ascii"))
-
-    def do_exp_run(self, arg):
-        "exp_run <EXP command> -- Run EXP UART text command. TYPE=0x02 ADDR=0x0C"
-        command = arg.strip()
-        if not command or len(command.encode("utf-8")) > 95:
-            print("usage: exp_run <EXP command up to 95 bytes>")
-            return
-        self._exp_reply(0x0C, command.encode("utf-8"))
-
-    def do_sen_bme_cfg(self, arg):
-        "sen_bme_cfg EXP get|set <temp_os> <press_os> <hum_os> <filter>|result <id> -- Configure EXP BME via TYPE=0x02 ADDR=0x0C"
-        parts = arg.split()
-        usage = "usage: sen_bme_cfg EXP get | set <skip|1x|2x|4x|8x|16x> <skip|1x|2x|4x|8x|16x> <skip|1x|2x|4x|8x|16x> <off|1|3|7|15|31|63|127> | result <id>"
-        if len(parts) < 2 or parts[0].upper() != "EXP":
-            print(usage)
-            return
-        action = parts[1].lower()
-        if action == "get" and len(parts) == 2:
-            command = "bme688_cfg_get"
-        elif action == "set" and len(parts) == 6:
-            os_codes = {"skip": 0, "1x": 1, "2x": 2, "4x": 3, "8x": 4, "16x": 5}
-            filter_codes = {"off": 0, "1": 1, "3": 2, "7": 3,
-                            "15": 4, "31": 5, "63": 6, "127": 7}
-            names = [part.lower() for part in parts[2:]]
-            if any(name not in os_codes for name in names[:3]) or names[3] not in filter_codes:
-                print(usage)
-                return
-            command = "bme688_cfg_set {} {} {} {} 0 0 0".format(
-                *(os_codes[name] for name in names[:3]), filter_codes[names[3]])
-        elif action == "result" and len(parts) == 3:
-            try:
-                request_id = int(parts[2], 0)
-            except ValueError:
-                request_id = 0
-            if not 1 <= request_id <= 0xffffffff:
-                print(usage)
-                return
-            command = f"bme688_result {request_id}"
+        if reply[0] & 0x40:
+            print(f"BME oversampling codes (T/P/H)={reply[0]&7}/{reply[0]>>3&7}/{reply[1]&7} filter_code={reply[1]>>3&7}")
         else:
-            print(usage)
-            return
-        self.do_exp_run(command)
-
-    def do_sen_imu_cfg(self, arg):
-        "sen_imu_cfg EXP get|reset|set accel|gyro <odr> <scale>|set freefall|wakeup <threshold> <duration>|result <id> -- Configure EXP IMU via TYPE=0x02 ADDR=0x0C"
-        parts = arg.split()
-        usage = ("usage: sen_imu_cfg EXP get | reset | result <id> | "
-                 "set accel|gyro <off|12.5Hz|26Hz|52Hz|104Hz|208Hz|416Hz|833Hz> <scale> | "
-                 "set freefall|wakeup <threshold> <duration>")
-        if len(parts) < 2 or parts[0].upper() != "EXP":
-            print(usage)
-            return
-        action = parts[1].lower()
-        if action == "get" and len(parts) == 2:
-            command = "lsm6d_conf_get"
-        elif action == "reset" and len(parts) == 2:
-            command = "lsm6d_init"
-        elif action == "result" and len(parts) == 3:
-            try:
-                request_id = int(parts[2], 0)
-            except ValueError:
-                request_id = 0
-            if not 1 <= request_id <= 0xffffffff:
-                print(usage)
-                return
-            command = f"lsm6d_result {request_id}"
-        elif action == "set" and len(parts) == 5:
-            channel = parts[2].lower()
-            if channel in ("accel", "gyro"):
-                odr_codes = {"off": 0, "12.5hz": 1, "26hz": 2, "52hz": 3,
-                             "104hz": 4, "208hz": 5, "416hz": 6, "833hz": 7}
-                accel_scales = {"2g": 0, "16g": 1, "4g": 2, "8g": 3}
-                gyro_scales = {"125dps": 0, "250dps": 1, "500dps": 2,
-                               "1000dps": 3, "2000dps": 4}
-                scales = gyro_scales if channel == "gyro" else accel_scales
-                odr, scale = parts[3].lower(), parts[4].lower()
-                if odr not in odr_codes or scale not in scales:
-                    print(usage)
-                    return
-                command = f"lsm6d_conf_{channel} {odr_codes[odr]} {scales[scale]}"
-            elif channel in ("freefall", "wakeup"):
-                try:
-                    threshold, duration = int(parts[3], 0), int(parts[4], 0)
-                except ValueError:
-                    print(usage)
-                    return
-                bounds = (7, 63) if channel == "freefall" else (63, 3)
-                if not 0 <= threshold <= bounds[0] or not 0 <= duration <= bounds[1]:
-                    print(usage)
-                    return
-                suffix = "ff" if channel == "freefall" else "wu"
-                command = f"lsm6d_conf_{suffix} {threshold} {duration}"
-            else:
-                print(usage)
-                return
+            print("BME unavailable")
+        if reply[6] & 0x20:
+            print(f"IMU accel={reply[2]&7}/{reply[2]>>3&3} gyro={reply[2]>>5}/{reply[3]&7} "
+                  f"freefall={reply[6]&7}/{reply[4]&63} wakeup={reply[5]&63}/{reply[4]>>6}")
         else:
-            print(usage)
-            return
-        self.do_exp_run(command)
+            print("IMU unavailable")
 
     def do_sen_stat(self, arg):
-        "sen_stat <OBC|EXP|PDU> get <all|temperature|bme|imu|flow|power|camera|limits> [source] [cursor n] -- Paged sensor values and health. TYPE=0x01 ADDR=0x07"
-        parts = arg.split()
-        usage = "usage: sen_stat <OBC|EXP|PDU> get <group> [source] [cursor n]"
-        boards = {"OBC": 3, "EXP": 4, "PDU": 5}
-        groups = {name: i for i, name in enumerate(
-            ("all", "temperature", "bme", "imu", "flow", "power", "camera", "limits"))}
-        sources = {
-            3: ("all", "board_temp", "ntc", "bme", "pac_u6", "pac_u2", "mipi1", "mipi2"),
-            4: ("all", "board_temp", "ntc", "bme", "imu", "flow1", "flow2",
-                "pac", "camera1", "camera2", "limits"),
-            5: ("all", "board_temp", "pac"),
+        "sen_stat all|temperature|bme|imu|flow -- Sensor status (01/06)"
+        groups = {
+            "temperature": ("OBC_board_cC", "OBC_NTC1_cC", "OBC_NTC2_cC", "OBC_NTC3_cC", "OBC_NTC4_cC",
+                            "PDU_board_cC", "EXP_board_cC", "EXP_NTC1_cC", "EXP_NTC2_cC", "EXP_NTC3_cC", "EXP_NTC4_cC"),
+            "bme": ("temperature_cC", "pressure_10Pa", "humidity_cPct"),
+            "imu": ("temperature_cC", "accel_x_mg", "accel_y_mg", "accel_z_mg", "gyro_x_dps", "gyro_y_dps", "gyro_z_dps"),
+            "flow": ("SLF1_flow_uL_min", "SLF1_temperature_cC", "SLF2_flow_uL_min", "SLF2_temperature_cC"),
         }
-        if len(parts) < 3 or parts[0].upper() not in boards or parts[1].lower() != "get" or parts[2].lower() not in groups:
-            print(usage)
+        name = arg.strip().lower()
+        reports = ("all", *groups)
+        if name not in reports:
+            print(self.do_sen_stat.__doc__)
             return
-        board = boards[parts[0].upper()]
-        group = groups[parts[2].lower()]
-        remaining = parts[3:]
-        source = 0
-        if remaining and remaining[0].lower() != "cursor":
-            try:
-                source = sources[board].index(remaining[0].lower())
-            except ValueError:
-                print(usage)
-                return
-            remaining = remaining[1:]
-        cursor = 0
-        if remaining:
-            if len(remaining) != 2 or remaining[0].lower() != "cursor":
-                print(usage)
-                return
-            try:
-                cursor = int(remaining[1], 0)
-            except ValueError:
-                print(usage)
-                return
-            if not 0 <= cursor <= 254:
-                print(usage)
-                return
-        reply = self.link.txrx(0x01, 0x07, bytes((board, group, source, cursor)), timeout_s=self.timeout)
+        reply = self.link.txrx(1, 6, bytes([reports.index(name)]), timeout_s=max(self.timeout, 15))
         if reply is None:
             return
-        if len(reply) < 10 or len(reply) != 10 + 12 * reply[4] or reply[0] != board:
-            print("[!] invalid sen_stat reply")
+        selected = groups if name == "all" else (name,)
+        if len(reply) != sum(2 + 2 * len(groups[group]) for group in selected):
+            print("[!] invalid sen_stat length")
             return
-        epoch = struct.unpack_from("<I", reply, 6)[0]
-        next_cursor = "end" if reply[5] == 255 else str(reply[5])
-        print(f"    {parts[0].upper()} {'offline' if reply[3] else 'online'} epoch={epoch} records={reply[4]} next_cursor={next_cursor}")
-        for offset in range(10, len(reply), 12):
-            sensor_id, channel, flags, unit, age, value = struct.unpack_from("<BBBBIi", reply, offset)
-            name = sources[board][sensor_id] if sensor_id < len(sources[board]) else "unknown"
-            if flags & 1:
-                reading = {1: lambda: f"{value / 100:.2f} C",
-                           2: lambda: f"{value} Pa",
-                           3: lambda: f"{value / 100:.2f} %RH",
-                           4: lambda: f"{value} ohm",
-                           5: lambda: f"{value} mg",
-                           6: lambda: f"{value / 1000:.3f} dps",
-                           7: lambda: f"{value / 100:.2f} uL/min",
-                           8: lambda: "yes" if value else "no"}.get(unit, lambda: str(value))()
-            else:
-                reading = ("unsupported" if flags & 0x20 else "error" if flags & 0x10
-                           else "disabled" if flags & 0x08 else "stale" if flags & 0x02
-                           else "unavailable")
-            age_text = "unknown" if age == 0xffffffff else str(age)
-            print(f"    {name}[{channel}] {reading} flags=0x{flags:02x} age_ms={age_text}")
+        offset = 0
+        for group in selected:
+            fields = groups[group]
+            mask, *values = struct.unpack_from(f"<H{len(fields)}h", reply, offset)
+            offset += 2 + 2 * len(fields)
+            for bit, (field, value) in enumerate(zip(fields, values)):
+                print(f"{group}.{field}={value if mask & (1 << bit) else 'unavailable'}")
 
     def do_uvc_cfg(self, arg):
-        "uvc_cfg <1|2|3|4> get|set <setting> <value> ... -- USB camera profile. TYPE=0x01 ADDR=0x10"
+        "uvc_cfg get | usb <camera> set <field> <value> ... | mipi <board> <sensor> route <id> | ir <camera> set <model> <address> <format> <hz> <emissivity_milli>"
         parts = arg.split()
-        usage = "usage: uvc_cfg <1|2|3|4> get|set <setting> <value> ..."
+        usage = "usage: uvc_cfg get | uvc_cfg <1|2|3|4> set <setting> <value> ..."
+        if parts[:1] == ["usb"]:
+            parts = parts[1:]
+        elif parts[:1] in (["ir"], ["mipi"]):
+            try:
+                data = bytearray(32)
+                if parts[0] == "mipi":
+                    _, board, sensor, action, request = parts
+                    board, sensor, request = int(board), int(sensor), int(request, 0)
+                    if action != "route" or board not in (1,2) or not 0 <= sensor <= 3 or not 0 < request <= 0xffffffff:
+                        raise ValueError
+                    struct.pack_into("<BBBBI", data, 0, 2, board, sensor, 1, request)
+                else:
+                    _, cam, action, model, address, fmt, hz, emiss = parts
+                    cam, address, hz, emiss = int(cam), int(address,0), int(hz), int(emiss)
+                    if action != "set" or cam not in (0,1) or not 8 <= address <= 119 or hz not in (2,4,8,16) or not 100 <= emiss <= 1000:
+                        raise ValueError
+                    struct.pack_into("<8BH", data, 0, 3, cam, 0, 1, ("mlx90640","mlx90642").index(model)+1,
+                                     address, ("int16","float32").index(fmt)+1, hz, emiss)
+            except ValueError:
+                print("usage: uvc_cfg mipi <board> <sensor> route <id> | uvc_cfg ir <camera> set <model> <address> <format> <hz> <emissivity_milli>")
+                return
+            reply = self.link.txrx(1, 0x10, bytes(data), timeout_s=self.timeout)
+            if reply is not None:
+                print("    accepted" if reply == data else "[!] unexpected camera profile")
+            return
+        if parts == ["get"]:
+            parts = ["1", "get"]
         if len(parts) < 2 or parts[0] not in ("1", "2", "3", "4"):
             print(usage)
             return
         camera = int(parts[0])
         if parts[1] == "get" and len(parts) == 2:
-            payload = bytes((camera,))
+            if camera != 1:
+                print("ICD v1.2 GET reads the default camera profile")
+                return
+            payload = b""
         elif parts[1] == "set" and len(parts) >= 4 and len(parts) % 2 == 0:
             data = bytearray(32)
-            data[0:2] = bytes((camera, 1))
+            data[:4] = bytes((1, camera, 0, 1))
             mask = 0
             fields = {"exposure_time": (5, 17, 4), "gain": (6, 21, 2),
                       "focus": (8, 24, 2), "white_balance_temp": (10, 27, 2),
-                      "brightness": (11, 29, 2)}
+                      "brightness": (11, 29, 2), "led_pwm": (12, 31, 1)}
             try:
                 for name, value in zip(parts[2::2], parts[3::2]):
                     if name == "format" and value == "MJPG":
-                        data[4:8] = b"MJPG"; mask |= 1
+                        data[6] = 1; mask |= 1
                     elif name == "resolution":
                         width, height = map(int, value.lower().split("x"))
                         if not 1 <= width <= 65535 or not 1 <= height <= 65535: raise ValueError
@@ -513,7 +401,7 @@ class BeeDalRepl(cmd.Cmd):
                         data[offset:offset + size] = number.to_bytes(size, "little", signed=name == "brightness")
                         mask |= 1 << bit
                     else: raise ValueError
-                struct.pack_into("<H", data, 2, mask)
+                struct.pack_into("<H", data, 4, mask)
             except (ValueError, TypeError):
                 print(usage)
                 return
@@ -521,14 +409,14 @@ class BeeDalRepl(cmd.Cmd):
         else:
             print(usage)
             return
-        reply = self.link.txrx(0x01, 0x30 if len(payload) == 1 else 0x10, payload, timeout_s=max(self.timeout, 30))
+        reply = self.link.txrx(0x01, 0x10, payload, timeout_s=max(self.timeout, 30))
         if reply is None:
             return
-        if len(reply) != 32 or reply[0] != camera or reply[1] != 1:
+        if len(reply) != 32 or reply[:4] != bytes((1,camera,0,1)):
             print("[!] invalid uvc_cfg reply")
             return
-        mask = struct.unpack_from("<H", reply, 2)[0]
-        print(f"    camera={camera} mask=0x{mask:03x} format={reply[4:8].decode('ascii', errors='replace') if mask & 1 else 'unset'}")
+        mask = struct.unpack_from("<H", reply, 4)[0]
+        print(f"    camera={camera} mask=0x{mask:03x} format={'MJPG' if mask & 1 else 'unset'}")
         if mask & 6:
             print(f"    resolution={struct.unpack_from('<H', reply, 8)[0]}x{struct.unpack_from('<H', reply, 10)[0]}")
         if mask & 8:
@@ -545,52 +433,62 @@ class BeeDalRepl(cmd.Cmd):
                 print(f"    {label}={value}")
 
     def do_uvc_ctl(self, arg):
-        "uvc_ctl <1|2|3|4> capture <request_id> -- Queue one JPEG. TYPE=0x01 ADDR=0x11"
+        "uvc_ctl usb <camera> capture <id> | mipi <board> <sensor> capture <id> | ir <camera> capture|init|buffer_on|buffer_off <id>"
         parts = arg.split()
-        if len(parts) != 3 or parts[0] not in ("1", "2", "3", "4") or parts[1] != "capture":
-            print("usage: uvc_ctl <1|2|3|4> capture <request_id>")
+        if parts[:1] == ["usb"]:
+            parts = parts[1:]
+        if len(parts)==3 and parts[0] in ("1","2","3","4") and parts[1]=="capture":
+            kind, device, sensor, op = 1, int(parts[0]), 0, 1
+        elif len(parts)==5 and parts[0]=="mipi" and parts[1] in ("1","2") and parts[2] in ("0","1","2","3") and parts[3]=="capture":
+            kind, device, sensor, op = 2, int(parts[1]), int(parts[2]), 1
+        elif len(parts)==4 and parts[0]=="ir" and parts[1] in ("0","1") and parts[2] in ("capture","init","buffer_on","buffer_off"):
+            kind, device, sensor, op = 3, int(parts[1]), 0, ("capture","init","buffer_on","buffer_off").index(parts[2])+1
+        else:
+            print(self.do_uvc_ctl.__doc__)
             return
         try:
-            request_id = int(parts[2], 0)
-            if not 1 <= request_id <= 0xffffffff: raise ValueError
+            request_id = int(parts[-1], 0)
+            if not 1 <= request_id <= 0xffffffff:
+                raise ValueError
         except ValueError:
             print("request_id must be 1..4294967295")
             return
-        payload = struct.pack("<BBHI", int(parts[0]), 1, 0, request_id)
+        payload = struct.pack("<BBBBI", kind, device, sensor, op, request_id)
         reply = self.link.txrx(0x01, 0x11, payload, timeout_s=self.timeout)
         if reply is not None:
             if len(reply) != 4:
                 print("[!] invalid uptime ACK")
             else:
-                print(f"    capture accepted; uptime={struct.unpack('<I', reply)[0]} s")
+                print(f"    request accepted; uptime={struct.unpack('<I', reply)[0]} s")
 
     def do_uvc_stat(self, arg):
-        "uvc_stat <1|2|3|4> get <request_id> -- Read JPEG capture state. TYPE=0x01 ADDR=0x12"
-        parts = arg.split()
-        if len(parts) != 3 or parts[0] not in ("1", "2", "3", "4") or parts[1] != "get":
-            print("usage: uvc_stat <1|2|3|4> get <request_id>")
+        "uvc_stat -- Read USB camera states, the latest MIPI job and both EXP IR states. TYPE=0x01 ADDR=0x12"
+        if arg.strip():
+            print("usage: uvc_stat")
             return
-        try:
-            request_id = int(parts[2], 0)
-            if not 1 <= request_id <= 0xffffffff: raise ValueError
-        except ValueError:
-            print("request_id must be 1..4294967295")
+        reply = self.link.txrx(1, 0x12, b"", timeout_s=self.timeout)
+        if reply is None:
             return
-        reply = self.link.txrx(0x01, 0x31, struct.pack("<BI", int(parts[0]), request_id),
-                               timeout_s=self.timeout)
-        if reply is not None:
-            self._show_uvc_capture_reply(reply, int(parts[0]), request_id)
-
-    @staticmethod
-    def _show_uvc_capture_reply(reply, camera, request_id):
-        if len(reply) != 8 or reply[0] != camera or struct.unpack_from("<I", reply, 4)[0] != request_id:
-            print("[!] invalid UVC capture reply")
+        if len(reply) != 6:
+            print("[!] invalid UVC status length")
             return
-        states = ("unknown", "queued", "capturing", "saved", "failed")
-        state = states[reply[1]] if reply[1] < len(states) else "invalid"
-        print(f"    camera={camera} request_id={request_id} state={state} error={reply[2]}")
-        if reply[1] == 3:
-            print(f"    path=/home/bee/data/images/usb/USB{camera-1}_{request_id:08d}.jpg")
+        states, known, ir0, ir1 = struct.unpack("<HHBB",reply)
+        labels = ("unknown","queued","capturing","saved","capture_failed","file_missing")
+        for i in range(4):
+            state = (states >> (4*i)) & 15
+            print(f"    usb={i+1} state={labels[state] if state<len(labels) else 'invalid'}")
+        ir_labels = ("idle","capturing","captured_on_exp","saved_on_obc","failed","initializing","initialized","unconfirmed")
+        for i, state in enumerate((ir0,ir1)):
+            buffer = ("on" if state & 0x40 else "off") if state & 0x80 else "unknown"
+            print(f"    ir={i} state={ir_labels[state & 7]} buffer={buffer}")
+        phase = (known >> 4) & 3
+        if phase:
+            label = ("idle", "running", "done", "failed")[phase]
+            operation = "capture" if known & 64 else "route"
+            print(f"    mipi state={label} board={1 + ((known >> 7) & 1)} "
+                  f"sensor={(known >> 8) & 3} operation={operation} tag={known >> 10}")
+        else:
+            print("    mipi state=idle")
 
     def do_dat_lst(self, arg):
         "dat_lst <mark> -- Get HK/SCI1/SCI2 file counts. TYPE=0x03 ADDR=0x00"
@@ -744,14 +642,10 @@ class BeeDalRepl(cmd.Cmd):
             print(f"    {name:12s} = {val}")
 
     def do_dat_mrk(self, arg):
-        "dat_mrk <mark 0-254> -- ICD name for dat_mark"
-        return self.do_dat_mark(arg)
-
-    def do_dat_mark(self, arg):
-        "dat_mark <mark 0-254> -- Tag the file selected by dat_sel. TYPE=0x03 ADDR=0x05"
+        "dat_mrk <mark 0-254> -- Tag the file selected by dat_sel. TYPE=0x03 ADDR=0x05"
         parts = arg.split()
         if len(parts) != 1:
-            print("usage: dat_mark <mark 0-254>")
+            print("usage: dat_mrk <mark 0-254>")
             return
         try:
             mark = int(parts[0], 0)
@@ -768,37 +662,6 @@ class BeeDalRepl(cmd.Cmd):
             (uptime,) = struct.unpack(protocol.PING_TM_FMT, resp)
             print(f"    marked = {mark}  (uptime = {uptime} s)")
 
-    def do_shell(self, arg):
-        "shell <command> -- Run a shell command"
-        cmd_str = arg.strip()
-        if len(cmd_str) >= 2 and cmd_str[0] == cmd_str[-1] and cmd_str[0] in ('"', "'"):
-            cmd_str = cmd_str[1:-1]  # quoting is optional -- the rest of the line is already one arg
-        if not cmd_str:
-            print("usage: shell <command>  (e.g. shell ls -la)")
-            return
-        cmd = cmd_str.encode("utf-8", errors="replace")
-        if len(cmd) > protocol.SHELL_MAX_CMD:
-            print(f"[!] command too long ({len(cmd)} bytes, max {protocol.SHELL_MAX_CMD})")
-            return
-
-        resp = self.link.txrx(protocol.SHELL_TYPE, protocol.SHELL_ADDR, cmd, timeout_s=self.timeout)
-        if resp is None:
-            return
-        hdr_len = struct.calcsize(protocol.SHELL_TM_HDR_FMT)
-        if len(resp) < hdr_len:
-            print(f"[!] unexpected payload length {len(resp)} (expected >= {hdr_len})")
-            return
-
-        exit_status, exit_code, truncated, out_len = struct.unpack(
-            protocol.SHELL_TM_HDR_FMT, resp[:hdr_len])
-        output = resp[hdr_len:hdr_len + out_len]
-
-        status_name = protocol.SHELL_EXIT_STATUS_NAMES.get(exit_status, "unknown")
-        print(output.decode("utf-8", errors="replace"), end="" if output.endswith(b"\n") else "\n")
-        if truncated:
-            print("    [...output truncated...]")
-        print(f"    status = {status_name}  code = {exit_code}  bytes = {out_len}")
-
     def do_raw(self, arg):
         "raw <type_hex> <addr_hex> [payload bytes...] -- Send an arbitrary TC frame"
         parts = arg.split()
@@ -813,15 +676,6 @@ class BeeDalRepl(cmd.Cmd):
             print("[!] arguments must be integers (hex OK, e.g. 0x01)")
             return
         self.link.txrx(type_, addr, payload, timeout_s=self.timeout)
-
-    def do_debug_handoff(self, arg):
-        "debug_handoff"
-        confirm = arg.strip().lower()
-        if confirm != "yes":
-            print("Run 'debug_handoff yes' to actually send it.")
-            return
-        payload = b"DEBUG_HANDOFF_OK"
-        self.link.txrx(0xFF, 0x00, payload, timeout_s=self.timeout)
 
     def do_verbose(self, arg):
         "verbose [on|off] -- toggle full frame/header/timing debug dump (no argument = show current)"
@@ -853,10 +707,10 @@ class BeeDalRepl(cmd.Cmd):
 
     # -- categorized help --------------------------------------------------
     CATEGORIES = [
-        ("TELEMETRY", ["ping", "tm_get", "tm_obc_get"]),
-        ("SYSTEM", ["sys_info", "sys_rtc", "pdu_vout", "pwr_en", "pwr_stat", "sen_bme_cfg", "sen_imu_cfg", "sen_stat", "uvc_cfg", "uvc_ctl", "uvc_stat"]),
-        ("DATA TRANSFER", ["dat_lst", "dat_sel", "dat_get", "dat_download", "dat_des", "dat_del", "dat_mark"]),
-        ("SESSION", ["raw", "debug_handoff", "shell", "verbose", "timeout", "help", "quit"]),
+        ("TELEMETRY", ["ping", "tm_get"]),
+        ("SYSTEM", ["sys_info", "sys_rtc_cfg", "pwr_adj_cfg", "pwr_en", "pwr_stat", "sen_cfg", "sen_stat", "uvc_cfg", "uvc_ctl", "uvc_stat"]),
+        ("DATA TRANSFER", ["dat_lst", "dat_sel", "dat_get", "dat_download", "dat_des", "dat_del", "dat_mrk"]),
+        ("SESSION", ["raw", "verbose", "timeout", "help", "quit"]),
     ]
 
     def _short_doc(self, name):

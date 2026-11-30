@@ -32,6 +32,7 @@ int gui_pdu_heartbeat(uint8_t action, uint32_t period_ms,
                       uint8_t *enabled, uint32_t *on_ms, uint32_t *off_ms);
 /* Write the PDU bootloader key; the MCU resets shortly after acknowledging. */
 int gui_pdu_enter_bootloader(void);
+int gui_pdu_reset(void);
 
 #define PDU_VALID_FLAGS 1U
 #define PDU_VALID_MODE 2U

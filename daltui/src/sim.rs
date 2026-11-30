@@ -120,7 +120,6 @@ pub struct Pump4 {
 }
 
 pub struct Drv {
-    pub detected: bool,
     pub inited: bool,
     pub fault: bool,
 }
@@ -150,19 +149,17 @@ pub struct IrSetup {
     pub pwm_hz: i32,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct BurnSetup {
-    pub duty: i32,
     pub burn_time_ms: i32,
-    pub max_total_current_ma: i32,
+}
+
+impl Default for BurnSetup {
+    fn default() -> Self { Self { burn_time_ms: 5000 } }
 }
 
 impl BurnSetup {
-    pub fn valid(&self) -> bool {
-        (1..=100).contains(&self.duty)
-            && (50..=1000).contains(&self.burn_time_ms)
-            && (1..=3000).contains(&self.max_total_current_ma)
-    }
+    pub fn valid(&self) -> bool { (50..=30000).contains(&self.burn_time_ms) }
 }
 
 impl Rail {
@@ -194,7 +191,7 @@ pub struct Obc {
     pub bme_t: f32,
     pub bme_p_pa: i32,
     pub bme_rh: f32,
-    pub bme_gas: i32,
+    pub bme_gas: Option<u32>, // gas resistance in Ohm; None when unavailable
     pub u6: [Rail; 4],
     pub u2: [Rail; 4],
     pub ai_efuse: bool,
@@ -202,6 +199,9 @@ pub struct Obc {
     pub usb: [bool; 4],
     pub mipi: [bool; 2],
     pub led_pwm: i32,
+    pub usb_exposure: [i32; 4],
+    pub usb_focus: [i32; 4],
+    pub usb_params_actual: [Option<(u32, u16)>; 4],
     pub usb_led_pwm: [i32; 4],
     pub usb_sel: usize,
     pub usb_shot: [Shot; 4],
@@ -256,7 +256,15 @@ impl Default for HeaterProfile {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct PowerOffRequest {
+    pub mask: u16,
+    pub confirm_selected: bool,
+}
+
 pub struct Exp {
+    pub dose: crate::dose::Dose,
+    pub flows: crate::flow::Flow,
     pub sensor_draft: [u8; 12],
     pub sensor_actual: Option<([u8; 12], [bool; 2])>,
     pub sensor_readings: [Option<Vec<Option<i16>>>; 2],
@@ -266,6 +274,7 @@ pub struct Exp {
     pub age: f64,
     pub sln: bool,
     pub motor: bool,
+    pub power_off_request: Option<PowerOffRequest>,
     pub exp12v: bool,
     pub pac: [Rail; 4],
     pub ntc: [f32; 4],
@@ -283,6 +292,7 @@ pub struct Exp {
     pub ht_running: [bool; 4],
     pub ht_status_seen: [bool; 4],
     pub ht_status_at: Option<f64>,
+    pub ht_native_seen_at: [Option<f64>; 4],
     pub ht_main_temp: [f32; 4],
     pub ht_sec_temp: [f32; 4],
     pub ht_requested: [u8; 4],
@@ -322,6 +332,7 @@ pub struct Exp {
     pub ir_status_seen: [bool; 2],
     pub ir_sel: usize,
     pub ir_setup: [IrSetup; 2],
+    pub ir_limits: [Option<[u8; 7]>; 2],
     pub ir_applied: [Option<IrSetup>; 2],
     pub ir_set_pending: [Option<(&'static str, i32)>; 2],
     pub ir_configured: [bool; 2],
@@ -330,6 +341,7 @@ pub struct Exp {
     pub cam_sel: usize,
     pub camera: [IrCamera; 2],
     pub burn_sel: usize,
+    pub burn_applied_ms: [i32; 2],
     pub burn_setup: [BurnSetup; 2],
     pub burn_configured: [bool; 2],
     pub burn_armed_until: Option<(usize, f64)>,
@@ -680,7 +692,7 @@ impl Sim {
             bme_t: 27.0,
             bme_p_pa: 101_300,
             bme_rh: 38.0,
-            bme_gas: 120_000,
+            bme_gas: Some(120_000),
             u6: [
                 rail("5V_SAMA7", 5020, 420),
                 rail("5V_FPGA", 5010, 180),
@@ -699,6 +711,9 @@ impl Sim {
             mipi: [false; 2],
             led_pwm: 0,
             usb_led_pwm: [0; 4],
+            usb_exposure: [157; 4],
+            usb_focus: [330; 4],
+            usb_params_actual: [None; 4],
             usb_sel: 0,
             usb_shot: [Shot::new(), Shot::new(), Shot::new(), Shot::new()],
             mipi_sel: 0,
@@ -708,6 +723,8 @@ impl Sim {
             snapshot_age: 0.0,
         };
         let exp = Exp {
+            dose: crate::dose::Dose::default(),
+            flows: crate::flow::Flow::default(),
             sensor_draft: [2, 3, 1, 2, 5, 3, 5, 3, 0, 0, 0, 0],
             sensor_actual: None,
             sensor_readings: [None, None],
@@ -717,6 +734,7 @@ impl Sim {
             age: 0.0,
             sln: false,
             motor: false,
+            power_off_request: None,
             exp12v: false,
             pac: [
                 rail("12V_MOTOR", 0, 0),
@@ -739,6 +757,7 @@ impl Sim {
             ht_running: [false; 4],
             ht_status_seen: [true; 4],
             ht_status_at: None,
+            ht_native_seen_at: [None; 4],
             ht_main_temp: [24.0; 4],
             ht_sec_temp: [24.0; 4],
             ht_requested: [0; 4],
@@ -769,7 +788,6 @@ impl Sim {
                 en: false,
             },
             drv: Drv {
-                detected: false,
                 inited: false,
                 fault: false,
             },
@@ -810,6 +828,7 @@ impl Sim {
             ir_status_seen: [true; 2],
             ir_sel: 0,
             ir_set_pending: [None; 2],
+            ir_limits: [None; 2],
             ir_applied: [Some(IrSetup {
                 duty: 0,
                 max_duty: 100,
@@ -827,8 +846,9 @@ impl Sim {
             cam_sel: 0,
             camera: std::array::from_fn(|_| IrCamera::default()),
             burn_sel: 0,
+            burn_applied_ms: [5000; 2],
             burn_setup: [BurnSetup::default(); 2],
-            burn_configured: [false; 2],
+            burn_configured: [true; 2],
             burn_armed_until: None,
             burn_state: "IDLE".into(),
             burn_active_wire: None,
@@ -1054,7 +1074,7 @@ impl Sim {
         o.bme_t = 27.0 + 0.5 * wob(t, 8.0);
         o.bme_p_pa = 101_300 + (60.0 * wob(t, 9.0)) as i32;
         o.bme_rh = 38.0 + 2.0 * wob(t, 10.0);
-        o.bme_gas = 120_000 + (4000.0 * wob(t, 11.0)) as i32;
+        o.bme_gas = Some((120_000 + (4000.0 * wob(t, 11.0)) as i32) as u32);
 
         let usb = o.usb.iter().filter(|&&b| b).count() as i32;
         let mipi = o.mipi.iter().filter(|&&b| b).count() as i32;
@@ -1161,7 +1181,7 @@ impl Sim {
                 e.heater = [0; 4];
                 logs.push((
                     Level::Warn,
-                    format!("heater thermal limit: NTC {hot:.1} C, all heaters stopped"),
+                    format!("heater thermal limit: NTC {hot:.1} °C, all heaters stopped"),
                 ));
             }
             e.board_t = 26.0 + 0.6 * wob(t, 50.0) + (hot - 24.0) * 0.08;
@@ -1357,7 +1377,7 @@ impl Sim {
             p.last_event = "TEMP".into();
             logs.push((
                 Level::Err,
-                format!("PDU over-temperature {:.1} C: VOUT disabled", p.temp),
+                format!("PDU over-temperature {:.1} °C: VOUT disabled", p.temp),
             ));
         }
         for (l, m) in logs {
@@ -1387,6 +1407,19 @@ impl Sim {
     }
 
     pub fn value(&self, id: &str) -> Val {
+        if id == "exp.flow_channel" {
+            return Val::Idx(self.exp.flows.selected);
+        }
+        if id == "exp.flow_mode" {
+            return Val::Idx(self.exp.flows.mode_draft[self.exp.flows.selected]);
+        }
+        if let Some(i) = crate::dose::field(id) {
+            return if i < 5 {
+                Val::Idx(self.exp.dose.draft[i] as usize)
+            } else {
+                Val::Num(self.exp.dose.draft[i])
+            };
+        }
         match id {
             "obc.dat_filter" => return Val::Num(self.transfer.filter),
             "obc.dat_index" => return Val::Unsigned(self.transfer.index),
@@ -1436,6 +1469,8 @@ impl Sim {
             "obc.mipi_sel" => Val::Idx(o.mipi_sel),
             "obc.mipi_sensor" => Val::Idx(o.mipi_sensor[o.mipi_sel]),
             "obc.mipi_power" => Val::Bool(o.mipi[o.mipi_sel]),
+            "obc.usb_exposure" => Val::Num(o.usb_exposure[o.usb_sel]),
+            "obc.usb_focus" => Val::Num(o.usb_focus[o.usb_sel]),
             "obc.led_pwm" => Val::Num(o.usb_led_pwm[o.usb_sel]),
             "exp.pc_v1" | "exp.pc_v2" | "exp.pc_v3" | "exp.pc_v4" => {
                 Val::Idx(e.pc_valves[idx(id) - 1])
@@ -1536,9 +1571,7 @@ impl Sim {
             "exp.cam_y" => Val::Num(e.camera[e.cam_sel].y),
             "exp.cam_delta" => Val::Num(e.camera[e.cam_sel].delta),
             "exp.burn_sel" => Val::Idx(e.burn_sel),
-            "exp.burn_duty" => Val::Num(e.burn_setup[e.burn_sel].duty),
             "exp.burn_time" => Val::Num(e.burn_setup[e.burn_sel].burn_time_ms),
-            "exp.burn_max_total_current" => Val::Num(e.burn_setup[e.burn_sel].max_total_current_ma),
             "pdu.vout_en" => Val::Bool(p.vout_en),
             "pdu.trans_en" => Val::Bool(p.trans_en),
             "pdu.vout_set" => Val::Num(p.vout_set),
@@ -1560,6 +1593,118 @@ impl Sim {
         }
     }
 
+    pub fn owned_exp_rails(&self, mask: u16) -> u16 {
+        let e = &self.exp;
+        let mut owned = 0;
+        if e.exp12v
+            && (e.heater.iter().any(|&d| d > 0)
+                || e.ht_running.iter().any(|&v| v)
+                || e.ir.iter().any(|&v| v)
+                || e.pc_running
+                || e.camera.iter().any(|c| {
+                    c.pi_status
+                        .as_ref()
+                        .is_some_and(|p| matches!(p.phase, 1..=3))
+                }))
+        {
+            owned |= 1;
+        }
+        if e.sln && (e.u11.en || e.u15.en || e.pc_running) {
+            owned |= 2;
+        }
+        if e.motor
+            && (e.drv.inited
+                || e.motors.iter().any(|m| m.running || m.homing || m.holding)
+                || e.burn_left > 0.0
+                || e.burn_armed_until.is_some())
+        {
+            owned |= 4;
+        }
+        owned & mask
+    }
+
+    pub fn confirm_power_off(&mut self) {
+        let Some(request) = self.exp.power_off_request.take() else {
+            return;
+        };
+        if !request.confirm_selected || request.mask == 0 || request.mask & !7 != 0 {
+            return;
+        }
+        if self.live.mode != Mode::Sim {
+            if !self.live.connected {
+                self.log(
+                    Sub::Exp,
+                    Level::Warn,
+                    "Force OFF not sent: link is disconnected",
+                );
+                return;
+            }
+            let command =
+                crate::proto::pwr_en_mask(crate::proto::Board::Exp, request.mask, false, true);
+            crate::live::note_exp_power_intent(self, &command);
+            self.live.send(
+                command,
+                crate::link::Why::Action("exp.power_force_off".into()),
+            );
+            return;
+        }
+        let e = &mut self.exp;
+        if request.mask & 1 != 0 {
+            e.exp12v = false;
+            e.heater = [0; 4];
+            e.ht_running = [false; 4];
+            e.ht_requested = [0; 4];
+            e.ht_applied = [0; 4];
+            e.ht_manual_left = [0.0; 4];
+            e.ir = [false; 2];
+            e.ir_actual_duty = [0; 2];
+            e.ir_off_at = [None; 2];
+            for c in &mut e.camera {
+                if let Some(p) = &mut c.pi_status {
+                    if matches!(p.phase, 1..=3) {
+                        p.phase = 4;
+                        p.reason = "FORCED_OFF".into();
+                        p.applied = 0;
+                    }
+                }
+            }
+        }
+        if request.mask & 2 != 0 {
+            e.sln = false;
+            e.u11.en = false;
+            e.u15.en = false;
+            e.u11.inited = false;
+            e.u15.inited = false;
+        }
+        if request.mask & 4 != 0 {
+            e.motor = false;
+            e.drv.inited = false;
+            for m in &mut e.motors {
+                m.running = false;
+                m.homing = false;
+                m.holding = false;
+                m.remaining_steps = 0.0;
+            }
+            if let Some(w) = e.burn_active_wire {
+                e.burn_last[w] = "FORCED_OFF".into();
+            }
+            e.burn_left = 0.0;
+            e.burn_armed_until = None;
+            e.burn_active_wire = None;
+            e.burn_state = "IDLE".into();
+        }
+        if request.mask & 3 != 0 && e.pc_running {
+            e.pc_running = false;
+            e.pc_state = "ERROR".into();
+            e.pc_error = "FORCED_OFF".into();
+        }
+        self.log(
+            Sub::Exp,
+            Level::Warn,
+            format!("Forced EXP power OFF: mask=0x{:04X}", request.mask),
+        );
+    }
+
     pub fn set_bool(&mut self, id: &str, on: bool) {
         if self.live.mode != Mode::Sim && self.live_action(id, Act::Bool(on)) {
             return;
@@ -1567,6 +1712,31 @@ impl Sim {
         if let Some(i) = pc_field_index(id) {
             self.stage_pc_field(i, on as i32);
             return;
+        }
+        let power_mask = match id {
+            "exp.exp12v" => 1,
+            "exp.sln" => 2,
+            "exp.motor" => 4,
+            _ => 0,
+        };
+        if power_mask != 0 {
+            self.exp.power_off_request = None;
+            let owned = if on {
+                0
+            } else {
+                self.owned_exp_rails(power_mask)
+            };
+            if owned != 0 {
+                self.exp.power_off_request = Some(PowerOffRequest {
+                    mask: owned,
+                    confirm_selected: false,
+                });
+                return self.log(
+                    Sub::Exp,
+                    Level::Warn,
+                    "Power OFF refused: rail is owned; confirm Force OFF or Cancel",
+                );
+            }
         }
         let sub = sub_of(id);
         if !self.reachable(sub) {
@@ -1629,7 +1799,6 @@ impl Sim {
                 }
                 self.exp.motor = on;
                 if !on {
-                    self.exp.drv.detected = false;
                     self.exp.drv.inited = false;
                 }
             }
@@ -1753,6 +1922,10 @@ impl Sim {
     }
 
     pub fn set_num(&mut self, id: &str, v: i32) {
+        if let Some(i) = crate::dose::field(id) {
+            self.exp.dose.draft[i] = v;
+            return;
+        }
         match id {
             "exp.cam_pi_target" | "exp.cam_pi_cutoff" | "exp.cam_pi_max" | "exp.cam_pi_kp"
             | "exp.cam_pi_ki" | "exp.cam_pi_timeout" | "exp.cam_pi_slew" => {
@@ -1815,6 +1988,8 @@ impl Sim {
             return;
         }
         match id {
+            "obc.usb_exposure" => return self.obc.usb_exposure[self.obc.usb_sel] = v,
+            "obc.usb_focus" => return self.obc.usb_focus[self.obc.usb_sel] = v,
             "obc.led_pwm" => self.obc.usb_led_pwm[self.obc.usb_sel] = v,
             "exp.ht_duty" => return self.exp.ht_profile[self.exp.ht_sel].duty = v,
             "exp.cam_addr" => return self.exp.camera[self.exp.cam_sel].address = v,
@@ -1877,11 +2052,7 @@ impl Sim {
             "exp.ir_max_duty" => self.exp.ir_setup[self.exp.ir_sel].max_duty = v,
             "exp.ir_max_on" => self.exp.ir_setup[self.exp.ir_sel].on_ms = v,
             "exp.ir_pwm" => self.exp.ir_setup[self.exp.ir_sel].pwm_hz = v,
-            "exp.burn_duty" => self.exp.burn_setup[self.exp.burn_sel].duty = v,
             "exp.burn_time" => self.exp.burn_setup[self.exp.burn_sel].burn_time_ms = v,
-            "exp.burn_max_total_current" => {
-                self.exp.burn_setup[self.exp.burn_sel].max_total_current_ma = v
-            }
             "pdu.vout_set" => {
                 self.pdu.vout_set = v;
                 self.pdu.event_seq += 1;
@@ -1903,6 +2074,18 @@ impl Sim {
     }
 
     pub fn set_idx(&mut self, id: &str, v: usize) {
+        if id == "exp.flow_channel" {
+            self.exp.flows.selected = v.min(1);
+            return;
+        }
+        if id == "exp.flow_mode" {
+            self.exp.flows.mode_draft[self.exp.flows.selected] = v.min(1);
+            return;
+        }
+        if let Some(i) = crate::dose::field(id) {
+            self.exp.dose.draft[i] = v as i32;
+            return;
+        }
         if id == "obc.dat_type" {
             self.transfer.kind = v.min(2);
             return;
@@ -1934,9 +2117,9 @@ impl Sim {
             }
             "obc.usb_sel" => {
                 self.obc.usb_sel = v.min(3);
-                if self.live.mode != Mode::Sim && self.live.uvc.iter().all(Option::is_none) {
+                if self.obc.usb_sel == 0 && self.live.mode != Mode::Sim && self.live.uvc.iter().all(Option::is_none) {
                     self.live.send(
-                        crate::proto::uvc_cfg_get(self.obc.usb_sel as u8 + 1),
+                        crate::proto::uvc_cfg_get(),
                         crate::link::Why::Refresh,
                     );
                 }
@@ -2012,6 +2195,44 @@ impl Sim {
     }
 
     pub fn run(&mut self, id: &str) {
+        if id.starts_with("exp.flow_") && self.live.mode == Mode::Sim {
+            self.exp.flows.channels[self.exp.flows.selected].message =
+                "Connect Console or RS-422 to read/control the real Flow Service".into();
+            self.log(
+                Sub::Exp,
+                Level::Info,
+                "Flow sensor commands require a live EXP connection",
+            );
+            return;
+        }
+        if id.starts_with("exp.dose_") && self.live.mode == Mode::Sim {
+            self.exp.dose.message =
+                "Connect Console or RS-422 to configure or run the EXP dosing task".into();
+            self.log(
+                Sub::Exp,
+                Level::Info,
+                "Dosing requires a live EXP connection",
+            );
+            return;
+        }
+        if self.live.mode == Mode::Sim && id.starts_with("exp.dose_") {
+            self.exp.dose.message = "Connect Console or RS-422 to control the EXP dose task".into();
+            self.log(
+                Sub::Exp,
+                Level::Info,
+                "Dosing requires a live EXP connection",
+            );
+            return;
+        }
+        if id.starts_with("exp.dose_") && self.live.mode == Mode::Sim {
+            self.exp.dose.message = "Connect Console or RS-422 to operate the EXP dose task".into();
+            self.log(
+                Sub::Exp,
+                Level::Info,
+                "Dose control requires a live EXP connection",
+            );
+            return;
+        }
         if id.starts_with("obc.dat_") && self.live.mode == Mode::Sim {
             self.transfer.status = "Simulation: connect Console or RS-422 for file transfer".into();
             self.log(
@@ -2022,6 +2243,14 @@ impl Sim {
             return;
         }
         if self.live.mode != Mode::Sim && self.live_action(id, Act::Run) {
+            return;
+        }
+        if id.starts_with("exp.dose_") {
+            self.log(
+                Sub::Exp,
+                Level::Info,
+                "Dose control requires Console or RS-422 with updated EXP firmware",
+            );
             return;
         }
         if id.starts_with("exp.sensor_") {
@@ -2063,6 +2292,7 @@ impl Sim {
             let draft = self.exp.ir_setup[i];
             let mut applied = self.exp.ir_applied[i].unwrap_or(draft);
             match field {
+                "set_all" => applied = draft,
                 "set_max" => applied.max_duty = draft.max_duty,
                 "set_duty" => applied.duty = draft.duty,
                 "set_pwm" => applied.pwm_hz = draft.pwm_hz,
@@ -2076,7 +2306,6 @@ impl Sim {
                 "on" => {
                     if !self.exp.exp12v
                         || self.exp.ir[1 - i]
-                        || applied.duty == 0
                         || applied.duty > applied.max_duty
                     {
                         return;
@@ -2097,10 +2326,6 @@ impl Sim {
             self.exp.ir_applied[i] = Some(applied);
             if self.exp.ir[i] {
                 self.exp.ir_actual_duty[i] = applied.duty;
-                if applied.duty == 0 {
-                    self.exp.ir[i] = false;
-                    self.exp.ir_off_at[i] = None;
-                }
             }
             return;
         }
@@ -2310,8 +2535,14 @@ impl Sim {
                 self.log(
                     Sub::Exp,
                     Level::Ok,
-                    format!("Point temperature: {:.2} C", measured as f32 / 100.0),
+                    format!("Point temperature: {:.2} °C", measured as f32 / 100.0),
                 );
+            }
+            "obc.usb_params_set" => {
+                let o = &mut self.obc;
+                let i = o.usb_sel;
+                o.usb_params_actual[i] = Some((o.usb_exposure[i] as u32, o.usb_focus[i] as u16));
+                self.log(Sub::Obc, Level::Ok, "USB exposure and focus set (simulated)");
             }
             "obc.capture" => {
                 let cam = self.obc.usb_sel;
@@ -2355,19 +2586,6 @@ impl Sim {
                     format!("usb_cam: camera {} capturing to {path}", cam + 1),
                 );
             }
-            "obc.mipi_route" => {
-                let (c, sn) = (self.obc.mipi_sel, self.obc.mipi_sensor[self.obc.mipi_sel]);
-                self.obc.mipi[c] = true;
-                self.obc.mipi_route = Some((c, sn));
-                self.log(
-                    Sub::Obc,
-                    Level::Ok,
-                    format!(
-                        "MIPI route applied: camera {} sensor {sn}, switch readbacks verified",
-                        c + 1
-                    ),
-                );
-            }
             "obc.mipi_capture" => {
                 if self.obc.mipi_shot.state == ShotState::Capturing {
                     return self.log(
@@ -2380,7 +2598,7 @@ impl Sim {
                 self.obc.mipi[c] = true;
                 self.obc.mipi_route = Some((c, sn));
                 let path = format!(
-                    "/home/bee/data/images/mipi/MIPI{c}.{sn}_H_{:06}.png",
+                    "/home/bee/data/images/mipi/M{c}{sn}_{:06}.png",
                     (self.obc.rx_frames % 999_999) + 1
                 );
                 self.obc.mipi_shot = Shot {
@@ -2419,31 +2637,31 @@ impl Sim {
                 );
             }
             "exp.power_all_on" => {
+                self.exp.power_off_request = None;
                 self.exp.sln = true;
                 self.exp.motor = true;
                 self.exp.exp12v = true;
                 self.log(Sub::Exp, Level::Ok, "power_all_on");
             }
             "exp.power_all_off" => {
-                let e = &self.exp;
-                if e.u11.en
-                    || e.u15.en
-                    || e.motors.iter().any(|m| m.running)
-                    || e.pc_running
-                    || e.heater.iter().any(|&d| d > 0)
-                    || e.ir.iter().any(|&b| b)
-                    || e.burn_armed_until.is_some()
-                    || e.burn_left > 0.0
-                {
+                self.exp.power_off_request = None;
+                let owned = self.owned_exp_rails(7);
+                for (bit, id) in [(1, "exp.exp12v"), (2, "exp.sln"), (4, "exp.motor")] {
+                    if owned & bit == 0 {
+                        self.set_bool(id, false);
+                    }
+                }
+                if owned != 0 {
+                    self.exp.power_off_request = Some(PowerOffRequest {
+                        mask: owned,
+                        confirm_selected: false,
+                    });
                     return self.log(
                         Sub::Exp,
                         Level::Warn,
-                        "power_all_off refused: consumers own a rail",
+                        "Some rails are owned; confirm Force OFF or Cancel",
                     );
                 }
-                self.exp.sln = false;
-                self.exp.motor = false;
-                self.exp.exp12v = false;
                 self.log(Sub::Exp, Level::Ok, "power_all_off");
             }
             "exp.u11_type_set" => {
@@ -2590,25 +2808,12 @@ impl Sim {
                 );
                 self.log(Sub::Exp, Level::Info, m);
             }
-            "exp.drv_detect" => {
-                let ok = self.exp.motor;
-                self.exp.drv.detected = ok;
-                if ok {
-                    self.log(Sub::Exp, Level::Ok, "DRV8910: driver found");
-                } else {
-                    self.log(
-                        Sub::Exp,
-                        Level::Warn,
-                        "DRV8910: no response, MOTOR rail is OFF",
-                    );
-                }
-            }
             "exp.drv_init" => {
-                if !self.exp.drv.detected {
+                if !self.exp.motor {
                     return self.log(
                         Sub::Exp,
                         Level::Warn,
-                        "drv8910_init refused: driver not detected",
+                        "Turn MOTOR rail ON first",
                     );
                 }
                 self.exp.drv.inited = true;
@@ -2617,8 +2822,7 @@ impl Sim {
             "exp.drv_status" => {
                 let d = &self.exp.drv;
                 let m = format!(
-                    "DRV8910 detected={} init={} fault={}",
-                    d.detected as u8,
+                    "DRV8910 init={} fault={}",
                     d.inited as u8,
                     if d.fault { "YES" } else { "none" }
                 );
@@ -2964,6 +3168,7 @@ impl Sim {
                 if !self.exp.burn_setup[i].valid() {
                     return self.log(Sub::Exp, Level::Warn, "burn configuration invalid");
                 }
+                self.exp.burn_applied_ms[i] = self.exp.burn_setup[i].burn_time_ms;
                 self.exp.burn_configured[i] = true;
                 self.exp.burn_status_seen[i] = true;
                 self.log(
@@ -3039,7 +3244,7 @@ impl Sim {
                 }
                 self.exp.burn_armed_until = None;
                 self.exp.burn_left =
-                    self.exp.burn_setup[self.exp.burn_sel].burn_time_ms as f32 / 1000.0;
+                    self.exp.burn_applied_ms[self.exp.burn_sel] as f32 / 1000.0;
                 self.exp.burn_count += 1;
                 self.exp.burn_state = "FIRING".into();
                 self.exp.burn_active_wire = Some(self.exp.burn_sel);
@@ -3242,6 +3447,7 @@ impl Sim {
             }
             "exp.reset" => {
                 let e = &mut self.exp;
+                e.power_off_request = None;
                 e.sensor_actual = None;
                 e.sensor_readings = [None, None];
                 e.sln = false;
@@ -3263,7 +3469,6 @@ impl Sim {
                     ..e.u15
                 };
                 e.drv = Drv {
-                    detected: false,
                     inited: false,
                     fault: false,
                 };
@@ -3306,7 +3511,7 @@ impl Sim {
                 self.pdu.latched = false;
                 self.log(Sub::Pdu, Level::Ok, "retry: back to NORMAL");
             }
-            "pdu.bootloader" => {
+            "pdu.reset" => {
                 let p = &mut self.pdu;
                 p.vout_en = false;
                 p.trans_en = false;
@@ -3315,7 +3520,7 @@ impl Sim {
                 self.log(
                     Sub::Pdu,
                     Level::Warn,
-                    "PDU entered bootloader (simulated, firmware restarted)",
+                    "PDU application restarted (simulated)",
                 );
             }
             _ => {}
@@ -3530,9 +3735,7 @@ mod exp_output_tests {
         sim.run("exp.burn");
         assert_eq!(sim.exp.burn_count, 0);
         sim.exp.burn_setup[0] = BurnSetup {
-            duty: 25,
             burn_time_ms: 100,
-            max_total_current_ma: 1000,
         };
         sim.run("exp.burn_apply");
         sim.run("exp.burn_arm");
@@ -3549,7 +3752,6 @@ mod exp_output_tests {
     fn relative_motor_move_stops_after_requested_steps() {
         let mut sim = Sim::new();
         sim.set_bool("exp.motor", true);
-        sim.run("exp.drv_detect");
         sim.run("exp.drv_init");
         sim.exp.msps = 20;
         sim.exp.move_steps[0] = 30;

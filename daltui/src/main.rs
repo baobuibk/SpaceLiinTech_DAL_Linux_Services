@@ -1,6 +1,8 @@
 mod app;
 mod controls;
 mod data_transfer;
+mod dose;
+mod flow;
 mod json;
 mod link;
 mod live;
@@ -321,7 +323,7 @@ fn compare(console: &str, rs422: &str, baud: u32) -> i32 {
         (proto::thm_stat(), ""),
         (proto::fld_stat(), ""),
         (proto::rba_stat(), ""),
-        (proto::pc_stat(), ""),
+        (proto::exp_stat(), ""),
     ];
     let mut bad = 0;
     for (c, masked) in &cmds {
