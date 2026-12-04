@@ -1,5 +1,10 @@
 # DAL OBC flight software (`dal_obc_fsw`) — verification and automated test plan
 
+The T-THP cases below describe a former implementation. The current regression
+in `tests/fsw_auto/cases/test_thp.py` checks that native ICD commands 02/03
+and 02/04 return ERR 03 and generate no EXP request. The IR Temp panel uses
+01/13, 01/14 and 01/15.
+
 Scope: the RS-422 binary ICD and the local text console of `service/dal_obc_fsw/`.
 Sources compared: [`flight-software.md`](flight-software.md), [`flight-command-register.md`](flight-command-register.md),
 [`icd-v1p2-console-mapping.md`](icd-v1p2-console-mapping.md), [`icd1.2.md`](icd1.2.md) against the code in

@@ -4,6 +4,7 @@ Backed by FakePdu (Modbus slave following the DAL_PDU register map), ExpModel (E
 fake LED-class files for the OBC rails. Peripheral facts: docs/flight_sw_test_plan.md section 2.4.
 """
 import json
+import os
 import re
 import struct
 import time
@@ -73,7 +74,6 @@ class SysInfo(Base):
         p = self.link.txrx(1, SYS_INFO).expect_ack(1, SYS_INFO, 96)
         self.assertEqual(p[0:2], bytes((1, 3)))
         self.assertEqual(p[2], 0b111)                      # PDU, EXP, OBC online
-        self.assertEqual((p[3], p[8:12]), (0, bytes(4)))   # reserved fields
         self.assertAlmostEqual(struct.unpack_from("<I", p, 4)[0], time.time(), delta=5)
         pdu, exp, obc = records(p)
         self.assertEqual(pdu[:8], bytes((1, 1, 1, 0, 0, 0, 1, 0)))     # hw 1.0.0, fw 0.1.0
@@ -87,6 +87,18 @@ class SysInfo(Base):
                                          config("DAL_OBC_VERSION_MINOR"),
                                          config("DAL_OBC_VERSION_PATCH"))))
         self.assertEqual(obc[8:], bytes(20))
+
+    def test_sys_sd_usage_header(self):
+        p = self.link.txrx(1, SYS_INFO).expect_ack(1, SYS_INFO, 96)
+        path = "/home/bee/data"
+        if not os.path.ismount(path):
+            self.assertEqual((p[3], p[8:12]), (0, bytes(4)))
+            return
+        fs = os.statvfs(path)
+        self.assertTrue(1 <= p[3] <= 49)
+        used, size = struct.unpack_from("<HH", p, 8)
+        self.assertEqual(size, (fs.f_blocks * fs.f_frsize) >> (p[3] - 1))
+        self.assertLessEqual(used, size)
 
     def test_sys_02_payload_not_allowed(self):
         self.link.txrx(1, SYS_INFO, b"\0").expect_err(0)

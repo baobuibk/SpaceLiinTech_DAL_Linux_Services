@@ -547,6 +547,7 @@ fn draw_number_editor(f: &mut Frame, area: Rect, id: &str, value: &str, replace:
         crate::controls::Kind::Unsigned => (0, u32::MAX as i64, ""),
         _ => return,
     };
+    let range = if id == "exp.msteps" { format!("up to {} mm", crate::controls::MOTOR_TRAVEL_MM) } else { format!("{min}–{max}") };
     let unit = if unit == "cC" { "cC (0.01 °C)" } else { unit };
     let w = 52.min(area.width);
     let h = 7.min(area.height);
@@ -558,7 +559,7 @@ fn draw_number_editor(f: &mut Frame, area: Rect, id: &str, value: &str, replace:
     };
     f.render_widget(Clear, r);
     let lines = vec![
-        Line::raw(format!(" {} ({min}–{max})", control.label)),
+        Line::raw(format!(" {} ({range})", control.label)),
         Line::raw(""),
         Line::from(txt(
             if replace {
@@ -787,15 +788,10 @@ fn draw_subsystem(f: &mut Frame, st: &State, sub: Sub, area: Rect) {
         return;
     }
     if sub == Sub::Exp && st.page[sub.idx()] == 3 {
-        let cols = Layout::horizontal([
-            Constraint::Percentage(29),
-            Constraint::Percentage(39),
-            Constraint::Percentage(32),
-        ])
-        .split(rows[1]);
+        let cols = Layout::horizontal([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)])
+            .split(rows[1]);
         panels::draw(f, st, sub, cols[0]);
         controls::draw_motor_main(f, st, cols[1]);
-        controls::draw_motor_mapping(f, st, cols[2]);
         return;
     }
     let cols = Layout::horizontal([

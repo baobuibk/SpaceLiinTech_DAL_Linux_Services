@@ -122,9 +122,7 @@ Native `rba_ctl` TC remains eight bytes: object U8 (0x01 individual motor, 0xA1 
 
 ## Thermal profiles
 
-Native `thp_cfg` (`02/03`) GET is empty and reads default **heater profile 0**. SET is 32 bytes with byte 0=1. Byte 1 selects heater=0 / IR=1 and byte 2 selects its profile. The existing [heater/IR profile field layouts](icd1.2.md#cmd-02-03-payload) fill the remainder. TM is always 32 bytes. Targeted configuration GET is unavailable.
-
-Native `thp_en` (`02/04`) accepts empty GET or one-byte SET and returns one byte, following the detailed PDF TM table. Empty GET reads heater 0 status. For SET: bits 0–1 channel, bit 2 kind (heater 0 / IR 1), bits 3–4 action (0 status, 1 start, 2 stop, 3 heater resume), bits 5–7 zero. Heater channels 0–3 and IR channels 0–1 are valid. TM: phase bits 0–2, reason bits 3–5, configured bit 6, running bit 7. [State codes](icd1.2.md#cmd-02-04-payload).
+The PDF reserves 02/03 and 02/04. Both return `ERR 03` in the FSW.
 
 ## DAL extensions outside ICD command addresses
 

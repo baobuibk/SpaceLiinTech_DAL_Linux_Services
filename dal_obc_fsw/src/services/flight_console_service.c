@@ -560,65 +560,6 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         if ((action && strcasecmp(action,"get")) || token(&save)) return -1;
         *type=2;*addr=0x00;
     }
-    else if (!strcmp(cmd,"thp_cfg")) {
-        char *kind=token(&save),*action=token(&save);
-        uint32_t profile;
-        if (kind && !strcmp(kind,"get") && !action) {
-            *type=2;*addr=0x03;return 0;
-        }
-        if (!kind || !action) return -1;
-        memset(payload,0,32);*type=2;*addr=0x03;*length=32;
-        if (!strcasecmp(kind,"heater")) payload[1]=0;
-        else if (!strcasecmp(kind,"ir")) payload[1]=1;
-        else return -1;
-        if (!strcasecmp(action,"get")) {
-            if (payload[1] || number(token(&save),0,&profile) || token(&save)) return -1;
-            *length=0; return 0;
-        }
-        else if (!strcasecmp(action,"set")) payload[0]=1;
-        else return -1;
-        if (number(token(&save),payload[1]?1:3,&profile)) return -1;
-        payload[2]=(uint8_t)profile;
-        if (!payload[0]) {if (token(&save)) return -1;}
-        else if (!payload[1]) {
-            if (thp_u8_arg(&save,payload,3,3) || thp_u8_arg(&save,payload,4,3) ||
-                thp_i16_arg(&save,payload,5,-10000,20000) || thp_i16_arg(&save,payload,7,1,32767) ||
-                thp_i16_arg(&save,payload,9,1,20000) || thp_u16_arg(&save,payload,11,1,60000) ||
-                thp_u8_arg(&save,payload,13,1) || thp_u8_arg(&save,payload,14,100) ||
-                thp_u8_arg(&save,payload,15,100) || thp_gain_arg(&save,payload,16) ||
-                thp_gain_arg(&save,payload,20) || thp_gain_arg(&save,payload,24) || token(&save)) return -1;
-        } else {
-            if (thp_u8_arg(&save,payload,3,1) || thp_u8_arg(&save,payload,4,31) ||
-                thp_u8_arg(&save,payload,5,23) || thp_u8_arg(&save,payload,6,32) ||
-                thp_u8_arg(&save,payload,7,24) || thp_i16_arg(&save,payload,8,-32768,32766) ||
-                thp_i16_arg(&save,payload,10,-32767,32767) || thp_i16_arg(&save,payload,12,1,32767) ||
-                thp_u16_arg(&save,payload,14,250,10000) || thp_u16_arg(&save,payload,16,251,60000) ||
-                thp_u8_arg(&save,payload,18,25) || thp_u8_arg(&save,payload,19,100) ||
-                thp_gain_arg(&save,payload,20) || thp_gain_arg(&save,payload,24) ||
-                thp_gain_arg(&save,payload,28) || token(&save)) return -1;
-        }
-    }
-    else if (!strcmp(cmd,"thp_en")) {
-        char *kind=token(&save),*index=token(&save),*action=token(&save);
-        if (kind && !strcmp(kind,"get") && !index && !action) {
-            *type=2;*addr=4;return 0;
-        }
-        uint32_t channel;
-        if (!kind || !index || !action || token(&save)) return -1;
-        *type=2;*addr=0x04;*length=1;
-        uint8_t kind_code;
-        if (!strcasecmp(kind,"heater")) kind_code=0;
-        else if (!strcasecmp(kind,"ir")) kind_code=1;
-        else return -1;
-        if (number(index,kind_code?1:3,&channel)) return -1;
-        uint8_t action_code;
-        if (!strcasecmp(action,"status")) action_code=0;
-        else if (!strcasecmp(action,"start")) action_code=1;
-        else if (!strcasecmp(action,"stop")) action_code=2;
-        else if (!strcasecmp(action,"resume") && !kind_code) action_code=3;
-        else return -1;
-        payload[0]=(uint8_t)(channel|(kind_code<<2)|(action_code<<3));
-    }
     else if (!strcmp(cmd,"exp_ctl")) {
         char *action=token(&save), *selection=NULL;
         if (!action) return -1;
@@ -1297,40 +1238,6 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
         append(info,sizeof(info),&used,"PC=%s activated=%u error=%u Dosing=%s",
             (p&7)<7?states[p&7]:"unknown",(p>>3)&1,(p>>4)&1,dose[p>>5]);
     }
-    else if (type==2 && addr==0x03 && reply->length==32) {
-        const uint8_t *p=reply->payload;
-        if (p[1]==0) {
-            append(info,sizeof(info),&used,"heater profile=%u main_ntc=%u sec_ntc=%u target_cC=%d delta_cC=%d cutoff_cC=%d timeout_ms=%u resume=%u slew_up=%u slew_down=%u",
-                p[2],p[3],p[4],(int16_t)(p[5]|(p[6]<<8)),(int16_t)(p[7]|(p[8]<<8)),
-                (int16_t)(p[9]|(p[10]<<8)),(unsigned)(p[11]|(p[12]<<8)),p[13],p[14],p[15]);
-        } else {
-            append(info,sizeof(info),&used,"ir led=%u camera=%u roi=%u,%u,%u,%u target_cC=%d cutoff_cC=%d rise_cC=%d sample_ms=%u timeout_ms=%u max_duty=%u slew=%u",
-                p[2],p[3],p[4],p[5],p[6],p[7],(int16_t)(p[8]|(p[9]<<8)),
-                (int16_t)(p[10]|(p[11]<<8)),(int16_t)(p[12]|(p[13]<<8)),
-                (unsigned)(p[14]|(p[15]<<8)),(unsigned)(p[16]|(p[17]<<8)),p[18],p[19]);
-        }
-        unsigned gain_off=p[1]?20:16;
-        float gains[3];
-        for (unsigned j=0;j<3;j++) {
-            unsigned o=gain_off+4*j;
-            uint32_t bits=(uint32_t)p[o]|((uint32_t)p[o+1]<<8)|((uint32_t)p[o+2]<<16)|((uint32_t)p[o+3]<<24);
-            memcpy(&gains[j],&bits,4);
-        }
-        append(info,sizeof(info),&used," kp=%.3f ki=%.3f kd=%.3f",gains[0],gains[1],gains[2]);
-    }
-    else if (type==2 && addr==0x04 && reply->length==1) {
-        uint8_t value=reply->payload[0];
-        bool ir=strstr(command,"thp_en ir ")!=NULL;
-        static const char *const heater_states[]={"disabled","soak","error"};
-        static const char *const ir_states[]={"idle","starting","wait_sample","running","fault"};
-        static const char *const heater_reasons[]={"none","config","sensor","over_temp","ntc_delta","power","restored","manual_timeout"};
-        static const char *const ir_reasons[]={"none","config","owner","camera","stale","hot","rise","ir_service"};
-        unsigned phase=value&7u,reason=(value>>3)&7u;
-        if (phase>=(ir?5u:3u)) ok=false;
-        append(info,sizeof(info),&used,"%s phase=%s reason=%s configured=%s running=%s",
-            ir?"ir":"heater",phase<(ir?5u:3u)?(ir?ir_states[phase]:heater_states[phase]):"invalid",
-            ir?ir_reasons[reason]:heater_reasons[reason],value&0x40u?"yes":"no",value&0x80u?"yes":"no");
-    }
     else if (((type==1 && addr==0x16) || (type==2 && addr==0x01)) && reply->length==32) {
         if (type==2 && !strncmp(command,"exp_cfg dosing ",15)) {
             const uint8_t *p=reply->payload;
@@ -1558,15 +1465,12 @@ static void handle_client(int fd)
                            "exp_ctl dosing start <1|2|3|all> | exp_ctl dosing stop\n"
                            "exp_ctl [pc] activate|deactivate|test [a|b|both]|replace [a|b|both]|circulation [a|b|both]|ground <preset>|standby|stop|reset_error\n"
                            "exp_stat [get] (one-byte PC experiment state and flags)\n"
-                           "thp_cfg heater set <profile> <main_ntc> <sec_ntc> <target_cC> <delta_cC> <cutoff_cC> <timeout_ms> <resume> <slew_up> <slew_down> <kp> <ki> <kd>\n"
-                           "thp_cfg ir set <led> <camera> <x> <y> <width> <height> <target_cC> <cutoff_cC> <rise_cC> <sample_ms> <timeout_ms> <max_duty> <slew> <kp> <ki> <kd>\n"
-                           "thp_en heater <0-3> start|stop|status|resume | thp_en ir <0-1> start|stop|status\n"
                            "fld_ctl valve mask <0-15> | pump <u11|u15> on|off|frequency <Hz>|voltage [channel] <Vpp>\n"
                            "fld_stat [get] (valves and U11/U15 pump actuator state)\n"
                            "rba_cfg get | rba_cfg set <0|1> <max_speed_sps|drive_pct|pwm_freq_hz|mode|burn_time_ms> <value>\n"
                            "rba_ctl burn_arm|burn_fire <0|1> | rba_ctl burn_abort\n"
                            "rba_ctl init|disable|clear_faults|move|move_limits <0|1> <steps> [speed]|goto <0|1> <position> [speed]|jog <0|1> <cw|ccw> [speed]|home <0|1>|stop <0|1|all>|stop_hold <0|1>\n"
-                           "uvc_cfg get | uvc_stat | thp_cfg get | thp_en get (native empty GET)\n"
+                           "uvc_cfg get | uvc_stat (native empty GET)\n"
                            "rba_stat [get] (both motors and four optical limits)\n"
                            "tm_get\n"
                            "dat_lst <mark> | dat_sel <type> <index> <chunk_size> | dat_get <chunk>\n"

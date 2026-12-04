@@ -190,7 +190,7 @@ fn draw_sources(f: &mut Frame, st: &State, area: Rect) {
         ("PDU VOUT, TRANS, inputs", "pwr_stat PDU, pwr_adj_cfg 01/02"),
         ("PDU temp, mode, TPS", "pwr_stat 01/04 (binary)"),
         ("Board online, versions", "sys_info 01/00 (96 B)"),
-        ("Heaters", "thm_stat 01/15, thp_en 02/04"),
+        ("Heaters", "thm_stat 01/15"),
         ("IR Temp", "thm_cfg 01/13, thm_ctl 01/14, thm_stat 01/15"),
         ("Pumps U11/U15", "fld_stat 01/18"),
         ("DRV8910, motors", "rba_stat 01/1B, rba_cfg 01/19"),

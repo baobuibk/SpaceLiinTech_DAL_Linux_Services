@@ -126,6 +126,7 @@ pub struct Drv {
 
 #[derive(Clone, Copy)]
 pub struct Motor {
+    pub referenced: bool,
     pub pos: f32,
     pub running: bool,
     pub homing: bool,
@@ -133,6 +134,19 @@ pub struct Motor {
     pub dir: i32,
     pub sps: i32,
     pub remaining_steps: f32,
+}
+
+impl Motor {
+    pub fn check_move(&self, signed_steps: i32) -> Result<(), &'static str> {
+        let max = crate::controls::MOTOR_TRAVEL_STEPS;
+        if signed_steps == 0 || !(-max..=max).contains(&signed_steps) {
+            return Err("Move distance must be 1–680 steps (up to 16.15 mm)");
+        }
+        if self.referenced && !(0.0..=max as f32).contains(&(self.pos + signed_steps as f32)) {
+            return Err("Move would exceed HOME/MIN to MAX (0–16.15 mm)");
+        }
+        Ok(())
+    }
 }
 
 pub struct Rail {
@@ -185,7 +199,7 @@ pub struct Obc {
     pub rtc_offset: i64,
     pub cpu_pct: f32,
     pub mem_pct: f32,
-    pub disk_pct: f32,
+    pub sd_usage: Option<(u64, u64)>,
     pub temp_onboard: f32,
     pub ntc: [f32; 4],
     pub bme_t: f32,
@@ -323,6 +337,7 @@ pub struct Exp {
     pub motor_home_end: [usize; 2],
     pub motor_min_level: [usize; 2],
     pub motor_max_level: [usize; 2],
+    pub limit_touched: [Option<bool>; 4],
     pub motor_limits_verified: [bool; 2],
     pub flow: [f32; 2],
     pub bubble: [bool; 2],
@@ -708,7 +723,7 @@ impl Sim {
             rtc_offset: 0,
             cpu_pct: 12.0,
             mem_pct: 31.0,
-            disk_pct: 41.0,
+            sd_usage: Some((13 << 30, 32 << 30)),
             temp_onboard: 34.0,
             ntc: [28.0, 29.0, 31.0, 30.0],
             bme_t: 27.0,
@@ -814,6 +829,7 @@ impl Sim {
                 fault: false,
             },
             motors: [Motor {
+                referenced: false,
                 pos: 0.0,
                 running: false,
                 homing: false,
@@ -822,7 +838,7 @@ impl Sim {
                 sps: 100,
                 remaining_steps: 0.0,
             }; 2],
-            mc: 0,
+            mc: 1,
             mdir: 0,
             msps: 100,
             move_steps: [100; 2],
@@ -839,8 +855,9 @@ impl Sim {
             motor_min: [0; 2],
             motor_max: [1; 2],
             motor_home_end: [0; 2],
-            motor_min_level: [0; 2],
-            motor_max_level: [0; 2],
+            motor_min_level: [1; 2],
+            motor_max_level: [1; 2],
+            limit_touched: [None; 4],
             motor_limits_verified: [false; 2],
             flow: [0.0; 2],
             bubble: [false; 2],
@@ -1259,6 +1276,7 @@ impl Sim {
                     m.pos -= stepv * m.pos.signum();
                     if m.pos.abs() < 0.5 {
                         m.pos = 0.0;
+                        m.referenced = true;
                         m.homing = false;
                         m.running = false;
                     }
@@ -2195,7 +2213,7 @@ impl Sim {
             }
             "exp.u11_type" => self.exp.u11.ptype_staged = v,
             "exp.u15_ch" => self.exp.u15.ch = v,
-            "exp.mc" => self.exp.mc = v,
+
             "exp.map_motor" => self.exp.map_motor = v.min(1),
             "exp.mdir" => self.exp.mdir = v,
             "exp.mmode" => self.exp.motor_mode_draft[self.exp.mc] = v,
@@ -2883,48 +2901,10 @@ impl Sim {
                     [80, 100, 200, 2000][self.exp.motor_pwm[self.exp.mc]]
                 ),
             ),
-            "exp.mlimits_apply" => {
-                let i = self.exp.map_motor;
-                if self.exp.motor_min[i] == self.exp.motor_max[i] {
-                    return self.log(
-                        Sub::Exp,
-                        Level::Warn,
-                        "MIN and MAX must use different inputs",
-                    );
-                }
-                self.exp.motor_limits_verified[i] = true;
-                self.log(
-                    Sub::Exp,
-                    Level::Ok,
-                    format!(
-                        "motor5_limits_set {i} {} {} {} {}",
-                        ["pmu", "pml"][self.exp.motor_bank[i]],
-                        self.exp.motor_min[i],
-                        self.exp.motor_max[i],
-                        ["min", "max"][self.exp.motor_home_end[i]]
-                    ),
-                );
+            "exp.msettings_read" => {
+                self.exp.motor_limits_verified[self.exp.mc] = true;
+                self.log(Sub::Exp, Level::Info, format!("motor {} settings read", self.exp.mc));
             }
-            "exp.mlevels_apply" => self.log(
-                Sub::Exp,
-                Level::Ok,
-                format!(
-                    "limit_cfg_set {} min={} max={}",
-                    self.exp.map_motor,
-                    ["low", "high"][self.exp.motor_min_level[self.exp.map_motor]],
-                    ["low", "high"][self.exp.motor_max_level[self.exp.map_motor]]
-                ),
-            ),
-            "exp.mmap_read" => self.log(
-                Sub::Exp,
-                Level::Info,
-                format!("motor5_limit_get {}", self.exp.map_motor),
-            ),
-            "exp.msettings_read" => self.log(
-                Sub::Exp,
-                Level::Info,
-                format!("motor {} settings read", self.exp.mc),
-            ),
             "exp.mmode_apply" => {
                 if self.exp.motors.iter().any(|m| m.running || m.homing) {
                     return self.log(Sub::Exp, Level::Warn, "motor5_mode_set refused: motor busy");
@@ -2989,6 +2969,11 @@ impl Sim {
                     self.exp.msps,
                     matches!(id, "exp.mhome" | "exp.mhome_op"),
                 );
+                if matches!(id, "exp.mmove" | "exp.mmove_op") {
+                    if let Err(reason) = self.exp.motors[i].check_move(dir * self.exp.move_steps[i]) {
+                        return self.log(Sub::Exp, Level::Warn, reason);
+                    }
+                }
                 let m = &mut self.exp.motors[i];
                 m.running = true;
                 m.homing = home;
@@ -3489,6 +3474,7 @@ impl Sim {
                     m.homing = false;
                     m.holding = false;
                     m.pos = 0.0;
+                    m.referenced = false;
                 }
                 e.ir = [false; 2];
                 e.ir_actual_duty = [0; 2];
@@ -3766,15 +3752,15 @@ mod exp_output_tests {
         sim.set_bool("exp.motor", true);
         sim.run("exp.drv_init");
         sim.exp.msps = 20;
-        sim.exp.move_steps[0] = 30;
+        sim.exp.move_steps[1] = 30;
         sim.exp.mdir = 1;
         sim.run("exp.mmove");
         sim.tick(1.0);
-        assert_eq!(sim.exp.motors[0].pos, -20.0);
-        assert!(sim.exp.motors[0].running);
+        assert_eq!(sim.exp.motors[1].pos, -20.0);
+        assert!(sim.exp.motors[1].running);
         sim.tick(1.0);
-        assert_eq!(sim.exp.motors[0].pos, -30.0);
-        assert!(!sim.exp.motors[0].running);
+        assert_eq!(sim.exp.motors[1].pos, -30.0);
+        assert!(!sim.exp.motors[1].running);
     }
 
     #[test]
@@ -3829,15 +3815,15 @@ mod exp_output_tests {
         let mut sim = Sim::new();
         sim.exp.motor = true;
         sim.exp.drv.inited = true;
-        sim.exp.motors[0].running = true;
+        sim.exp.motors[1].running = true;
         sim.run("exp.mstop");
-        assert!(!sim.exp.motors[0].running && sim.exp.motors[0].holding);
+        assert!(!sim.exp.motors[1].running && sim.exp.motors[1].holding);
         sim.run("exp.mjog");
-        assert!(sim.exp.motors[0].running && !sim.exp.motors[0].holding);
+        assert!(sim.exp.motors[1].running && !sim.exp.motors[1].holding);
         sim.run("exp.mstop");
-        assert!(sim.exp.motors[0].holding);
+        assert!(sim.exp.motors[1].holding);
         sim.run("exp.mstop");
-        assert!(!sim.exp.motors[0].holding);
+        assert!(!sim.exp.motors[1].holding);
     }
 
     #[test]
@@ -3845,9 +3831,9 @@ mod exp_output_tests {
         let mut sim = Sim::new();
         sim.set_idx("exp.mmode", 1);
         sim.run("exp.mmode_apply");
-        assert_eq!(sim.exp.motor_mode[0], 1);
+        assert_eq!(sim.exp.motor_mode[1], 1);
         sim.run("exp.mjog");
-        assert!(!sim.exp.motors[0].running);
+        assert!(!sim.exp.motors[1].running);
         sim.run("exp.mmode_read");
         assert!(sim
             .take_logs()

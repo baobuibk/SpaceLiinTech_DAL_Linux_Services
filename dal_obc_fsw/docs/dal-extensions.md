@@ -35,8 +35,8 @@ Of the 42 named commands in PDF Table 8, 32 have FSW handlers. The ten entries b
 | EXP IR cameras | `uvc_cfg ir`, `uvc_ctl ir`, `uvc_stat` | Configure either camera, initialize it, switch its I²C buffer, capture and follow its image through EXP and OBC storage |
 | OBC MIPI | `uvc_cfg mipi`, `uvc_ctl mipi`, `uvc_stat` | Select board/sensor, apply route, capture RAW and PNG, follow job state. Use SCI1 file transfer to collect images |
 | Thermal outputs | `thm_cfg`, `thm_ctl`, `thm_stat` | Heater limits and independent IR duty, max duty (0–100%), PWM and ON time (0–5000 ms). ON uses the EXP preset, OFF stops output, and status reports applied logical duty |
-| Heater profiles | `thp_cfg`, `thp_en` | Set each profile and read individual runtime states. Empty configuration GET returns heater 0 |
-| Point-based IR temperature control | `thp_cfg ir set`, `thp_en ir` | One-pixel profile per camera/LED pair, target, cutoff, PI gains and duty ceiling up to 25%. Set and confirm the profile before Start. Stop and compact phase/reason status are available independently |
+| Heater profiles | 02/03, 02/04 | Unimplemented |
+| Point-based IR temperature control | `thm_cfg`, `thm_ctl`, `thm_stat` | IR profile configuration, control and status |
 | Fluidics, Dosing and PC experiment | `fld_cfg`, `fld_ctl`, `fld_stat`, `exp_cfg`, `exp_ctl`, `exp_stat` | Pump type, detect and ticket result, frequency, voltage, on/off, valve mask, Dosing settings and step execution, PC configuration and experiment state. Detection and initialization are distinct operations |
 | Motors | `rba_cfg`, `rba_ctl`, `rba_stat` | Both motors' speed limit, drive duty and PWM frequency, drive commands and compact status. DALTUI retains its prerequisites for motion and initialization |
 | Payload telemetry and files | `tm_get`, `dat_lst/sel/get/des/del/mrk` | Native payload telemetry and stored files. Reading an existing file does not trigger capture |

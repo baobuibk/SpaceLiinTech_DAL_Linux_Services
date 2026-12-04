@@ -99,9 +99,7 @@ pub struct Live {
     /// MCU-confirmed heater duty while the periodic table-12 cache catches up.
     pub heater_pending: [Option<(u8, f64)>; 4],
     /// One cache read after the next FSW housekeeping cycle following profile control.
-    pub thermal_verify_at: Option<f64>,
     /// Profile button waiting for one fresh table-3 cache reply.
-    pub heater_preflight: Option<String>,
     /// Latest `gui_state` for the CFG page.
     pub gui_state_age: f64,
     /// Short status follow-up after a burn; the immediate reply can still say FIRING.
@@ -163,8 +161,6 @@ impl Live {
             pump_req: None,
             valve_verify_at: None,
             heater_pending: [None; 4],
-            thermal_verify_at: None,
-            heater_preflight: None,
             gui_state_age: -1.0,
             burn_verify_until: None,
             burn_verify_at: 0.0,
@@ -281,13 +277,11 @@ impl Live {
 
 /// One telemetry round. The first column names the UI field family it feeds.
 fn poll_set() -> Vec<Cmd> {
-    let mut commands = vec![
+    vec![
         proto::ping(), proto::sys_info(), proto::sys_rtc_get(), proto::sen_temperature(),
         proto::sen_flow(), proto::tm_get(), proto::pwr_stat(), proto::pdu_vout_get(),
         proto::uvc_stat(), proto::thm_stat(), proto::fld_stat(), proto::rba_stat(), proto::exp_stat(),
-    ];
-    commands.extend((0..4).map(|i| proto::thp_en(i, 0)));
-    commands
+    ]
 }
 
 impl Sim {
@@ -308,7 +302,7 @@ impl Sim {
         o.boot_count = None;
         o.cpu_pct = f32::NAN;
         o.mem_pct = f32::NAN;
-        o.disk_pct = f32::NAN;
+        o.sd_usage = None;
         o.rx_frames = NA_U32;
         o.tx_frames = NA_U32;
         o.fsw_up = false;
@@ -358,6 +352,7 @@ impl Sim {
         e.ht_sec_temp = [f32::NAN; 4];
         e.motor_mode_verified = [false; 2];
         e.motor_limits_verified = [false; 2];
+        for motor in &mut e.motors { motor.referenced = false; }
         e.burn_armed_until = None;
         e.burn_state = "UNKNOWN".into();
         e.burn_active_wire = None;
@@ -531,10 +526,6 @@ impl Sim {
         if self.live.link.is_none() {
             return;
         }
-        if self.live.thermal_verify_at.is_some_and(|at| self.t >= at) && self.live.pending == 0 {
-            self.live.thermal_verify_at = None;
-            for channel in 0..4 { self.live.send(proto::thp_en(channel, 0), Why::Refresh); }
-        }
         if let Some((id, _, since)) = self.live.pump_req {
             if self.t - since > 30.0 {
                 self.live.pump_req = None;
@@ -628,36 +619,6 @@ impl Sim {
     pub fn live_action(&mut self, id: &str, act: Act) -> bool {
         if is_local(id) {
             return false;
-        }
-        if id.starts_with("exp.ht_toggle")
-            || matches!(id, "exp.ht_manual_set" | "exp.ht_manual_off")
-        {
-            let i = if id.starts_with("exp.ht_toggle") {
-                (id.as_bytes()[id.len() - 1] - b'0') as usize
-            } else {
-                self.exp.ht_sel
-            };
-            if !self.exp.ht_status_seen[i] {
-                if self.live.control_only {
-                    self.log(
-                        Sub::Exp,
-                        Level::Warn,
-                        "heater status unavailable; use Read status before control",
-                    );
-                    return true;
-                }
-                if self.live.heater_preflight.is_some() {
-                    self.log(
-                        Sub::Exp,
-                        Level::Warn,
-                        "heater status refresh already pending",
-                    );
-                } else {
-                    self.live.heater_preflight = Some(id.to_string());
-                    self.live.send(proto::thp_en(i as u8, 0), Why::Action(format!("heater.preflight.{i}")));
-                }
-                return true;
-            }
         }
         match plan(self, id, &act) {
             Ok(cmds) => {
@@ -781,13 +742,6 @@ impl Sim {
                     self.live
                         .send(proto::exp_csp_snapshot(6), Why::Action(id.to_string()));
                 }
-                if matches!(
-                    id,
-                    "exp.ht_start" | "exp.ht_stop" | "exp.ht_resume" | "exp.ht_profile_apply"
-                ) || id.starts_with("exp.ht_toggle")
-                {
-                    self.live.thermal_verify_at = Some(self.t + 1.2);
-                }
                 let motor = if matches!(id, "exp.mlimits_apply" | "exp.mlevels_apply") {
                     self.exp.map_motor
                 } else {
@@ -833,6 +787,7 @@ pub fn unwired_in(mode: Mode, id: &str) -> Option<&'static str> {
     if mode != Mode::Sim && !is_local(id) && (
         (id.starts_with("exp.cam_") && !id.starts_with("exp.cam_pi_") && !matches!(id,
             "exp.cam_apply" | "exp.cam_capture" | "exp.cam_status" | "exp.cam_init" | "exp.cam_buffer_on" | "exp.cam_buffer_off")) ||
+        id.starts_with("exp.ht_toggle") || matches!(id, "exp.ht_profile_read" | "exp.ht_profile_apply" | "exp.ht_start" | "exp.ht_stop" | "exp.ht_resume") ||
         matches!(id,
             "pdu.fault_clear" | "pdu.heartbeat" | "pdu.led_on" | "pdu.led_off" |
             "exp.mlimits_apply" |
@@ -1465,11 +1420,9 @@ fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             }
             one(proto::thm_cfg_set(e.ht_sel as u8, &p))
         }
+        "exp.ht_status" => one(proto::thm_stat()),
         "exp.ht_manual_set" => {
-            if !e.ht_status_seen[e.ht_sel] {
-                return Err("heater profile status unavailable; use Read status first".into());
-            }
-            if e.ht_phase[e.ht_sel] != 0 {
+            if e.ht_status_seen[e.ht_sel] && e.ht_phase[e.ht_sel] != 0 {
                 return Err(format!(
                     "profile {} owns heater {}; stop the profile before manual control",
                     e.ht_sel, e.ht_sel
@@ -1486,10 +1439,7 @@ fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             ))
         }
         "exp.ht_manual_off" => {
-            if !e.ht_status_seen[e.ht_sel] {
-                return Err("heater profile status unavailable; use Read status first".into());
-            }
-            if e.ht_phase[e.ht_sel] != 0 {
+            if e.ht_status_seen[e.ht_sel] && e.ht_phase[e.ht_sel] != 0 {
                 return Err(format!(
                     "profile {} owns heater {}; stop the profile before manual control",
                     e.ht_sel, e.ht_sel
@@ -1497,45 +1447,6 @@ fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             }
             one(proto::thm_ctl(e.ht_sel as u8, 0, 0))
         }
-        "exp.ht_profile_read" => one(proto::thp_cfg_get(e.ht_sel as u8)),
-        "exp.ht_profile_apply" => {
-            let p = e.ht_profile[e.ht_sel];
-            if p.cutoff <= p.target {
-                return Err("cutoff must exceed target".into());
-            }
-            if p.slew_up < 1 || p.slew_down < 1 {
-                return Err("profile slew must be 1..100".into());
-            }
-            one(proto::thp_cfg_set(e.ht_sel as u8, &p))
-        }
-        "exp.ht_status" => Ok((0..4).map(|i| proto::thp_en(i, 0)).collect()),
-        "exp.ht_toggle0" | "exp.ht_toggle1" | "exp.ht_toggle2" | "exp.ht_toggle3" => {
-            let i = id.as_bytes()[id.len() - 1] - b'0';
-            if !e.ht_status_seen[i as usize] {
-                return Err(format!(
-                    "profile {i} status unavailable; use Read status first"
-                ));
-            }
-            if !e.ht_running[i as usize] && !e.exp12v {
-                return Err("EXP 12 V is OFF; enable it before starting a heater profile".into());
-            }
-            if !e.ht_running[i as usize] && !e.ht_configured[i as usize] {
-                return Err(format!("profile {i} is not configured on EXP"));
-            }
-            if !e.ht_running[i as usize]
-                && (!e.ht_main_temp[i as usize].is_finite()
-                    || !e.ht_sec_temp[i as usize].is_finite())
-            {
-                return Err(format!("profile {i} NTC readings are unavailable"));
-            }
-            one(proto::thp_en(
-                i,
-                if e.ht_running[i as usize] { 2 } else { 1 },
-            ))
-        }
-        "exp.ht_start" => one(proto::thp_en(e.ht_sel as u8, 1)),
-        "exp.ht_stop" => one(proto::thp_en(e.ht_sel as u8, 2)),
-        "exp.ht_resume" => one(proto::thp_en(e.ht_sel as u8, 3)),
         "exp.heater0" | "exp.heater1" | "exp.heater2" | "exp.heater3" => {
             if !(0..=100).contains(&num) { return Err("Heater duty must be 0–100%".into()); }
             one(proto::thm_ctl(idx(id) as u8, num as u8, 60000))
@@ -1608,6 +1519,7 @@ fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             } else {
                 e.move_steps[e.mc]
             };
+            e.motors[e.mc].check_move(steps)?;
             one(proto::rba_motion(e.mc, Some(steps), e.mdir == 0, e.msps, id == "exp.mmove_op")?)
         }
         "exp.mstop" | "exp.mstop_op" => one(if e.motors[e.mc].holding {
@@ -2812,6 +2724,7 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
         }
         (1, 0) => match proto::dec_sys_info(p) {
             Some(i) => {
+                s.obc.sd_usage = proto::dec_sd_usage(p);
                 s.pdu.online = i[0].online;
                 s.exp.link = i[1].online;
                 s.obc.fsw_up = i[2].online;
@@ -3184,28 +3097,7 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             (Level::Info, "Thermal limits received".into())
         }
         (1, 0x14) if p.len() == 4 => (Level::Ok, "thermal control accepted".into()),
-        (2, 0x03 | 0x10) if p.len() == 32 && p[1] == 0 && p[2] < 4 => {
-            let i = p[2] as usize;
-            let hp = &mut s.exp.ht_profile[i];
-            hp.main_ntc = p[3] as usize;
-            hp.sec_ntc = p[4] as usize;
-            hp.target = i16::from_le_bytes([p[5], p[6]]) as i32;
-            hp.delta = i16::from_le_bytes([p[7], p[8]]) as i32;
-            hp.cutoff = i16::from_le_bytes([p[9], p[10]]) as i32;
-            hp.timeout = u16::from_le_bytes([p[11], p[12]]) as i32;
-            hp.resume_boot = p[13] != 0;
-            hp.slew_up = p[14] as i32;
-            hp.slew_down = p[15] as i32;
-            hp.kp = (f32::from_le_bytes(p[16..20].try_into().unwrap()) * 1000.0).round() as i32;
-            hp.ki = (f32::from_le_bytes(p[20..24].try_into().unwrap()) * 1000.0).round() as i32;
-            hp.kd = (f32::from_le_bytes(p[24..28].try_into().unwrap()) * 1000.0).round() as i32;
-            s.exp.ht_loaded[i] = true;
-            s.exp.ht_main_temp[i] = s.exp.ntc.get(hp.main_ntc).copied().unwrap_or(f32::NAN);
-            s.exp.ht_sec_temp[i] = s.exp.ntc.get(hp.sec_ntc).copied().unwrap_or(f32::NAN);
-            (Level::Info, format!("heater {i} profile read from EXP"))
-        }
-        (2, 3) | (1, 0x13) if p.len()==32 && ((cmd.ty==2 && p[1]==1 && p[2]<2 && p[3]==p[2])
-            || (cmd.ty==1 && p[0]==3 && (1..=2).contains(&p[1]) && p[3]==p[1]-1 && cmd.payload.get(1)==Some(&p[1]))) => {
+        (1, 0x13) if p.len()==32 && p[0]==3 && (1..=2).contains(&p[1]) && p[3]==p[1]-1 && cmd.payload.get(1)==Some(&p[1]) => {
             let state=s.exp.camera[p[3] as usize].pi_status.get_or_insert_with(Default::default);
             state.configured=true;
             state.point_feedback=p[6]==1 && p[7]==1;
@@ -3217,40 +3109,6 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             state.kp=(f32::from_le_bytes(p[20..24].try_into().unwrap())*1000.0).round() as i32;
             state.ki=(f32::from_le_bytes(p[24..28].try_into().unwrap())*1000.0).round() as i32;
             (Level::Ok,format!("IR {} point profile confirmed",p[3]))
-        }
-        (2, 4) if p.len()==1 && cmd.payload.first().is_some_and(|b| b&4!=0) => {
-            let i=(cmd.payload[0]&1) as usize;
-            let state=s.exp.camera[i].pi_status.get_or_insert_with(Default::default);
-            state.configured=p[0]&0x40!=0;
-            state.phase=p[0]&7;
-            state.reason=format!("code {}",(p[0]>>3)&7);
-            let summary=format!("IR {i} phase {} reason {}",state.phase,state.reason);
-            s.exp.camera[i].pi_watch = matches!(state.phase, 1..=3);
-            (Level::Info,summary)
-        }
-        (2, 0x04) if p.len() == 1 => {
-            let i = (cmd.payload.first().copied().unwrap_or(0) & 3) as usize;
-            s.exp.ht_native_seen_at[i] = Some(s.t);
-            s.exp.ht_status_seen[i] = true;
-            s.exp.ht_phase[i] = p[0] & 7;
-            s.exp.ht_reason[i] = (p[0] >> 3) & 7;
-            s.exp.ht_configured[i] = p[0] & 0x40 != 0;
-            s.exp.ht_running[i] = p[0] & 0x80 != 0;
-            let level = if s.exp.ht_phase[i] == 2 {
-                Level::Warn
-            } else {
-                Level::Info
-            };
-            (
-                level,
-                format!(
-                    "heater {i} phase={} reason={} configured={} running={}",
-                    s.exp.ht_phase[i],
-                    s.exp.ht_reason[i],
-                    s.exp.ht_configured[i],
-                    s.exp.ht_running[i]
-                ),
-            )
         }
         (1, 0x15) => match proto::dec_thm_stat(p) {
             Some(t) => {
@@ -3375,6 +3233,7 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                         s.live.send(proto::rba_cfg_get(), Why::Refresh);
                     }
                 }
+                s.exp.limit_touched = m.limit_touched;
                 s.exp.drv.inited = m.drv_init;
                 s.exp.drv.fault = m.drv_fault;
                 for i in 0..2 {
@@ -3382,6 +3241,7 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                     mo.running = matches!(m.state[i], 1..=3);
                     mo.homing = m.state[i] == 3;
                     mo.holding = m.state[i] == 4;
+                    mo.referenced = p[3] & (1 << i) != 0;
                     mo.pos = m.pos[i] as f32;
                     mo.dir = if m.reverse[i] { -1 } else { 1 };
                     mo.sps = m.sps[i] as i32;
@@ -3682,36 +3542,11 @@ mod heater_reply_tests {
     }
 
     #[test]
-    fn housekeeping_round_includes_all_heater_profiles() {
+    fn housekeeping_omits_unimplemented_thermal_profiles() {
         let commands = poll_set();
         assert!(commands.iter().all(Cmd::implemented_in_v12));
-        for i in 0..4 {
-            assert!(commands.iter().any(|cmd| cmd.text == format!("thp_en heater {i} status")));
-        }
-        assert!(commands.iter().any(|cmd| cmd.text == "thm_stat"));
-    }
-
-    #[test]
-    fn profile_buttons_address_each_heater_and_require_fresh_status() {
-        let mut sim = Sim::new();
-        sim.exp.ht_sel = 0;
-        sim.exp.ht_status_seen = [true; 4];
-        assert!(plan(&mut sim, "exp.ht_toggle3", &Act::Run)
-            .unwrap_err()
-            .contains("EXP 12 V is OFF"));
-        sim.exp.exp12v = true;
-        sim.exp.ht_configured[3] = true;
-        assert_eq!(
-            plan(&mut sim, "exp.ht_toggle3", &Act::Run).unwrap()[0].text,
-            "thp_en heater 3 start"
-        );
-        sim.exp.ht_running[3] = true;
-        assert_eq!(
-            plan(&mut sim, "exp.ht_toggle3", &Act::Run).unwrap()[0].text,
-            "thp_en heater 3 stop"
-        );
-        sim.exp.ht_status_seen[3] = false;
-        assert!(plan(&mut sim, "exp.ht_toggle3", &Act::Run).is_err());
+        assert!(!commands.iter().any(|c| c.ty == 2 && matches!(c.addr, 3 | 4)));
+        assert!(commands.iter().any(|c| c.text == "thm_stat"));
     }
 
     #[test]
@@ -3751,13 +3586,6 @@ mod heater_reply_tests {
         assert!(sim.exp.ht_status_seen[0]);
         sim.live_tick(3.1);
         assert!(!sim.exp.ht_status_seen[0]);
-        sim.exp.exp12v = true;
-        assert!(sim.live_action("exp.ht_toggle0", Act::Run));
-        assert_eq!(sim.live.heater_preflight.as_deref(), Some("exp.ht_toggle0"));
-        let status=proto::thp_en(0,0);
-        apply(&mut sim, Done {deferred:false, cmd:Some(status), why:Why::Action("heater.preflight.0".into()), result:Ok(Reply {ack:2,code:4,payload:vec![0xc1],..reply.clone()}), state:None});
-        assert!(sim.live.heater_preflight.is_none());
-        assert!(sim.live.thermal_verify_at.is_some());
         let stale = Reply {
             payload: br#"{"table":3,"fresh":false,"age_ms":4000,"data":null}"#.to_vec(),
             ..reply
@@ -3769,7 +3597,7 @@ mod heater_reply_tests {
         assert!(sim.exp.ht_status_at.is_some());
         assert_eq!(
             plan(&mut sim, "exp.ht_status", &Act::Run).unwrap()[0].text,
-            "thp_en heater 0 status"
+            "thm_stat"
         );
     }
 
@@ -4334,16 +4162,6 @@ pub fn apply(s: &mut Sim, d: Done) {
                 s.exp.camera[camera].result = e.clone();
                 if why=="exp.cam_capture" { s.exp.camera[camera].image_result=Some("failed".into()); }
             }
-            if matches!(&d.why, Why::Action(id) if id.starts_with("heater.preflight.")) {
-                s.exp.ht_status_seen = [false; 4];
-                if let Some(id) = s.live.heater_preflight.take() {
-                    s.log(
-                        Sub::Exp,
-                        Level::Err,
-                        format!("{id}: heater status refresh failed"),
-                    );
-                }
-            }
             if matches!(&d.why, Why::Action(id) if id == "obc.mipi_capture") {
                 s.obc.mipi_shot.state = ShotState::Failed;
                 s.obc.mipi_shot.note = e.clone();
@@ -4381,9 +4199,6 @@ pub fn apply(s: &mut Sim, d: Done) {
             }
             s.live.connected = true;
             s.live.last_err.clear();
-            if matches!(&d.why, Why::Action(id) if id.starts_with("heater.preflight.")) && r.is_err() {
-                s.exp.ht_status_seen = [false; 4];
-            }
             if cmd.ty == 3 {
                 let outcome = if r.is_err() || !r.ok {
                     Err(format!("Flight error 0x{:02X}", r.code))
@@ -4892,20 +4707,6 @@ pub fn apply(s: &mut Sim, d: Done) {
                     lvl,
                     format!("{} -> {summary} ({} ms)", cmd.text, r.ms),
                 );
-            }
-            if matches!(&d.why, Why::Action(id) if id.starts_with("heater.preflight.")) {
-                if let Some(id) = s.live.heater_preflight.take() {
-                    let i = (cmd.payload[0] & 3) as usize;
-                    if !r.is_err() && r.payload.len() == 1 && s.exp.ht_status_seen[i] {
-                        s.live_action(&id, Act::Run);
-                    } else {
-                        s.log(
-                            Sub::Exp,
-                            Level::Err,
-                            format!("{id}: heater status unavailable"),
-                        );
-                    }
-                }
             }
         }
     }

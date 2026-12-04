@@ -4,7 +4,7 @@ This page maps the **current `dal_obc_fsw` console commands** to their RS-422 bi
 
 See the [ICD v1.2 payload contracts](icd-v1p2-payload-contracts.md) for all native lengths and DAL extension assignments. Native ACKs contain uptime; job IDs are returned only by job extensions.
 
-Native empty GETs also include `uvc_cfg get` (01/10, 32-byte default camera profile), `uvc_stat` (01/12, six-byte aggregate), `thp_cfg get` (02/03, heater 0 profile), `thp_en get` (02/04, one-byte heater 0 status), and `pwr_en get` (01/03, U16 global status). Native power writes use `pwr_en on|off <global_mask> [force]` with a two-byte payload.
+Native empty GETs also include `uvc_cfg get` (01/10, 32-byte default camera profile), `uvc_stat` (01/12, six-byte aggregate), and `pwr_en get` (01/03, U16 global status). Native power writes use `pwr_en on|off <global_mask> [force]` with a two-byte payload.
 
 Native configuration GET returns the first JSON page. The TC has no page selector.
 
@@ -74,8 +74,6 @@ For commands whose TM payload is listed as **4-byte uptime ACK**, the complete f
 | [`exp_stat [get]`](icd1.2.md#cmd-02-00-payload) | `02/00` | 0 bytes | U8 status | PC state and flags plus Dosing run summary. |
 | [`exp_cfg get\|valve\|flow\|route\|profile\|resume\|datalog\|defaults ...`](icd1.2.md#cmd-02-01-payload) | `02/01` | 0 bytes (get) or 32 bytes | 32 bytes | Dosing configuration and status (object 1), PC configuration/status (object 2); for PC, sub-operations 8 and 9 (pump detect/result) are rejected with data error `01`. |
 | [`exp_ctl activate\|deactivate\|test\|replace\|circulation\|ground\|standby\|stop\|reset_error`](icd1.2.md#cmd-02-02-payload) | `02/02` | 8 bytes (object, instance, operation, selector, four zero bytes) | U32 uptime ACK (4 bytes) | Dosing step/sequence/stop (1) or PC operations (2). |
-| [`thp_cfg heater\|ir get\|set ...`](icd1.2.md#cmd-02-03-payload) | `02/03` | 32 bytes | 32 bytes | Heater PID profile 0–3 or IR profile 0–1, via EXP `thp_wire_cfg`. |
-| [`thp_en heater <0-3>\|ir <0-1> start\|stop\|status\|resume`](icd1.2.md#cmd-02-04-payload) | `02/04` | 1 byte selector (index, kind bit 2, action bits 3–4) | U8 status: phase, fault, configured, running | Via EXP `thp_wire_ctl`; EXP refusals return data error `01`. |
 | [`dat_lst <mark>`](icd1.2.md#cmd-03-00-payload) | `03/00` | Exactly 1 byte: U8 Mark filter | U32 HK count, U32 SCI1 count, U32 SCI2 count (12 bytes) | Mark is required: `0xFF` = all files, `0x00` = unmarked, `0x01`–`0xFE` = matching mark. Missing or extra payload bytes are rejected. The image count includes collected EXP thermal frames in `images/exp`. A new list invalidates the current selection. |
 | [`dat_sel <type> <index> <chunk_size>`](icd-v1p2-console-mapping.md#selection-metadata-0301) | `03/01` | U8 type, U32 index, U16 chunk size (7 bytes) | File metadata (41 bytes) | Type 0 housekeeping, 1 images, 2 LWL/PC logs; index 0–4294967295; chunk size 1–32768. |
 | [`dat_get <chunk>`](icd1.2.md#cmd-03-02-payload) | `03/02` | U32 zero-based chunk index (4 bytes) | Raw file chunk (up to selected size) | Requires a current `dat_sel`. |

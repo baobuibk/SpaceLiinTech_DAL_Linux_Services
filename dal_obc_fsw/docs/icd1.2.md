@@ -200,7 +200,7 @@ A5 FF ERRCODE 00 00 FF FF
 
 ## TMTC Summary
 
-**32 of 42 native ICD commands have an executable FSW handler; 10 are not implemented and return `ERR 03`.** Linked command names open their current payload definitions and PDF TC/TM tables. Unimplemented names have no hyperlink. “Implemented” describes software support; hardware read/write errors can still produce an error frame. `tm_get` has the required 57-byte layout, but its MLX full-frame average remains unavailable.
+**30 of 42 native ICD commands have an executable FSW handler; 12 are not implemented and return `ERR 03`.** Linked command names open their current payload definitions and PDF TC/TM tables. Unimplemented names have no hyperlink. “Implemented” describes software support; hardware read/write errors can still produce an error frame. `tm_get` has the required 57-byte layout, but its MLX full-frame average remains unavailable.
 
 **Table 8: BEE-DAL TMTC Summary** — [printed pages 10–11 / PDF 6–7](assets/icd/BEE-DAL_ICDr1p2_EE-TMTC.pdf#page=6).
 
@@ -235,8 +235,8 @@ Select a command name for payload fields and frame tables; select Response for i
 | 0x02 | 0x00 | [exp_stat](#cmd-02-00) | EXPeriment status | [EXP status](#cmd-02-00-tm) | 0 | 1 | Implemented |
 | 0x02 | 0x01 | [exp_cfg](#cmd-02-01) | EXP configuration | [EXP config](#cmd-02-01-tm) | 0 / 32 | 32 | Implemented |
 | 0x02 | 0x02 | [exp_ctl](#cmd-02-02) | EXP control | [ACK](#cmd-02-02-tm) | 8 | 4 | Implemented |
-| 0x02 | 0x03 | [thp_cfg](#cmd-02-03) | Thermal profile configuration | [THP config](#cmd-02-03-tm) | 0 / 32 | 32 | Implemented |
-| 0x02 | 0x04 | [thp_en](#cmd-02-04) | Thermal profile enable | [Profile status (1 byte)](#cmd-02-04-tm) | 0 / 1 | 1 | Implemented |
+| 0x02 | 0x03 | thp_cfg | Thermal profile configuration | THP config | 0 / 32 | 32 | Not implemented — ERR 03 |
+| 0x02 | 0x04 | thp_en | Thermal profile enable | Profile status (1 byte) | 0 / 1 | 1 | Not implemented — ERR 03 |
 | 0x02 | 0x05 | mon_cfg | Monitoring configuration | MON config | 0 / 32 | 32 | Not implemented — ERR 03 |
 | 0x02 | 0x06 | mon_en | Monitoring enable | ACK | 0 / 1 | 1 | Not implemented — ERR 03 |
 | 0x02 | 0x07 | rsv_op1 | Reserved operation #1 | ACK | 32 | 4 | Not implemented — ERR 03 |
@@ -385,9 +385,9 @@ To supply power first, select **SYSTEM → Power Supply → Power Supply [ON]**.
 | 0 | U8 | Report schema, 1 |
 | 1 | U8 | Record count, 3 |
 | 2 | U8 | Online mask: bit 0 PDU, 1 EXP, 2 OBC |
-| 3 | U8 | Reserved zero |
+| 3 | U8 | SD usage scale: 0 unavailable, otherwise each count represents 2^(scale−1) bytes |
 | 4 | U32 | UTC Unix epoch, seconds |
-| 8–11 | U8[4] | Reserved zero |
+| 8–11 | U16 LE × 2 | Used and total size of the mounted /home/bee/data filesystem, rounded down in the unit above. Used includes reserved blocks only when allocated. |
 | 12 + 28×i | U8 | Board ID: PDU 1, EXP 2, OBC 3 |
 | 13 + 28×i | U8 | Online flag |
 | 14 + 28×i | U8[3] | Hardware major/minor/patch |
@@ -2512,7 +2512,7 @@ Console command: `exp_ctl`. Use `exp_stat` after submission to confirm resulting
 
 <a id="cmd-02-03"></a>
 
-**FSW: Implemented.** [Current payload fields](#cmd-02-03-payload). Native TC/TM envelope follows ICD v1.2; DAL field assignments are identified below.
+**FSW: Not implemented.** Requests return `ERR 03`.
 
 #### thp_cfg (0x03)
 
@@ -2522,27 +2522,7 @@ Thermal profile configure
 
 <a id="cmd-02-03-payload"></a>
 
-##### Current DAL payload
-
-**TC GET:** empty, reads heater profile 0. **TC SET / TM:** 32 bytes, with the following layout. Native SET requires action 1; action 0 in the TM identifies GET readback.
-
-| Payload offset | Field | Heater (`kind=0`) | IR LED (`kind=1`) |
-| ---: | --- | --- | --- |
-| 0 | Action U8 | 0 get; 1 set | Same |
-| 1 | Kind U8 | 0 | 1 |
-| 2 | Index U8 | Heater/profile 0–3 | LED 0–1 |
-| 3–4 | U8 fields | Main NTC; secondary NTC | Camera; ROI x |
-| 5–7 | U8/I16 fields | Target I16 at 5–6; delta starts at 7 | ROI y; width; height |
-| 8–13 | Temperature and timeout | Delta ends at 8; cutoff I16 at 9–10; timeout U16 at 11–12; resume U8 at 13 | Target I16 at 8–9; cutoff I16 at 10–11; max rise I16 at 12–13 |
-| 14–15 | U8/U16 | Slew up U8; slew down U8 | Sample period U16, 250–10000 ms |
-| 16–19 | U16/F32/U8 | Kp F32 | Sample timeout U16 at 16–17; max duty U8 at 18 (1–25%); slew U8 at 19 (1–100) |
-| 20–23 | F32 | Ki | Kp |
-| 24–27 | F32 | Kd | Ki |
-| 28–31 | Reserved/F32 | Zero | Kd |
-
-All integers and IEEE-754 F32 gains are little-endian. Temperatures are 0.01 °C; slew is percentage points/s. Gains must be finite and nonnegative. Heater timeout: 1–60000 ms. IR ROI must fit 32×24; sample period 250–10000 ms; timeout must exceed sample period. Native IR profile duty ceiling is 1–25%. GET returns heater profile 0.
-
-[Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-02-03-tc) · [PDF TM envelope](#cmd-02-03-tm)
+The following tables describe the PDF envelopes.
 
 <a id="cmd-02-03-tc"></a>
 
@@ -2598,7 +2578,7 @@ GET has no payload because the TC table allows LENGTH = 0. SET carries exactly t
 
 <a id="cmd-02-04"></a>
 
-**FSW: Implemented.** [Current payload fields](#cmd-02-04-payload). Native TC/TM envelope follows ICD v1.2; DAL field assignments are identified below.
+**FSW: Not implemented.** Requests return `ERR 03`.
 
 #### thp_en (0x04)
 
@@ -2608,11 +2588,7 @@ Thermal profile enable
 
 <a id="cmd-02-04-payload"></a>
 
-##### Current DAL payload
-
-Native `thp_en` (`02/04`) accepts empty GET or one-byte SET and returns one byte, following the detailed PDF TM table. Empty GET reads heater 0 status. For SET: bits 0–1 channel, bit 2 kind (heater 0 / IR 1), bits 3–4 action (0 status, 1 start, 2 stop, 3 heater resume), bits 5–7 zero. Heater channels 0–3 and IR channels 0–1 are valid. TM: phase bits 0–2, reason bits 3–5, configured bit 6, running bit 7. [State codes](icd1.2.md#cmd-02-04-payload).
-
-[Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-02-04-tc) · [PDF TM envelope](#cmd-02-04-tm)
+The following tables describe the PDF envelopes.
 
 <a id="cmd-02-04-tc"></a>
 
@@ -3619,13 +3595,13 @@ The implemented `tm_get` now follows the 57-byte source table. Units, unavailabl
 ## Source notes
 
 - The summary prints `sen_ cfg`; the detailed section prints `sen_cfg`. The current summary normalizes the name to `sen_cfg` at `01/05`; this note records the original spelling.
-- The summary lists “ACK” for `thp_en` and `mon_en`; their detailed TM tables specify LENGTH 1. The current summary labels implemented `thp_en` as a one-byte profile status; `mon_en` remains unimplemented. The detailed frames follow the PDF TM tables.
+- The summary lists “ACK” for `thp_en` and `mon_en`; their detailed TM tables specify LENGTH 1. The current summary labels `thp_en` as a one-byte profile status; `mon_en` remains unimplemented. The detailed frames follow the PDF TM tables.
 - The final PDF diagram shows `dat_sel <dtype> <dindex>`, but the TC table also requires Chunk size U16. Frames must include all three fields; the source diagram is preserved unchanged.
 - The `Data Description` table above follows the PDF. Current operational categories are HK = housekeeping, SCI1 = images (including thermal `.bin` frames), SCI2 = LWL/PC logs. This implementation classification does not alter the PDF format/size table. See [storage folders and file collection](obc-file-collection.md).
 - `dat_lst` has TC LENGTH 1 with a mark filter; no payload-free TC variant is added.
 - The PDF defines `sen_cfg` as an opaque 0/8-byte TC payload and an 8-byte TM payload. Sensor masks, GET returning both BME/IMU configurations and readback packing belong to the [implementation mapping](icd-v1p2-console-mapping.md), not to fields defined by the PDF.
 - No behavior or fields beyond the source are assigned to Reserved or SFU commands. TYPE 0x05 appears only in the group list, without detailed command tables.
-- This page does not establish that FSW supports all 42 commands. The command summary identifies the 32 implemented and 10 unimplemented commands; remaining work is tracked in [communication checklist and remaining work](icd-v1p2-communication-checklist.md).
+- This page does not establish that FSW supports all 42 commands. The command summary identifies the 30 implemented and 12 unimplemented commands; remaining work is tracked in [communication checklist and remaining work](icd-v1p2-communication-checklist.md).
 
 [↑ TMTC Summary](#tmtc-summary) · [Source PDF](assets/icd/BEE-DAL_ICDr1p2_EE-TMTC.pdf)
 

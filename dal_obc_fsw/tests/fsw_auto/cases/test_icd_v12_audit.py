@@ -40,7 +40,7 @@ ROWS = [
     (4, 0, "tm_get", (0,)), (4, 1, "tm_cfg", (0, 8)),
 ]
 MISSING = {(1, a) for a in (0x20, 0x21, 0x22, 0x23)} | {
-    (2, a) for a in range(5, 10)} | {(4, 1)}
+    (2, a) for a in range(3, 10)} | {(4, 1)}
 
 
 class IcdV12Audit(FswTestCase):
@@ -66,14 +66,14 @@ class IcdV12Audit(FswTestCase):
     def test_pdf_inventory_and_missing_handlers(self):
         self.assertEqual(len(ROWS), 42)
         self.assertEqual(len({(t, a) for t, a, _, _ in ROWS}), 42)
-        self.assertEqual(len(MISSING), 10)
+        self.assertEqual(len(MISSING), 12)
         for kind, addr, name, lengths in ROWS:
             if (kind, addr) in MISSING:
                 for length in lengths:
                     with self.subTest(command=name, length=length):
                         self.link.txrx(kind, addr, bytes(length)).expect_err(3)
 
-    def test_all_32_implemented_commands_reject_wrong_lengths(self):
+    def test_all_30_implemented_commands_reject_wrong_lengths(self):
         for kind, addr, name, lengths in ROWS:
             if (kind, addr) in MISSING:
                 continue
@@ -95,7 +95,7 @@ class IcdV12Audit(FswTestCase):
                  (1, 3, 2), (1, 5, 8), (1, 0x10, 32), (1, 0x12, 6),
                  (1, 0x13, 32), (1, 0x15, 8), (1, 0x16, 32),
                  (1, 0x18, 16), (1, 0x19, 32), (1, 0x1b, 16), (2, 0, 1),
-                 (2, 1, 32), (2, 3, 32), (2, 4, 1), (4, 0, 57)]
+                 (2, 1, 32), (4, 0, 57)]
         for kind, addr, length in cases:
             with self.subTest(kind=kind, addr=addr):
                 self.ack(kind, addr, length=length)

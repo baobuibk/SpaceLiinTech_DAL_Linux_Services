@@ -86,22 +86,14 @@ Capture paths follow the flight software: USB `/home/bee/data/images/usb/USBn_NN
 Frequency, voltage and speed values are *staged*: they change on screen (yellow `->` shows
 the pending value) and are only sent by the matching Set / Jog action, like the firmware CLI.
 
-For each motor, turn on MOTOR power and initialize DRV8910. **STOP MOTOR** holds the current winding phase until the next move, jog, HOME, or a second STOP; **STOP ALL** releases both motors. The hold uses MCU `hold_pct` when configured, otherwise `drive_pct`. Select Motor 0 or 1, choose
-**Mode** (MANUAL or OPERATION), then press **Set mode**. The MCU must have both motors stopped
-to change mode; the TUI reads back the actual mode. **Read mode** checks it without changing it.
-The MANUAL and OPERATION command panels are shown separately; the inactive panel is disabled.
-Set **Max speed** (1–1000 st/s), **Duty cycle** (1–80% drive PWM duty), and **PWM frequency** (80/100/200/2000 Hz), then press their Set
-actions. Duty cycle uses `motor5_cfg_set <motor> drive_pct <value>` and requires both motors idle. The right-hand **MOTOR MAPPING** box has its own motor selector and shows both maps.
-For each motor, choose the PMU or PML optical bank, distinct MIN/MAX input numbers (0/1), and
-the HOME endpoint; press **Map limits**. Set the electrical active level for each mapped input
-and press **Set active levels**. Use **Read mapping** for each motor to confirm the MCU
-assignments and polarity. Check physical switch validity with `exp_run limit_status all` before
-pressing **HOME**. Mapping invalidates the position reference. Jog continues until **STOP MOTOR**;
-the requested jog speed must not exceed the selected motor's configured maximum. For a finite
-relative move, select **Direction**, press Enter on **Speed** and **Move steps** to type values,
-then press **Move CW/CCW**. The TUI sends `motor5_move <motor> <signed_steps> <speed>` through
-`exp_run`; CCW uses a negative step count. The move stops after the requested steps. Press
-**STOP MOTOR** to interrupt it.
+For Motor 1, turn on MOTOR power and initialize the DRV8910. Select MANUAL or
+OPERATION and press **Set mode**. For a relative move, set **Direction**, **Speed**
+and **Move dimensions (mm)**, then press **Move CW/CCW** or **Move with limits**.
+The HOME/MIN to MAX travel is 16.15 mm (680 steps). DALTUI rounds the entered
+distance to the nearest whole step and sends signed steps over the existing motor
+command. When EXP reports a valid position reference, DALTUI also checks the
+requested destination against 0–680 steps. **STOP MOTOR** interrupts the move
+and holds the current winding phase. Press it again to release.
 In the MCU's default MANUAL mode, **Jog** and finite **Move CW/CCW** do not supervise optical
 limits. MANUAL **HOME** still uses its mapped switch. In OPERATION mode, **Move with limits**
 supervises the mapped MIN/MAX switches; **HOME** still uses HOME. Read settings to confirm the

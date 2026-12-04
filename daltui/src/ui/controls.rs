@@ -12,12 +12,11 @@ pub fn draw(f: &mut Frame, st: &State, sub: Sub, area: Rect) {
         area,
         &format!("{} CONTROL", sub.name()),
         |_| true,
-        false,
     );
 }
 
 pub fn draw_dose(f: &mut Frame, st: &State, area: Rect) {
-    draw_filtered(f, st, Sub::Exp, area, "DOSING CONTROL", |_| true, false);
+    draw_filtered(f, st, Sub::Exp, area, "DOSING CONTROL", |_| true);
 }
 
 pub fn draw_flow(f: &mut Frame, st: &State, area: Rect) {
@@ -28,7 +27,6 @@ pub fn draw_flow(f: &mut Frame, st: &State, area: Rect) {
         area,
         "FLOW SENSOR CONTROL",
         |_| true,
-        false,
     );
 }
 
@@ -40,28 +38,11 @@ pub fn draw_ir(f: &mut Frame, st: &State, area: Rect, channel: usize) {
         area,
         &format!("IR {channel} CONTROL · ICD {}",channel+1),
         |c| crate::controls::ir_field(c.id).is_some_and(|(i, _)| i == channel),
-        false,
     );
-}
-
-fn motor_mapping(c: &Control) -> bool {
-    matches!(c.group, "Limit mapping" | "Limit polarity")
 }
 
 pub fn draw_motor_main(f: &mut Frame, st: &State, area: Rect) {
-    draw_filtered(
-        f,
-        st,
-        Sub::Exp,
-        area,
-        "MOTOR CONTROL",
-        |c| !motor_mapping(c),
-        false,
-    );
-}
-
-pub fn draw_motor_mapping(f: &mut Frame, st: &State, area: Rect) {
-    draw_filtered(f, st, Sub::Exp, area, "MOTOR MAPPING", motor_mapping, true);
+    draw_filtered(f, st, Sub::Exp, area, "MOTOR 1 CONTROL", |_| true);
 }
 
 pub fn draw_heater_manual(f: &mut Frame, st: &State, area: Rect) {
@@ -72,7 +53,6 @@ pub fn draw_heater_manual(f: &mut Frame, st: &State, area: Rect) {
         area,
         &format!("HEATER MANUAL · ICD {}",st.sim.exp.ht_sel+1),
         |c| c.group == "Heater manual",
-        false,
     );
 }
 
@@ -84,7 +64,6 @@ pub fn draw_heater_auto(f: &mut Frame, st: &State, area: Rect) {
         area,
         "HEATER PROFILE / AUTO",
         |c| c.group != "Heater manual",
-        false,
     );
 }
 
@@ -101,7 +80,6 @@ pub fn draw_pc_settings(f: &mut Frame, st: &State, area: Rect) {
                 "PC operation" | "Manual valves" | "Manual pump U11"
             )
         },
-        false,
     );
 }
 
@@ -118,7 +96,6 @@ pub fn draw_pc_operations(f: &mut Frame, st: &State, area: Rect) {
                 "PC operation" | "Manual valves" | "Manual pump U11"
             )
         },
-        false,
     );
 }
 
@@ -129,9 +106,8 @@ fn draw_filtered(
     area: Rect,
     title: &str,
     include: impl Fn(&Control) -> bool,
-    summary: bool,
 ) {
-    draw_filtered_channel(f, st, sub, area, title, include, summary, None);
+    draw_filtered_channel(f, st, sub, area, title, include, None);
 }
 
 pub fn draw_exp_camera(f: &mut Frame, st: &State, area: Rect, channel: usize) {
@@ -142,14 +118,13 @@ pub fn draw_exp_camera(f: &mut Frame, st: &State, area: Rect, channel: usize) {
         area,
         &format!("EXP IR {channel} CONTROL"),
         |c| c.id != "exp.cam_sel",
-        false,
         Some(channel),
     );
 }
 
 pub fn draw_profile(f: &mut Frame, st: &State, area: Rect, i: usize) {
     draw_filtered_channel(f, st, Sub::Exp, area, &format!("IR PROFILE {} CONTROL", i+1),
-        |c| c.id != "exp.cam_sel", false, Some(i));
+        |c| c.id != "exp.cam_sel", Some(i));
 }
 
 pub fn draw_burn(f: &mut Frame, st: &State, area: Rect, wire: usize) {
@@ -160,7 +135,6 @@ pub fn draw_burn(f: &mut Frame, st: &State, area: Rect, wire: usize) {
         area,
         &format!("BURN {wire} CONTROL"),
         |c| c.id != "exp.burn_sel",
-        false,
         Some(wire),
     );
 }
@@ -172,7 +146,6 @@ fn draw_filtered_channel(
     area: Rect,
     title: &str,
     include: impl Fn(&Control) -> bool,
-    summary: bool,
     channel: Option<usize>,
 ) {
     let page = st.page[sub.idx()];
@@ -216,36 +189,6 @@ fn draw_filtered_channel(
     let w = parts[0].width as usize;
 
     let mut lines: Vec<Line> = Vec::new();
-    if summary {
-        let e = &st.sim.exp;
-        lines.push(Line::from(Span::styled("─ Both motor maps ─", dim())));
-        for i in 0..2 {
-            let label = format!(
-                "{}M{i} {}{}{} /{}{} H:{} {}",
-                if i == e.map_motor { "▶" } else { " " },
-                ["PMU", "PML"][e.motor_bank[i]],
-                e.motor_min[i],
-                ["L", "H"][e.motor_min_level[i]],
-                e.motor_max[i],
-                ["L", "H"][e.motor_max_level[i]],
-                ["MIN", "MAX"][e.motor_home_end[i]],
-                if e.motor_limits_verified[i] {
-                    "mapped"
-                } else {
-                    "draft"
-                }
-            );
-            lines.push(Line::from(txt(
-                label,
-                if e.motor_limits_verified[i] {
-                    Color::Green
-                } else {
-                    Color::Yellow
-                },
-            )));
-        }
-        lines.push(Line::raw(""));
-    }
     let mut sel_line = None;
     let mut group = "";
     for (i, c) in ctrls.iter().enumerate() {
@@ -322,8 +265,7 @@ fn draw_filtered_channel(
         }
         .or_else(|| crate::live::motor_group_reason(&st.sim, ctrls[sel].group));
         reason.unwrap_or(ctrls[sel].hint)
-    } else if summary {
-        "Use < or > to focus motor mapping; then select inputs and active levels."
+
     } else {
         "Use < or > to focus this control panel."
     };
@@ -478,6 +420,9 @@ fn row_value(
             vec![txt(label, color)]
         }
         (Kind::Unsigned, Val::Unsigned(v)) => vec![txt(format!("{v} [ EDIT ]"), Color::Green)],
+        (Kind::Step { .. }, Val::Num(v)) if c.id == "exp.msteps" => {
+            vec![txt(format!("{} [ EDIT ]", crate::controls::motor_mm(v)), Color::Green)]
+        }
         (Kind::Step { unit, .. }, Val::Num(v)) => {
             vec![txt(format!("{v} {unit} [ EDIT ]"), Color::Green)]
         }

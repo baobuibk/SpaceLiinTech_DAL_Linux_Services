@@ -276,12 +276,10 @@ class IcdV12Contracts(FswTestCase):
         self.ack_uptime(2, 2, control(1))
         self.link.txrx(1, 0x1a, control(8, 2, 100)).expect_err(1)
 
-    def test_icd12_profile_native_get_rejects_selected_extension(self):
-        p = self.link.txrx(2, 3).expect_ack(2, 3, 32)
-        self.assertEqual(p[:3], b'\0\0\0')
-        self.link.txrx(2, 3, bytes(32)).expect_err(1)
-        self.link.txrx(2, 0x10, bytes([0, 0, 2]) + bytes(29)).expect_err(3)
-        self.link.txrx(2, 4).expect_ack(2, 4, 1)
+    def test_icd12_unimplemented_profile_commands(self):
+        for addr, payload in ((3, b""), (3, bytes(32)), (4, b""), (4, b"\x01"),
+                              (0x10, bytes([0, 0, 2]) + bytes(29))):
+            self.link.txrx(2, addr, payload).expect_err(3)
 
     def test_icd12_console_native_and_extension_routes(self):
         for command, ty, addr, length in [
@@ -290,8 +288,6 @@ class IcdV12Contracts(FswTestCase):
             ('uvc_cfg get', 1, 0x10, 32),
             ('uvc_cfg 1 get', 1, 0x10, 32),
             ('uvc_stat', 1, 0x12, 6),
-            ('thp_cfg get', 2, 3, 32),
-            ('thp_cfg heater get 0', 2, 3, 32),
             ('rba_ctl init', 1, 0x1a, 4),
         ]:
             with self.subTest(command=command):
@@ -315,7 +311,7 @@ class IcdV12Contracts(FswTestCase):
     def test_icd12_rejects_non_pdf_lengths_for_every_native_handler(self):
         addresses = {0: [0], 1: [0, 1, 2, 3, 4, 5, 6, 0x10, 0x11, 0x12,
                                  0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b],
-                     2: list(range(5)), 3: list(range(6)), 4: [0]}
+                     2: list(range(3)), 3: list(range(6)), 4: [0]}
         # No native TC in these PDF tables has LENGTH 3.
         for ty, commands in addresses.items():
             for addr in commands:

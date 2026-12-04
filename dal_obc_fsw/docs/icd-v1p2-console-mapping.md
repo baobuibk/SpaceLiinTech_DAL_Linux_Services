@@ -11,7 +11,7 @@ Source: [BEE-DAL ICD v1.2](assets/icd/BEE-DAL_ICDr1p2_EE-TMTC.pdf). See the [com
 
 ## Current v1.2 payload alignment
 
-The [native command register and payload definitions](icd-v1p2-payload-contracts.md) define the implemented lengths, addresses and DAL field assignments. Native `pwr_adj_cfg`, `pwr_en`, `uvc_cfg`, `uvc_ctl`, `uvc_stat`, `fld_ctl`, `rba_ctl`, `exp_ctl`, `thp_cfg` and `thp_en` now follow the detailed PDF TC/TM envelopes. `sys_info` supports the self-test byte; `sen_stat` implements selectors 0–4. Native control ACKs contain uptime, not queue IDs.
+The [native command register and payload definitions](icd-v1p2-payload-contracts.md) define the implemented lengths, addresses and DAL field assignments. Native `pwr_adj_cfg`, `pwr_en`, `uvc_cfg`, `uvc_ctl`, `uvc_stat`, `fld_ctl`, `rba_ctl` and `exp_ctl` now follow the detailed PDF TC/TM envelopes. `sys_info` supports the self-test byte; `sen_stat` implements selectors 0–4. Native control ACKs contain uptime, not queue IDs.
 
 MIPI board 1–2 and sensor 0–3 use `uvc_ctl mipi <board> <sensor> capture <id>` (automatic routing), `uvc_cfg mipi <board> <sensor> route <id>` and `uvc_stat` on console and RS-422. [Wire payloads](icd1.2.md#cmd-01-11-payload).
 

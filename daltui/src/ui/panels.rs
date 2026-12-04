@@ -185,7 +185,10 @@ fn obc(s: &Sim, rail_line: RailFn) -> (Vec<Panel>, Vec<Panel>) {
         ),
         bar_line("CPU", o.cpu_pct, 14, ""),
         bar_line("Memory", o.mem_pct, 14, ""),
-        bar_line("Disk /", o.disk_pct, 14, ""),
+        kv1("SD Used/Size", 13, o.sd_usage.map_or_else(|| "n/a".into(), |(used, size)| {
+            let gib = (1u64 << 30) as f64;
+            format!("{:.2} / {:.2} GiB", used as f64 / gib, size as f64 / gib)
+        }), Color::White),
     ];
     let devices = vec![
         kv("I2C0", 10, vec![txt("BME688 0x76  OK", Color::Green)]),
@@ -1029,6 +1032,20 @@ fn exp_u15(s: &Sim) -> (Vec<Panel>, Vec<Panel>) {
     )
 }
 
+fn motor_limits(s: &Sim) -> Panel {
+    let mut lines = vec![Line::raw("PM-U25 / J20 / Light-ON")];
+    for (channel, pin) in [(2, "J20.2"), (3, "J20.6")] {
+        let (label, color) = match s.exp.limit_touched[channel] {
+            Some(true) => ("TOUCHED", Color::LightBlue),
+            Some(false) => ("NOT_TOUCHED", Color::White),
+            None => ("UNKNOWN", Color::DarkGray),
+        };
+        lines.push(kv1(&format!("LIMIT{channel} {pin}"), 14, label, color));
+    }
+    lines.push(Line::raw("Beam interrupted: light=0"));
+    p("MOTOR 1 LIMITS", lines)
+}
+
 fn exp_motors(s: &Sim) -> (Vec<Panel>, Vec<Panel>) {
     let e = &s.exp;
     let d = &e.drv;
@@ -1046,37 +1063,35 @@ fn exp_motors(s: &Sim) -> (Vec<Panel>, Vec<Panel>) {
         ),
     ];
     let mut motors: Vec<Line> = Vec::new();
-    for (i, m) in e.motors.iter().enumerate() {
-        let sel = i == e.mc;
-        let state = if m.homing {
-            txt("HOMING", Color::Yellow)
-        } else if m.holding {
-            txt("HOLDING", Color::Yellow)
-        } else if m.running {
-            txt(
-                format!(
-                    "RUN {} {} st/s",
-                    if m.dir > 0 { "cw" } else { "ccw" },
-                    m.sps
-                ),
-                Color::Yellow,
-            )
-        } else {
-            txt("stopped", Color::DarkGray)
-        };
-        motors.push(kv(
-            &format!("{} Motor {i}", if sel { "▶" } else { " " }),
-            9,
-            vec![txt(format!("{:8.0} st  ", m.pos), Color::White), state],
-        ));
-    }
+    let i = e.mc;
+    let m = &e.motors[i];
+    let state = if m.homing {
+        txt("HOMING", Color::Yellow)
+    } else if m.holding {
+        txt("HOLDING", Color::Yellow)
+    } else if m.running {
+        txt(
+            format!(
+                "RUN {} {} st/s",
+                if m.dir > 0 { "cw" } else { "ccw" },
+                m.sps
+            ),
+            Color::Yellow,
+        )
+    } else {
+        txt("stopped", Color::DarkGray)
+    };
+    motors.push(kv(
+        "Motor 1",
+        9,
+        vec![txt(format!("{:8.0} st  ", m.pos), Color::White), state],
+    ));
     motors.push(kv1(
         "Next jog",
         9,
         format!("{} {} st/s", ["cw", "ccw"][e.mdir], e.msps),
         Color::Gray,
     ));
-    let i = e.mc;
     motors.push(kv1(
         "MCU mode",
         12,
@@ -1101,26 +1116,12 @@ fn exp_motors(s: &Sim) -> (Vec<Panel>, Vec<Panel>) {
         "Next move",
         12,
         format!(
-            "{} {} steps @ {} st/s",
+            "{} {} mm @ {} st/s",
             ["cw", "ccw"][e.mdir],
-            e.move_steps[i],
+            crate::controls::motor_mm(e.move_steps[i]),
             e.msps
         ),
         Color::Gray,
-    ));
-    motors.push(kv1(
-        "Limit map",
-        12,
-        if e.motor_limits_verified[i] {
-            "confirmed"
-        } else {
-            "not confirmed"
-        },
-        if e.motor_limits_verified[i] {
-            Color::Green
-        } else {
-            Color::Yellow
-        },
     ));
     motors.push(kv1(
         "Max speed",
@@ -1140,37 +1141,9 @@ fn exp_motors(s: &Sim) -> (Vec<Panel>, Vec<Panel>) {
         format!("{} Hz", [80, 100, 200, 2000][e.motor_pwm[i]]),
         Color::White,
     ));
-    motors.push(kv1(
-        "MIN input",
-        12,
-        format!(
-            "{}{} active {}",
-            ["PMU", "PML"][e.motor_bank[i]],
-            e.motor_min[i],
-            ["LOW", "HIGH"][e.motor_min_level[i]]
-        ),
-        Color::White,
-    ));
-    motors.push(kv1(
-        "MAX input",
-        12,
-        format!(
-            "{}{} active {}",
-            ["PMU", "PML"][e.motor_bank[i]],
-            e.motor_max[i],
-            ["LOW", "HIGH"][e.motor_max_level[i]]
-        ),
-        Color::White,
-    ));
-    motors.push(kv1(
-        "HOME end",
-        12,
-        ["MIN", "MAX"][e.motor_home_end[i]],
-        Color::Yellow,
-    ));
     (
-        vec![p("DRV8910 driver", driver)],
-        vec![p("Motors / setting draft", motors)],
+        vec![p("DRV8910 driver", driver), p("Motors / setting draft", motors), motor_limits(s)],
+        vec![],
     )
 }
 

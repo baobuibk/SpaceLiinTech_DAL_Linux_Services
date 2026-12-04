@@ -39,6 +39,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <poll.h>
 #include <stdatomic.h>
 
@@ -260,6 +261,30 @@ static void handle_ping(const bee_dal_tc_frame_t *f)
     send_ack_uptime(f);
 }
 
+/* Report the mounted SD data partition, even when DAL_DATA_DIR points elsewhere. */
+static void sys_info_sd_usage(uint8_t *payload)
+{
+    struct stat data, parent;
+    struct statvfs fs;
+    int fd = open(BEEIF_DATA_DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return;
+    bool mounted = fstat(fd, &data) == 0 && fstatat(fd, "..", &parent, 0) == 0 &&
+                   data.st_dev != parent.st_dev;
+    bool valid = mounted && fstatvfs(fd, &fs) == 0 && fs.f_frsize && fs.f_blocks &&
+                 fs.f_bfree <= fs.f_blocks && fs.f_blocks <= UINT64_MAX / fs.f_frsize;
+    close(fd);
+    if (!valid) return;
+
+    uint64_t size = (uint64_t)fs.f_blocks * fs.f_frsize;
+    uint64_t used = (uint64_t)(fs.f_blocks - fs.f_bfree) * fs.f_frsize;
+    unsigned shift = 0;
+    while ((size >> shift) > UINT16_MAX) ++shift;
+    payload[3] = (uint8_t)(shift + 1); /* zero means unavailable */
+    size_t offset = 8;
+    bee_dal_put_u16(payload, &offset, (uint16_t)(used >> shift));
+    bee_dal_put_u16(payload, &offset, (uint16_t)(size >> shift));
+}
+
 static void handle_sys_info(const bee_dal_tc_frame_t *f)
 {
     if (f->length == 1 && (f->payload[0] == 1 || f->payload[0] == 2)) {
@@ -274,6 +299,7 @@ static void handle_sys_info(const bee_dal_tc_frame_t *f)
     uint8_t payload[SYS_INFO_PAYLOAD_SIZE] = {0};
     payload[0] = SYS_INFO_SCHEMA;
     payload[1] = 3;
+    sys_info_sd_usage(payload);
     size_t stamp = 4;
     bee_dal_put_u32(payload, &stamp, (uint32_t)time(NULL));
 
@@ -705,61 +731,6 @@ static unsigned exp_profile_cfg(const uint8_t p[32], uint8_t out[32], bool tagge
     }
     if (out[0]!=p[0] || out[1]!=p[1] || out[2]!=p[2]) return BEE_DAL_ERR_DATA;
     return 0;
-}
-
-static void handle_thp_cfg(const bee_dal_tc_frame_t *f)
-{
-    if (f->length != 0 && f->length != 32) {
-        send_err(BEE_DAL_ERR_TC_INVALID); return;
-    }
-    const uint8_t default_profile[32] = {0};
-    const uint8_t *p = f->length ? f->payload : default_profile;
-    if (f->length && p[0] != 1) {
-        send_err(BEE_DAL_ERR_DATA); return;
-    }
-    if (p[0]>1 || p[1]>1 || p[2]>=(p[1]?2:4)) {send_err(BEE_DAL_ERR_DATA);return;}
-    if (!p[0]) {
-        for (unsigned i=3;i<32;i++) if (p[i]) {send_err(BEE_DAL_ERR_DATA);return;}
-    } else if (!p[1]) {
-        for (unsigned i=28;i<32;i++) if (p[i]) {send_err(BEE_DAL_ERR_DATA);return;}
-    }
-    uint8_t out[32];
-    unsigned err=exp_profile_cfg(p,out,false);
-    if (err) {send_err(err);return;}
-    send_ack(f,out,32);
-}
-
-static unsigned exp_profile_ctl(uint8_t selector, uint8_t *out)
-{
-    unsigned kind=(selector>>2)&1u;
-    char command[24],reply[256];
-    snprintf(command,sizeof(command),"thp_wire_ctl %02x",selector);
-    if (exp_uart_command(command,reply,sizeof(reply))!=0) return BEE_DAL_ERR_UNKNOWN;
-    const char *hex=strstr(reply,"THP_CTL ");
-    unsigned value;int consumed=0;
-    if (!hex || sscanf(hex+8,"%2x%n",&value,&consumed)!=1 || consumed!=2 ||
-        (value&7u)>(kind?4u:2u)) return BEE_DAL_ERR_DATA;
-    uint8_t status=(uint8_t)value;
-    if ((!!(status&0x80u))!=
-        (kind?((status&7u)>=1u && (status&7u)<=3u):((status&7u)==1u))) {
-        return BEE_DAL_ERR_DATA;
-    }
-    *out=status;
-    return 0;
-}
-
-static void handle_thp_ctl(const bee_dal_tc_frame_t *f)
-{
-    if (f->length > 1) {send_err(BEE_DAL_ERR_TC_INVALID);return;}
-    uint8_t selector = f->length ? f->payload[0] : 0;
-    unsigned channel=selector&3u,kind=(selector>>2)&1u,action=(selector>>3)&3u;
-    if ((selector&0xe0u) || (kind && (channel>1u || action==3u))) {
-        send_err(BEE_DAL_ERR_DATA);return;
-    }
-    uint8_t status;
-    unsigned err=exp_profile_ctl(selector,&status);
-    if (err) {send_err(err);return;}
-    send_ack(f,&status,1);
 }
 
 static void handle_pc_ctl(const bee_dal_tc_frame_t *f)
@@ -1887,8 +1858,6 @@ static void dispatch(const bee_dal_tc_frame_t *f)
         if (f->addr==0x00) {handle_pc_stat(f);return;}
         if (f->addr==0x01) {handle_pc_cfg(f);return;}
         if (f->addr==0x02) {handle_pc_ctl(f);return;}
-        if (f->addr==0x03) {handle_thp_cfg(f);return;}
-        if (f->addr==0x04) {handle_thp_ctl(f);return;}
         send_err(BEE_DAL_ERR_UNKNOWN);
         return;
     case BEE_DAL_TYPE_SFU:  

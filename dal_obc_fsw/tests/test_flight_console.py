@@ -681,36 +681,8 @@ def main():
             pc = json.loads(call(path,"--json","exp_cfg","get","1"))
             assert not pc["ok"], pc
             assert not json.loads(call(path,"--json","exp_cfg","pump","detect","u11"))["ok"]
-            heater_args = ("thp_cfg", "heater", "set", "0", "0", "1", "3500", "200",
-                           "4500", "1000", "0", "5", "5", "1.0", "0.1", "0.0")
-            thp = json.loads(call(path, "--json", *heater_args))
-            assert thp["ok"] and thp["length"] == 32 and "target_cC=3500" in thp["text"], thp
-            assert len(exp_commands[-1].split()[1]) == 64
-            thp = json.loads(call(path, "--json", "thp_cfg", "heater", "get", "0"))
-            assert thp["ok"] and "target_cC=3500" in thp["text"], thp
-            ir_args = ("thp_cfg", "ir", "set", "1", "0", "4", "3", "12", "10",
-                       "3500", "4500", "200", "1000", "5000", "8", "5", "1.0", "0", "0")
-            thp = json.loads(call(path, "--json", *ir_args))
-            assert thp["ok"] and thp["length"] == 32 and "ir led=1" in thp["text"], thp
-            thp = json.loads(call(path, "--json", "thp_cfg", "ir", "get", "1"))
-            assert not thp["ok"], thp
-            assert not json.loads(call(path, "--json", "thp_cfg", "ir", "get", "2"))["ok"]
-            ctl = json.loads(call(path, "--json", "thp_en", "heater", "0", "start"))
-            assert ctl["ok"] and ctl["payload_hex"] == "c1" and "phase=soak" in ctl["text"], ctl
-            ctl = json.loads(call(path, "--json", "thp_en", "heater", "0", "status"))
-            assert ctl["ok"] and exp_commands[-1] == "thp_wire_ctl 00", ctl
-            ctl = json.loads(call(path, "--json", "thp_en", "heater", "0", "stop"))
-            assert ctl["ok"] and ctl["payload_hex"] == "40", ctl
-            ctl = json.loads(call(path, "--json", "thp_en", "ir", "1", "start"))
-            assert ctl["ok"] and ctl["payload_hex"] == "c3" and "phase=running" in ctl["text"], ctl
-            assert not json.loads(call(path, "--json", "thp_en", "ir", "1", "resume"))["ok"]
-            selector = bytes((0x0c,))  # IR LED 0 start.
-            os.write(master, bytes.fromhex("a5 02 04 01 00") + selector +
-                     binascii.crc_hqx(selector, 0xffff).to_bytes(2, "little"))
-            assert read_exact(master, 5) == bytes.fromhex("a5 02 04 01 00")
-            ctl_reply = read_exact(master, 3)
-            assert ctl_reply[0] == 0xc3
-            assert binascii.crc_hqx(ctl_reply[:1], 0xffff) == int.from_bytes(ctl_reply[1:], "little")
+            for name in ("thp_cfg", "thp_en"):
+                assert not json.loads(call(path, "--json", name, "get"))["ok"]
             pc_payload = bytes((2, 1, 6, 1, 13, 1)) + bytes(26)
             os.write(master, bytes.fromhex("a5 02 01 20 00") + pc_payload +
                      binascii.crc_hqx(pc_payload, 0xffff).to_bytes(2, "little"))

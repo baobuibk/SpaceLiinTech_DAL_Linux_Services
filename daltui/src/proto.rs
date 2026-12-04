@@ -195,7 +195,7 @@ pub struct Cmd {
 impl Cmd {
     pub fn implemented_in_v12(&self) -> bool {
         matches!((self.ty, self.addr), (0, 0) | (1, 0..=6 | 0x10..=0x1b) |
-            (2, 0..=4) | (3, 0..=5) | (4, 0))
+            (2, 0..=2) | (3, 0..=5) | (4, 0))
     }
 }
 
@@ -437,63 +437,6 @@ pub fn thermal_profile_control(i:usize,start:bool) -> Cmd {
 pub fn exp_csp_snapshot(table: u8) -> Cmd {
     cmd(format!("exp_csp_snapshot {table}"), 2, 0x0f, vec![table], 3)
 }
-
-pub fn thp_cfg_get(i: u8) -> Cmd {
-    if i == 0 { return cmd("thp_cfg get", 2, 3, vec![], 20); }
-    let mut b = vec![0u8; 32];
-    b[2] = i;
-    cmd(format!("thp_cfg heater get {i}"), 2, 0x10, b, 20)
-}
-pub fn thp_cfg_set(i: u8, p: &crate::sim::HeaterProfile) -> Cmd {
-    let mut b = vec![0u8; 32];
-    b[0] = 1;
-    b[2] = i;
-    b[3] = p.main_ntc as u8;
-    b[4] = p.sec_ntc as u8;
-    b[5..7].copy_from_slice(&(p.target as i16).to_le_bytes());
-    b[7..9].copy_from_slice(&(p.delta as i16).to_le_bytes());
-    b[9..11].copy_from_slice(&(p.cutoff as i16).to_le_bytes());
-    b[11..13].copy_from_slice(&(p.timeout as u16).to_le_bytes());
-    b[13] = u8::from(p.resume_boot);
-    b[14] = p.slew_up as u8;
-    b[15] = p.slew_down as u8;
-    for (o, v) in [(16, p.kp), (20, p.ki), (24, p.kd)] {
-        b[o..o + 4].copy_from_slice(&((v as f32) / 1000.0).to_le_bytes());
-    }
-    cmd(
-        format!(
-            "thp_cfg heater set {i} {} {} {} {} {} {} {} {} {} {:.3} {:.3} {:.3}",
-            p.main_ntc,
-            p.sec_ntc,
-            p.target,
-            p.delta,
-            p.cutoff,
-            p.timeout,
-            u8::from(p.resume_boot),
-            p.slew_up,
-            p.slew_down,
-            p.kp as f32 / 1000.0,
-            p.ki as f32 / 1000.0,
-            p.kd as f32 / 1000.0
-        ),
-        2,
-        0x03,
-        b,
-        20,
-    )
-}
-pub fn thp_en(i: u8, action: u8) -> Cmd {
-    let name = ["status", "start", "stop", "resume"][action as usize];
-    cmd(
-        format!("thp_en heater {i} {name}"),
-        2,
-        0x04,
-        vec![i | (action << 3)],
-        20,
-    )
-}
-
-
 
 pub fn thm_stat() -> Cmd {
     cmd("thm_stat", 1, 0x15, vec![], 20)
@@ -1036,6 +979,16 @@ pub struct BoardInfo {
     pub build: String,
 }
 
+pub fn dec_sd_usage(p: &[u8]) -> Option<(u64, u64)> {
+    if p.len() != 96 || p[0] != 1 || p[1] != 3 || !(1..=49).contains(&p[3]) {
+        return None;
+    }
+    let shift = p[3] - 1;
+    let used = u16::from_le_bytes([p[8], p[9]]) as u64;
+    let size = u16::from_le_bytes([p[10], p[11]]) as u64;
+    (size > 0 && used <= size).then_some((used << shift, size << shift))
+}
+
 /// `sys_info`: 12-byte header then PDU, EXP, OBC records of 28 bytes.
 pub fn dec_sys_info(p: &[u8]) -> Option<[BoardInfo; 3]> {
     if p.len() != 96 || p[0] != 1 || p[1] != 3 {
@@ -1125,6 +1078,7 @@ pub fn dec_fld_stat(p: &[u8]) -> Option<FldStat> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RbaStat {
+    pub limit_touched: [Option<bool>; 4],
     pub drv_init: bool,
     pub drv_fault: bool,
     /// 0 stopped 1 moving 2 jogging 3 homing 4 holding 5 error.
@@ -1139,6 +1093,10 @@ pub fn dec_rba_stat(p: &[u8]) -> Option<RbaStat> {
         return None;
     }
     Some(RbaStat {
+        limit_touched: std::array::from_fn(|i| {
+            let bit = 1 << i;
+            (p[2] & bit != 0).then_some(p[1] & bit != 0)
+        }),
         drv_init: p[0] & 1 != 0,
         drv_fault: p[0] & 4 != 0,
         state: [p[4], p[5]],
@@ -1166,6 +1124,17 @@ pub fn dec_exp_text(p: &[u8]) -> Option<(u8, String)> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn motor_limits_use_only_valid_optical_channels() {
+        let mut payload = [0; 16];
+        payload[1] = 0xa5;
+        payload[2] = 0x3f;
+        assert_eq!(dec_rba_stat(&payload).unwrap().limit_touched,
+                   [Some(true), Some(false), Some(true), Some(false)]);
+        payload[2] = 0xf0;
+        assert_eq!(dec_rba_stat(&payload).unwrap().limit_touched, [None; 4]);
+    }
+
     // Captured from the host dal_obc_fsw build (sandbox rig), `json <cmd>` -> payload_hex.
     const OBC_HK: &str = "ff01f70ee66a03000000dd09d204ea0bb80ba00f6009cd8b0100f21240e2010092138813e40c8813e40c46057e047e0483ffc8002c0190016400c8002c019001";
     const PDU_STAT: &str = "000104000080d00e00000000d10e00000000520a7c2e0000530a92130000";
@@ -1183,8 +1152,6 @@ mod tests {
         assert_eq!(rba_init().payload, [0xA1, 1, 1, 0, 0, 0, 0, 0]);
         assert_eq!(rba_stop(None).payload, [0xA1, 1, 6, 0, 0, 0, 0, 0]);
         assert_eq!(fld_pump(1, 1, 0, 0).addr, 0x17);
-        assert_eq!(thp_cfg_get(2).addr, 0x10);
-        assert_eq!(thp_cfg_get(2).ty, 2);
         assert_eq!(fld_valve_mask(5).addr, 0x17);
         assert_eq!(fld_valve_mask(5).payload.len(), 8);
         assert!(rba_init().text.starts_with("rba_ctl "));
@@ -1267,6 +1234,17 @@ mod tests {
     }
 
     #[test]
+    fn decodes_sd_usage_only_when_available() {
+        let mut p = from_hex(SYS_INFO).unwrap();
+        assert_eq!(dec_sd_usage(&p), None);
+        p[3] = 21;
+        p[8..12].copy_from_slice(&[0, 4, 0, 128]);
+        assert_eq!(dec_sd_usage(&p), Some((1 << 30, 32 << 30)));
+        p[0] = 2;
+        assert_eq!(dec_sd_usage(&p), None);
+    }
+
+    #[test]
     fn decodes_sys_info() {
         let i = dec_sys_info(&from_hex(SYS_INFO).unwrap()).unwrap();
         assert!(i[0].online && i[1].online && i[2].online);
@@ -1282,19 +1260,6 @@ mod tests {
             kp: 1750,
             ..Default::default()
         };
-        let cfg = thp_cfg_set(2, &p);
-        assert_eq!((cfg.ty, cfg.addr, cfg.payload.len()), (2, 3, 32));
-        assert_eq!(&cfg.payload[..7], &[1, 0, 2, 0, 1, 0x94, 0x11]);
-        assert_eq!(
-            f32::from_le_bytes(cfg.payload[16..20].try_into().unwrap()),
-            1.75
-        );
-        assert_eq!(
-            cfg.text,
-            "thp_cfg heater set 2 0 1 4500 500 9000 5000 0 10 10 1.750 0.250 0.000"
-        );
-        assert_eq!(thp_en(2, 1).payload, vec![0x0A]);
-        assert_eq!(thp_en(2, 2).text, "thp_en heater 2 stop");
         let limits = thm_cfg_set(2, &p);
         assert_eq!((limits.ty, limits.addr, limits.payload[1]), (1, 0x13, 3));
         assert_eq!(&limits.payload[..8], &[0xa1, 3, 100, 10, 0x60, 0xea, 0, 0]);

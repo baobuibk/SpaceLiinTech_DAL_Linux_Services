@@ -1,12 +1,12 @@
 # ICD v1.2 communication checklist
 
-The host RS-422 audit exercised all **42 native command addresses** on **2026-11-23**. All **10 focused test methods passed**. The [per-command results](#all-42-native-commands) break down as follows.
+The host RS-422 audit exercised all **42 native command addresses** on **2026-11-23**. All **10 focused test methods passed**. The [per-command results](#all-42-native-commands) reflect current handler availability below.
 
 | Result | Commands | What the host test established |
 | --- | ---: | --- |
-| PASS envelope | 31 | Successful native response framing and rejection of incorrect request lengths. Hardware completion and individual GET/SET variants still need qualification. |
+| PASS envelope | 29 | Successful native response framing and rejection of incorrect request lengths. Hardware completion and individual GET/SET variants still need qualification. |
 | PARTIAL | 1 | `04/00 tm_get` returns the expected 57-byte payload. The MLX average temperature field still reports unavailable. |
-| MISSING | 10 | Valid-length requests return `ERR 03`. The test confirms the missing handler for each address. |
+| MISSING | 12 | Valid-length requests return `ERR 03`. The test confirms the missing handler for each address. |
 
 **2026-11-25 follow-up:** Three focused host tests passed. They checked valid-length requests for all ten missing addresses, the unavailable MLX average in `tm_get`, and IR LED field configuration and preset ON over console and RS-422 with packed status readback. See the [missing PDF commands](dal-extensions.md#pdf-commands-awaiting-implementation) and the [DALTUI operations still without a public mapping](dal-extensions.md#functions-without-an-equivalent-in-the-implemented-public-payloads).
 
@@ -70,7 +70,7 @@ and `src/services/bee_dal_tmtc_service.c` (`open_serial`, `rx_thread`,
 | [x] CRC algorithms | CRC16 poly `1021`, init `FFFF`, no reflection/xorout; CRC32 reflected implementation of ISO-HDLC. Check vectors `123456789`: `29B1` / `CBF43926`. File CRC32 compared with Python zlib. | PASS algorithm |
 | [ ] CRC coverage | FSW covers **payload only**. The PDF specifies parameters but does not explicitly name covered bytes for non-empty frames. Empty CRC alone does not resolve that ambiguity. | CLARIFY with ICD owner; do not describe payload-only coverage as an explicit PDF rule |
 | [x] Generic TM ACK | LENGTH 4, U32 OBC uptime in seconds, CRC at wire offset 9, total 11 bytes. Native action ACKs contain uptime, not request/job IDs. | PASS envelope |
-| [x] Errors | ACK `FF`; error codes `00/01/02/03` match the PDF enumeration. Current implementation uses empty error payloads. Wrong lengths checked across all 32 handlers. | PASS envelope; not every backend failure path injected |
+| [x] Errors | ACK `FF`; error codes `00/01/02/03` match the PDF enumeration. Current implementation uses empty error payloads. Wrong lengths checked across all 30 handlers. | PASS envelope; not every backend failure path injected |
 | [ ] Generic LENGTH range | PDF allows `0..65535`. Decoder buffers only `0..32768`; an oversize header resets decoding without an error reply. | PARTIAL: general parser restriction |
 | [ ] Oversize recovery | Bytes after a rejected header are scanned for a new `A5`; embedded bytes can be interpreted as a new command. Existing tests verify recovery, not safe consumption of an entire oversized frame. | Robustness follow-up |
 | [ ] Package timeout | PDF says “Package timeout: 2000 ms”. FSW implements **inter-byte idle timeout**, ticked by receive waits; an entire frame can take more than 2 s if each gap is shorter. | CLARIFY: whole-frame versus inter-byte deadline |
@@ -125,8 +125,8 @@ opaque payload semantics remain subject to the findings elsewhere on this page.
 | `02/00` | [exp_stat](icd1.2.md#cmd-02-00) | 0 | 1 | 24–25 | PASS envelope; bound to EXP PC status via `handle_pc_stat` |
 | `02/01` | [exp_cfg](icd1.2.md#cmd-02-01) | 0/32 | 32 | 25 | PASS envelope; `handle_pc_cfg`; native empty GET, DAL first-page config response |
 | `02/02` | [exp_ctl](icd1.2.md#cmd-02-02) | 8 | ACK4 | 25 | PASS envelope; DAL PC actions; backend acceptance parsed |
-| `02/03` | [thp_cfg](icd1.2.md#cmd-02-03) | 0/32 | 32 | 26 | PASS envelope; default GET heater profile 0; DAL profile schema |
-| `02/04` | [thp_en](icd1.2.md#cmd-02-04) | 0/1 | **1** | 26–27 | PASS detailed-table envelope; summary says ACK, see clarification below |
+| `02/03` | thp_cfg | 0/32 | 32 | 26 | **MISSING**; `ERR 03` |
+| `02/04` | thp_en | 0/1 | **1** | 26–27 | **MISSING**; `ERR 03` |
 | `02/05` | mon_cfg | 0/32 | 32 | 27 | **MISSING**; `ERR 03` |
 | `02/06` | mon_en | 0/1 | 1 | 27–28 | **MISSING**; detailed TM is 1 byte; summary says ACK |
 | `02/07` | rsv_op1 | 32 | ACK4 | 28 | **MISSING**; `ERR 03`; reserved operation semantics undefined |
@@ -222,8 +222,7 @@ Source: `src/services/tm_payload.c` (`tm_get_encode`, `sensors`),
 ## Clarifications and extensions
 
 - [ ] **Summary versus detailed TM**: PDF summary labels `thp_en` and `mon_en`
-  as ACK; detailed tables specify a one-byte response. Current `thp_en` follows
-  the detailed table. `mon_en` is missing. Confirm precedence in the next ICD edit.
+  as ACK; detailed tables specify a one-byte response. Both commands are unimplemented. Confirm precedence in the next ICD edit.
 - [ ] **Opaque payloads**: the PDF leaves many 8/16/32/96/130-byte payloads as
   unnamed arrays. DAL schema/version bytes, masks, status codes and opcodes are
   supplementary definitions, not independent proof of PDF semantic compliance.
@@ -299,7 +298,7 @@ the ICD page's explicit anchors; the 11 missing command names remain unlinked.
 
 ## Closure checklist
 
-1. [ ] Implement or explicitly remove from the contractual scope the 10 missing
+1. [ ] Implement or explicitly remove from the contractual scope the 12 missing
    native commands. Reserved operations need a defined purpose before implementation.
 2. [ ] Resolve generic parser capacity and handling of oversized frames, and agree
    on CRC coverage, timeout scope and KISS requirements.

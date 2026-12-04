@@ -441,6 +441,23 @@ pub static EXP_U15: &[Control] = &[
     ),
 ];
 
+pub const MOTOR_TRAVEL_STEPS: i32 = 680;
+pub const MOTOR_TRAVEL_MM: f64 = 16.15;
+
+pub fn motor_mm(steps: i32) -> String {
+    let mm = f64::from(steps) * MOTOR_TRAVEL_MM / f64::from(MOTOR_TRAVEL_STEPS);
+    format!("{mm:.5}").trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+pub fn motor_distance_steps(text: &str) -> Option<i32> {
+    let mm = text.parse::<f64>().ok()?;
+    if !(0.0..=MOTOR_TRAVEL_MM).contains(&mm) {
+        return None;
+    }
+    let steps = (mm * f64::from(MOTOR_TRAVEL_STEPS) / MOTOR_TRAVEL_MM).round() as i32;
+    (steps > 0).then_some(steps)
+}
+
 pub static EXP_MOTOR: &[Control] = &[
     c(
         "Driver setup",
@@ -471,35 +488,21 @@ pub static EXP_MOTOR: &[Control] = &[
         "Clear the shared DRV8910 fault latch when all motor outputs are off.",
     ),
     c(
-        "Driver setup",
-        "exp.motor_stop_all",
-        "STOP ALL",
-        Kind::Action,
-        "motor5_stop all",
-    ),
-    c(
-        "Motor select / mode",
-        "exp.mc",
-        "Motor",
-        Kind::Choice(&["Motor 0", "Motor 1"]),
-        "Motor the buttons below act on.",
-    ),
-    c(
-        "Motor select / mode",
+        "Motor 1 mode",
         "exp.mmode",
         "Mode",
         Kind::Choice(&["MANUAL", "OPERATION"]),
         "Stage mode for the selected motor; Set mode sends it to MCU.",
     ),
     c(
-        "Motor select / mode",
+        "Motor 1 mode",
         "exp.mmode_apply",
         "Set mode",
         Kind::Action,
         "motor5_mode_set; motor must be stopped. The TUI reads back the result.",
     ),
     c(
-        "Motor select / mode",
+        "Motor 1 mode",
         "exp.mmode_read",
         "Read mode",
         Kind::Action,
@@ -522,9 +525,9 @@ pub static EXP_MOTOR: &[Control] = &[
     c(
         "Motion parameters",
         "exp.msteps",
-        "Move steps",
-        step(1, 1000000, 100, "st"),
-        "Relative step count; press Enter to type 1–1000000.",
+        "Move dimensions (mm)",
+        step(1, MOTOR_TRAVEL_STEPS, 1, "mm"),
+        "Relative distance up to 16.15 mm (680 steps), rounded to the nearest step.",
     ),
     c(
         "MANUAL commands",
@@ -616,76 +619,6 @@ pub static EXP_MOTOR: &[Control] = &[
         "Set PWM",
         Kind::Action,
         "motor5_pwm_freq_set. Driver must be initialized.",
-    ),
-    c(
-        "Limit mapping",
-        "exp.map_motor",
-        "Map motor",
-        Kind::Choice(&["Motor 0", "Motor 1"]),
-        "Choose which motor's optical inputs to map; independent of the motion motor.",
-    ),
-    c(
-        "Limit mapping",
-        "exp.mbank",
-        "Input bank",
-        Kind::Choice(&["PMU", "PML"]),
-        "Choose PMU or PML for both endpoints of this motor.",
-    ),
-    c(
-        "Limit mapping",
-        "exp.mmin",
-        "MIN input",
-        Kind::Choice(&["0", "1"]),
-        "Input number within the selected bank.",
-    ),
-    c(
-        "Limit mapping",
-        "exp.mmax",
-        "MAX input",
-        Kind::Choice(&["0", "1"]),
-        "Must differ from MIN input.",
-    ),
-    c(
-        "Limit mapping",
-        "exp.mhome_end",
-        "HOME end",
-        Kind::Choice(&["MIN", "MAX"]),
-        "HOME stops at this mapped endpoint.",
-    ),
-    c(
-        "Limit mapping",
-        "exp.mlimits_apply",
-        "Map limits",
-        Kind::Action,
-        "motor5_limits_set; stops both motors and invalidates position reference.",
-    ),
-    c(
-        "Limit mapping",
-        "exp.mmap_read",
-        "Read mapping",
-        Kind::Action,
-        "Read the selected motor's HOME/MIN/MAX mapping and active levels.",
-    ),
-    c(
-        "Limit polarity",
-        "exp.mmin_level",
-        "MIN active",
-        Kind::Choice(&["LOW", "HIGH"]),
-        "Electrical active level for mapped MIN input.",
-    ),
-    c(
-        "Limit polarity",
-        "exp.mmax_level",
-        "MAX active",
-        Kind::Choice(&["LOW", "HIGH"]),
-        "Electrical active level for mapped MAX input.",
-    ),
-    c(
-        "Limit polarity",
-        "exp.mlevels_apply",
-        "Set active levels",
-        Kind::Action,
-        "limit_cfg_set for MIN and MAX. Map limits first.",
     ),
     c(
         "Readback",

@@ -59,7 +59,7 @@ mod motor_number_editor_tests {
         let mut st = State::new();
         st.tab = Tab::Exp;
         st.page[Sub::Exp.idx()] = 3;
-        for (id, value) in [("exp.msteps", "250"), ("exp.msps", "150")] {
+        for (id, value, expected) in [("exp.msteps", "16,15", 680), ("exp.msteps", "8.075", 340), ("exp.msps", "150", 150)] {
             let i = Sub::Exp
                 .controls(3)
                 .iter()
@@ -72,8 +72,24 @@ mod motor_number_editor_tests {
             }
             st.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
             assert!(st.num_edit.is_none());
-            assert!(matches!(st.sim.value(id), Val::Num(n) if n == value.parse::<i32>().unwrap()));
+            assert!(matches!(st.sim.value(id), Val::Num(n) if n == expected));
         }
+    }
+
+    #[test]
+    fn motor_distance_respects_calibrated_travel() {
+        use crate::controls::{motor_distance_steps, motor_mm, MOTOR_TRAVEL_STEPS};
+        for steps in 1..=MOTOR_TRAVEL_STEPS {
+            assert_eq!(motor_distance_steps(&motor_mm(steps)), Some(steps));
+        }
+        for invalid in ["0", "-1", "0.001", "16.15001"] {
+            assert_eq!(motor_distance_steps(invalid), None);
+        }
+        let mut motor = State::new().sim.exp.motors[1];
+        motor.referenced = true;
+        motor.pos = 340.0;
+        for steps in [-340, 340] { assert!(motor.check_move(steps).is_ok()); }
+        for steps in [-341, 341] { assert!(motor.check_move(steps).is_err()); }
     }
 
     #[test]
@@ -108,14 +124,14 @@ mod motor_number_editor_tests {
         let mut st = State::new();
         st.tab = Tab::Exp;
         st.page[Sub::Exp.idx()] = 3;
-        st.sim.exp.motor_mode[0] = 1;
+        st.sim.exp.motor_mode[1] = 1;
         let jog = Sub::Exp
             .controls(3)
             .iter()
             .position(|c| c.id == "exp.mjog")
             .unwrap();
         st.activate(Sub::Exp, jog, 0, false);
-        assert!(!st.sim.exp.motors[0].running);
+        assert!(!st.sim.exp.motors[1].running);
         assert!(st
             .log
             .last()
@@ -488,7 +504,8 @@ mod panel_navigation_tests {
         st.tab = Tab::Exp;
         st.page[Sub::Exp.idx()] = 3;
         st.on_key(key(KeyCode::Char('>')));
-        assert_eq!(panel_of(Sub::Exp, 3, st.sel[Sub::Exp.idx()][3]), 1);
+        assert_eq!(st.page[Sub::Exp.idx()], 4);
+        assert_eq!(st.sim.exp.mc, 1);
     }
 
     #[test]
@@ -585,7 +602,7 @@ pub(crate) fn control_by_id(id: &str) -> Option<&'static crate::controls::Contro
 fn panel_count(sub: Sub, page: usize) -> usize {
     if matches!(
         (sub, page),
-        (Sub::Obc, 1) | (Sub::Exp, 3) | (Sub::Exp, 6) | (Sub::Exp, 7)
+        (Sub::Obc, 1) | (Sub::Exp, 6) | (Sub::Exp, 7)
     ) {
         2
     } else {
@@ -596,10 +613,6 @@ fn panel_count(sub: Sub, page: usize) -> usize {
 fn panel_of(sub: Sub, page: usize, index: usize) -> usize {
     match (sub, page) {
         (Sub::Obc, 1) => usize::from(index >= crate::controls::mipi_controls_start()),
-        (Sub::Exp, 3) => usize::from(matches!(
-            sub.controls(page)[index].group,
-            "Limit mapping" | "Limit polarity"
-        )),
         (Sub::Exp, 6) => usize::from(matches!(
             sub.controls(page)[index].group,
             "PC operation" | "Manual valves" | "Manual pump U11"
@@ -1165,8 +1178,13 @@ impl State {
                         Some(Kind::Unsigned) => (0, u32::MAX as i64),
                         _ => return,
                     };
-                    match buf.parse::<i64>() {
-                        Ok(value) if (min..=max).contains(&value) => {
+                    let parsed = if id == "exp.msteps" {
+                        crate::controls::motor_distance_steps(buf).map(i64::from)
+                    } else {
+                        buf.parse::<i64>().ok()
+                    };
+                    match parsed {
+                        Some(value) if (min..=max).contains(&value) => {
                             self.num_edit = None;
                             if id == "obc.dat_index" {
                                 self.sim.transfer.index = value as u32;
@@ -1178,7 +1196,7 @@ impl State {
                         _ => self.push_local(
                             self.tab.sub().unwrap_or(Sub::Exp),
                             Level::Err,
-                            &format!("enter a value from {min} to {max}"),
+                            &if id == "exp.msteps" { "Enter a distance up to 16.15 mm that rounds to at least one step".into() } else { format!("enter a value from {min} to {max}") },
                         ),
                     }
                 }
@@ -1201,7 +1219,8 @@ impl State {
                     }
                     buf.push('-');
                 }
-                KeyCode::Char(c) if c.is_ascii_digit() => {
+                KeyCode::Char(mut c) if c.is_ascii_digit() || (id == "exp.msteps" && matches!(c, '.' | ',')) => {
+                    if c == ',' { c = '.'; }
                     if self.num_edit_replace {
                         buf.clear();
                         self.num_edit_replace = false;
@@ -1232,9 +1251,6 @@ impl State {
                     let value = *draft;
                     self.choice_edit = None;
                     self.sim.set_idx(id, value);
-                    if self.sim.live.mode != Mode::Sim && id == "exp.mc" {
-                        self.sim.live.send(crate::proto::rba_cfg_get(), crate::link::Why::Refresh);
-                    }
                     self.pump_logs();
                 }
                 _ => {}
@@ -1497,7 +1513,8 @@ impl State {
             }
             Kind::Step { .. } => {
                 if let Val::Num(v) = self.sim.value(c.id) {
-                    self.num_edit = Some((c.id, v.to_string()));
+                    let text = if c.id == "exp.msteps" { crate::controls::motor_mm(v) } else { v.to_string() };
+                    self.num_edit = Some((c.id, text));
                     self.num_edit_replace = true;
                 }
             }
