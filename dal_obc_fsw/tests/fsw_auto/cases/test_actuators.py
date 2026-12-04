@@ -86,13 +86,56 @@ class Thermal(ActuatorCase):
         self.tx(THM_CFG).expect_err(0x01)
 
     # -- thm_ctl / thm_stat ----------------------------------------------------------------
+    def test_ir_feedback_requires_csp_and_never_queries_uart(self):
+        for n in (1, 2):
+            self.tx(THM_CFG, bytes((3,n,1)) + bytes(29)).expect_err(3)
+        self.assertEqual(self.sent(), [])
+
+    def test_ir_temperature_profiles_on_both_links(self):
+        for i in range(2):
+            n = str(i + 1)
+            record = bytearray(32)
+            record[:8] = bytes((1, 1, i, i, 16+i, 12, 1, 1))
+            struct.pack_into("<hhhHHBBfff", record, 8, 4000, 6000, 32767, 0, 30000, 80, 5, 1, .01, 0)
+            cmd = "thp_wire_cfg " + record.hex()
+            self.exp_responder.extra[cmd] = "THP_CFG " + record.hex()
+            try:
+                response = json.loads(self.fsw.console.run("--json", "thm_cfg", "profile", n, "set",
+                    str(16+i), "12", "4000", "6000", "30000", "80", "5", "1", ".01"))
+                self.assertTrue(response["ok"], response)
+                self.assertTrue(any(c.startswith(cmd + " ") for c in self.sent()))
+            finally:
+                del self.exp_responder.extra[cmd]
+            self.exp_responder.thermal.ir[i] = bytes(record[3:])
+            record[:3] = bytes((3, i+1, 0))
+            self.assertEqual(self.tx(THM_CFG, bytes((3,i+1))+bytes(30)).payload, bytes(record))
+            self.tx(THM_CTL, tc8(3,i+1,1,0)).expect_ack(1,THM_CTL,4)
+            self.assertEqual(self.tx(THM_STAT).payload[6+i], 0xff)
+            response = json.loads(self.fsw.console.run("--json", "thm_ctl", "profile", n, "stop"))
+            self.assertTrue(response["ok"],response)
+            self.assertEqual(self.tx(THM_STAT).payload[6+i], 0xff)
+        self.tx(THM_CTL, tc8(3,3,1,0)).expect_err(1)
+
+    def test_ir_control_rejects_wrong_request_ack(self):
+        model = self.fsw.exp.responder
+        def stale_ack(command):
+            if command.startswith("thp_wire_ctl "):
+                return "IR_ACK 0c 00000000 0"
+            return model(command)
+        self.fsw.exp.responder = stale_ack
+        try:
+            self.tx(THM_CTL, tc8(3,1,1,0)).expect_err(1)
+            self.assertEqual(len(self.sent()), 1)
+        finally:
+            self.fsw.exp.responder = model
+
     def test_thm_10_heater_manual_set_and_off(self):
         self.tx(THM_CTL, tc8(1, 3, 1, 40, 5000)).expect_ack(1, THM_CTL, 4)
         self.assertEqual(self.sent(), ["thm_wire_ctl 0 2 1 40 5000"])
         stat = self.tx(THM_STAT).expect_ack(1, THM_STAT, 8)
-        self.assertEqual(stat, bytes((0, 0, 0x80 | 40, 0, 0, 0, 0, 0)))
+        self.assertEqual(stat, bytes((0, 0, 0x80 | 40, 0, 0, 0, 255, 255)))
         self.tx(THM_CTL, tc8(1, 3, 0, 0, 0)).expect_ack(1, THM_CTL, 4)
-        self.assertEqual(self.tx(THM_STAT).payload, bytes(8))
+        self.assertEqual(self.tx(THM_STAT).payload, bytes(6) + b"\xff\xff")
 
     def test_thm_11_ir_manual_and_stop(self):
         self.tx(THM_CTL, tc8(2, 2, 1, 10)).expect_ack(1, THM_CTL, 4)
@@ -119,7 +162,7 @@ class Thermal(ActuatorCase):
             reply=json.loads(self.fsw.console.run("--json","thm_ctl","ir",str(channel+1),"on"))
             self.assertTrue(reply["ok"],reply)
         self.exp_responder.extra["thm_wire_stat all"]="THM_STAT6 0000000080e4"
-        self.assertEqual(self.tx(THM_STAT).payload,bytes.fromhex("0000000080e40000"))
+        self.assertEqual(self.tx(THM_STAT).payload,bytes.fromhex("0000000080e4ffff"))
         self.exp_responder.extra.pop("thm_wire_stat all")
 
     def test_thm_12_request_shape_is_validated_before_the_wire(self):
@@ -142,7 +185,7 @@ class Thermal(ActuatorCase):
         self.exp_responder.power["exp12v"] = True
         self.tx(THM_CTL, tc8(1, 1, 1, 90, 1000)).expect_err(0x01)                  # above the 80 % ceiling
         self.tx(THM_CTL, tc8(1, 1, 1, 10, 20000)).expect_err(0x01)                 # longer than max on time
-        self.assertEqual(self.tx(THM_STAT).payload, bytes(8))
+        self.assertEqual(self.tx(THM_STAT).payload, bytes(6) + b"\xff\xff")
 
     def test_thm_13b_profile_owner_refuses_manual_commands(self):
         self.assertEqual(self.exp_responder.thermal.ctl("08", True), "THP_CTL c1")

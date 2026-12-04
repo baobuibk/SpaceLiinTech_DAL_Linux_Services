@@ -23,8 +23,20 @@
 
 static pthread_t worker;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t wake;
+static pthread_once_t wake_once = PTHREAD_ONCE_INIT;
+static int wake_init_rc;
 static bool running;
+
+static void init_wake(void)
+{
+    pthread_condattr_t attr;
+    wake_init_rc = pthread_condattr_init(&attr);
+    if (wake_init_rc) return;
+    wake_init_rc = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    if (!wake_init_rc) wake_init_rc = pthread_cond_init(&wake, &attr);
+    pthread_condattr_destroy(&attr);
+}
 
 static const char *setting(const char *name, const char *fallback)
 {
@@ -99,7 +111,7 @@ static void *collect(void *unused)
 
         pthread_mutex_lock(&lock);
         struct timespec next;
-        clock_gettime(CLOCK_REALTIME, &next);
+        clock_gettime(CLOCK_MONOTONIC, &next);
         next.tv_sec += 5;
         while (running && pthread_cond_timedwait(&wake, &lock, &next) == 0) {}
         pthread_mutex_unlock(&lock);
@@ -112,6 +124,7 @@ static void *collect(void *unused)
 int obc_hk_collector_start(void)
 {
     if (!strcmp(setting("DAL_OBC_HK_COLLECTOR_ENABLE", "1"), "0")) return 0;
+    if (pthread_once(&wake_once, init_wake) || wake_init_rc) return -1;
     pthread_mutex_lock(&lock);
     if (running) { pthread_mutex_unlock(&lock); return -1; }
     running = true;

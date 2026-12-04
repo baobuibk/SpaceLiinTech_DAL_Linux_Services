@@ -22,6 +22,10 @@ int exp_csp_result(uint32_t ticket, exp_csp_state_t *state,
 int exp_csp_snapshot_json(unsigned table, char *output, size_t output_size);
 /* Groups 0..3: THM, FLD, RBA, PC. Fails if the group is stale or invalid. */
 int exp_csp_icd_status(unsigned group, uint8_t *output, size_t output_size);
+/* Copy profile telemetry without issuing a transport request. */
+int exp_csp_thermal_status(uint8_t out[8]);
+int exp_csp_ir_profile(unsigned channel, HkIrProfile *out);
+void exp_csp_refresh_ir(unsigned channel);
 /* Cached MCU identity from table 0, qualified by the current table 12 boot ID. */
 int exp_csp_identity(uint8_t firmware[3], uint8_t hardware[3],
                      char *build_id, size_t build_size);

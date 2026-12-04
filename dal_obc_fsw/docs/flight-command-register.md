@@ -52,7 +52,7 @@ For commands whose TM payload is listed as **4-byte uptime ACK**, the complete f
 | Console command | TC TYPE/ADDR | TC payload | Successful TM payload | Notes |
 | --- | --- | --- | --- | --- |
 | `ping` | `00/00` | 0 bytes | U32 uptime seconds (4 bytes) | Communication check. |
-| `sys_info` | `01/00` | 0/1 bytes (self_test = 01) | 96-byte system identity ([payload fields](icd1.2.md#cmd-01-00-payload)) | Uses background PDU Modbus and EXP RPARAM table 0/12 identity caches; OBC versions are local. |
+| `sys_info` | `01/00` | 0/1 bytes (01 start, 02 status) | 96-byte identity or peripheral test summary ([payload fields](icd1.2.md#cmd-01-00-payload)) | Uses background PDU Modbus and EXP RPARAM table 0/12 identity caches; OBC versions are local. |
 | `sys_rtc_cfg` | `01/01` | 0 bytes | U32 current system epoch (4 bytes) | Reads the Linux system clock; does not modify it. |
 | `sys_rtc_cfg <epoch\|now>` | `01/01` | U32 Unix epoch UTC (4 bytes) | U32 resulting system epoch (4 bytes) | Sets the system clock. `now` uses OBC time in `dal_flight_console`, but PC time in the RS-422 PC client. |
 | `pwr_adj_cfg get` | `01/02` | 0 bytes | Four U16 LE fields (8 bytes): setpoint, measured voltage, measured current, flags | Reads the five-second PDU Modbus cache. [Field layout](icd1.2.md#cmd-01-02-payload). |
@@ -64,7 +64,7 @@ For commands whose TM payload is listed as **4-byte uptime ACK**, the complete f
 | [`uvc_stat`](icd1.2.md#cmd-01-12-payload) | `01/12` | Empty | 6 bytes | USB camera states, latest MIPI job, IR0 and IR1 status. |
 | [`thm_cfg get\|heater\|ir ...`](icd1.2.md#cmd-01-13-payload) | `01/13` | 0 bytes (get) or 32 bytes (set) | 32-byte manual heater and IR limits | Bridged to EXP `thm_cfg`; [payload layout](icd1.2.md#cmd-01-13-payload). |
 | [`thm_ctl heater\|ir ...`](icd1.2.md#cmd-01-14-payload) | `01/14` | 8 bytes | 4-byte uptime ACK | Manual heater/IR control; [layout](icd1.2.md#cmd-01-14-payload). |
-| [`thm_stat [get]`](icd-v1p2-console-mapping.md#thm_stat-0115-native-v12) | `01/15` | 0 bytes | 8 bytes (6 channels + 2 reserved) | Thermal status; CRC at byte 13, total frame 15 bytes. |
+| [`thm_stat [get]`](icd-v1p2-console-mapping.md#thm_stat-0115-native-v12) | `01/15` | 0 bytes | 8 bytes (6 channels + 2 IR profile states) | Thermal status; CRC at byte 13, total frame 15 bytes. |
 | [`fld_cfg ...`](icd1.2.md#cmd-01-16-payload) | `01/16` | 0 bytes (get) or 32 bytes | 32 bytes | Fluidic valve, flow, route, profile and pump-detect configuration; [pump detection](icd1.2.md#cmd-01-16-payload). |
 | [`fld_ctl valve\|pump ...`](icd1.2.md#cmd-01-17-payload) | `01/17` | 8 bytes | U32 uptime ACK (4 bytes) | Manual valve and pump control. |
 | [`fld_stat [get]`](icd1.2.md#cmd-01-18-payload) | `01/18` | 0 bytes | 16 bytes | Valve and pump actuator status. |
@@ -112,13 +112,15 @@ Default storage root on the OBC: **`/home/bee/data`**.
 | Type | Folder on OBC | Contents / example filenames |
 | ---: | --- | --- |
 | `0` HK | `/home/bee/data/logs/hk/` | Housekeeping CSV: `HK0_YYYYMMDD.csv` (OBC), `HK1_YYYYMMDD.csv` (EXP) |
-| `2` SCI2 | `/home/bee/data/logs/lwl/` | LWL firmware diagnostic logs; collected EXP objects: `L00001HC000000G.bin` |
-| `2` SCI2 | `/home/bee/data/logs/pc/` | PC experiment logs; collected EXP objects: `P00001HC000000G.bin` |
-| `1` Images | `/home/bee/data/images/usb/` | USB camera images, e.g. `USB0_NNNNNNNN.jpg` |
-| `1` Images | `/home/bee/data/images/mipi/` | MIPI camera `.raw` frames and converted `.png` images, e.g. `M00_000001.raw` |
-| `1` Images | `/home/bee/data/images/exp/` | EXP IR camera frames, e.g. `B00001HC00000HU.bin` |
+| `2` SCI2 | `/home/bee/data/logs/lwl/` | LWL firmware diagnostic logs; collected EXP objects: `LWL_1203143522.bin` |
+| `2` SCI2 | `/home/bee/data/logs/pc/` | PC experiment logs; collected EXP objects: `PC_1203143522.bin` |
+| `1` Images | `/home/bee/data/images/usb/` | USB camera images, e.g. `USB0_MMDDHHMMSS.jpg` |
+| `1` Images | `/home/bee/data/images/mipi/` | MIPI camera `.raw` frames and converted `.png` images, e.g. `M00_1203143522.raw` |
+| `1` Images | `/home/bee/data/images/exp/` | EXP IR camera frames, e.g. `IR1_1203143522.bin` |
+| `0` HK | `self_test/` | Self-test report, e.g. `ST_1203143522.csv` |
+| `1` Images | `self_test/` | Matching USB sample, e.g. `ST_1203143522U1.jpg` (channels 1–4) |
 
-EXP basenames have one source letter (A/B = IR camera 0/1, L = LWL, P = PC), two seven-digit uppercase base-36 words, and `.bin`. For words X and Y, boot ID is X >> 4, object ID is Y >> 4 and encoding is ((X & 15) << 4) | (Y & 15). Encoding 1 denotes int16 and 2 denotes float32. MIPI uses M followed by the zero-based board and sensor digits, an underscore and a six-digit sequence. The RAW frame and its PNG share a stem.
+Timestamps are UTC MMDDHHMMSS. Self-test JPEGs share the report timestamp. MIPI uses the capture start time for both RAW and PNG. EXP uses the OBC's first collection time. Each EXP output directory keeps a hidden SQLite index (`.exp_objects.sqlite`, table `objects`) mapping boot ID, object ID, encoding and source to filename across retries and restarts. MIPI and EXP append A–Z if the base name is taken. Self-test tries the next actual second if the report or any matching sample exists. Existing short filenames remain downloadable.
 
 These are the directories scanned by the file-transfer backend. A directory may
 not exist until a producer creates its first file. An EXP thermal `.bin` belongs

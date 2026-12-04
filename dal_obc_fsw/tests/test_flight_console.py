@@ -460,6 +460,7 @@ def main():
                                   "resolution", "1280x720", "exposure", "manual"))
             assert uvc["ok"] and uvc["length"] == 32, uvc
             assert bytes.fromhex(uvc["payload_hex"])[6] == 1, uvc
+            started = int(time.time())
             capture = json.loads(call(path, "--json", "uvc_ctl", "2", "capture", "1042"))
             assert capture["ok"] and capture["length"] == 4, capture
             for _ in range(100):
@@ -470,7 +471,11 @@ def main():
                 time.sleep(0.02)
             else:
                 raise AssertionError(state)
-            assert (pathlib.Path(tmp) / "uvc/USB1_00001042.jpg").read_bytes().startswith(b"\xff\xd8")
+            images = list((pathlib.Path(tmp) / "uvc").glob("USB1_*.jpg"))
+            assert len(images) == 1
+            assert images[0].name in {time.strftime("USB1_%m%d%H%M%S.jpg", time.gmtime(t))
+                                      for t in range(started, int(time.time()) + 1)}
+            assert images[0].read_bytes().startswith(b"\xff\xd8")
             assert not json.loads(call(path, "--json", "uvc_stat", "2", "get", "1042"))["ok"]
             os.write(master, bytes.fromhex("a5 01 12 00 00 ff ff"))
             assert read_exact(master, 5) == bytes.fromhex("a5 01 12 06 00")
@@ -817,7 +822,7 @@ def main():
             output = call(path,"thm_ctl","ir","1","feedback_start")
             assert "accepted uptime=" in output, output
             output = json.loads(call(path,"--json","thm_stat","get"))
-            assert output["ok"] and output["length"]==8 and output["payload_hex"].endswith("0000"), output
+            assert output["ok"] and output["length"]==8 and output["payload_hex"].endswith("ffff"), output
             assert "accepted uptime=" in call(path,"thm_ctl","ir","2","off")
             assert "ir2 stopped duty=0%" in wait_cached_text(path,"ir2 stopped duty=0%","thm_stat")
             assert not json.loads(call(path,"--json","thm_ctl","ir","2","set","10","500"))["ok"]

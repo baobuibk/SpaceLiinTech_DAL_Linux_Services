@@ -311,7 +311,7 @@ Total frame length is **15 bytes**. The PDF does not define the inner status fie
 | ---: | --- |
 | 0–3 | Heater 1–4 |
 | 4–5 | IR LED 1–2 |
-| 6–7 | Reserved, zero |
+| 6–7 | IR temperature profile states ([bit layout](icd1.2.md#cmd-01-15-payload)) |
 
 Each channel byte uses bit 7 for running and bits 0–6 for duty percent (0–100). An enabled IR LED can report logical duty 0. Heater running with zero duty and all duty values above 100 are rejected. FSW converts both the six-byte CSP source and the six-byte `THM_STAT6` UART fallback into this eight-byte external TM. Build 475 includes IR preset control and reports the enabled state independently of logical duty.
 

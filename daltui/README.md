@@ -74,7 +74,7 @@ OBC and EXP tabs have several pages, switched with `<` / `>` (or `,` / `.`). The
 
 | Tab | Pages |
 | --- | --- |
-| HOME | **Housekeeping** strip (Update Housekeeping AUTO / MANUAL and the UPDATE button), then three cards (OBC, EXP, PDU) with health badge and key telemetry |
+| SYSTEM | Housekeeping, Power Supply and Self-test each show status on the left and controls in the right third. On wide terminals the control column lines up with the PDU card below. |
 | OBC | **Overview**: system, devices, temperatures, 8 PAC1934 rails; eFuses, editable UTC Set Time, reboot. **Camera**: USB controls and JPEG capture on the left; CAMERA_LED PWM, four USB power switches, camera selection and manual exposure/focus. Edit both UVC params, then use Set UVC params to apply them to that camera. MIPI controls and PNG capture on the right; two boards with four sensors each. Select the board and sensor, turn Power (selected) ON and press Capture PNG. The original RAW is retained. Capture status and saved paths appear below the controls. |
 | EXP | **Overview**: rails, heaters, IR, burn wire, MCU reset. **Pump U11** (single pump): set/read type, detect, init, frequency, voltage, enable. **Pump U15** (four-channel): detect, init, channel, shared frequency, per-channel voltage, enable. **Motors**: MOTOR rail, DRV8910, per-motor mode, max speed, PWM, optical MIN/MAX mapping and polarity; separate MANUAL and OPERATION command panels. **IR LEDs**: output status and limits, select channel, stage duty and PWM limits, queue configuration, read status, on/off. **Burn wire**: runtime and both wire status cards, separate controls per wire, Set config, Read status, and a timed Burn request confirmation. **Crystallization**: PC status and log location, valve/flow/route mapping, profile fields, Test/Replace/Circulation/ground operations, and manual V1–V4/U11 controls. **Heaters**: manual limits/duty, PID profile configuration, auto start/stop/resume and profile status. **IR Camera**: configure either EXP MLX9064x camera, enable its I2C buffer, detect/init/capture, inspect the PSRAM object ID, automatically display the full-frame maximum and its coordinates after capture, and request fresh point/window temperatures using center X/Y and delta. |
 | PDU | Mode, flags, VOUT/+12/+5_TRANS/+5 rails, faults, events; VOUT/TRANS enable, setpoint, fault clear, PDU reset |
@@ -196,9 +196,9 @@ Step-by-step procedures (simulation, rig, running on the board, cross-build with
 
 ## Update Housekeeping: AUTO / MANUAL
 
-On HOME, `k/j` select the row and `h/l` (or `Enter`) switch **AUTO** and **MANUAL**.
+In SYSTEM → Housekeeping Control, `k/j` select the row and `h/l` (or `Enter`) switch **AUTO** and **MANUAL**.
 
-* **CONTROL ONLY** (live default): no automatic reads. Only commands selected by the operator are sent; HOME UPDATE is disabled.
+* **CONTROL ONLY** (live default): no automatic reads. Only commands selected by the operator are sent; the UPDATE button is disabled.
 * **AUTO** (`--poll`): one round of read-only commands every poll interval (CFG, 2 s by default).
 * **MANUAL**: nothing is polled. `UPDATE` (select it and press `Enter`, or press `u` on any tab) sends one round
   (14 commands on the console, 13 on RS-422), waits for all replies, then shows `last HH:MM:SS  N/M replies OK  X ms`

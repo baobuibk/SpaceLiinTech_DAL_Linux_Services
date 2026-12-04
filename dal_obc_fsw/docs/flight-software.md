@@ -111,7 +111,7 @@ temperature, BME, IMU, flow or combined report. See the
 `uvc_cfg get` sends an empty TC and reads the default camera configuration. SET selects a camera in the configuration record. See the [camera configuration layout](icd1.2.md#cmd-01-10-payload).
 
 `uvc_ctl` applies the selected camera’s saved LED duty before capturing one JPEG, turns the LED off afterward, and `uvc_stat` reports completion. Images are
-saved under `/home/bee/data/images/usb/USBn_NNNNNNNN.jpg` with camera `n=0..3`. The [ICD layout](icd-v1p2-payload-contracts.md#camera-configuration-and-status)
+saved under `/home/bee/data/images/usb/USBn_MMDDHHMMSS.jpg` with camera `n=0..3` and UTC capture start time. If the filename already exists, the worker waits one second and tries once more. The [ICD layout](icd-v1p2-payload-contracts.md#camera-configuration-and-status)
 defines their RS-422 frames and status codes.
 
 `pwr_adj_cfg get` reads the PDU VOUT state, and `pwr_adj_cfg set <mV>` writes
@@ -252,4 +252,4 @@ The flight software cannot make an invalid upstream PAC or NTC reading
 valid. Check the snapshot flags and the sensor service logs when the
 housekeeping validity mask has missing bits.
 
-MIPI capture through the local `--gui-hw mipi-capture` path retains the 5120×3840 BG10 RAW frame and converts it to a full-resolution PNG in `/home/bee/data/images/mipi/`. Both files share a `MIPI{board-1}.{sensor}_H_NNNNNN` stem. The final `Saved` line reports the PNG path; set `DAL_GUI_MIPI_PNG` to override the `raw_png` executable in tests.
+MIPI capture through the local `--gui-hw mipi-capture` path retains the 5120×3840 BG10 RAW frame and converts it to a full-resolution PNG in `/home/bee/data/images/mipi/`. Both files share a `M{board-1}{sensor}_MMDDHHMMSS` stem. The final `Saved` line reports the PNG path; set `DAL_GUI_MIPI_PNG` to override the `raw_png` executable in tests.

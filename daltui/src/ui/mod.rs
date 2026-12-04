@@ -8,6 +8,7 @@ mod flow;
 mod heater;
 mod home;
 mod ir;
+mod ir_temp;
 mod log;
 mod panels;
 mod pc;
@@ -737,6 +738,10 @@ fn draw_subsystem(f: &mut Frame, st: &State, sub: Sub, area: Rect) {
         camera::draw(f, st, rows[1]);
         return;
     }
+    if sub == Sub::Exp && st.page[sub.idx()] == 12 {
+        ir_temp::draw(f, st, rows[1]);
+        return;
+    }
     if sub == Sub::Exp && st.page[sub.idx()] == 11 {
         flow::draw(f, st, rows[1]);
         return;
@@ -807,7 +812,9 @@ fn draw_pages(f: &mut Frame, st: &State, sub: Sub, area: Rect) {
     let color = sub_color(sub);
     let cur = st.page[sub.idx()];
     let mut spans = vec![Span::styled(" , ", dim())];
-    for (i, name) in sub.pages().iter().enumerate() {
+    let pages=sub.pages();
+    for &i in sub.page_order() {
+        let name=pages[i];
         let style = if i == cur {
             Style::default()
                 .bg(color)

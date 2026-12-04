@@ -68,12 +68,18 @@ typedef struct {
     uint8_t image_count[2];
 } HkExpInventory;
 
-/* MCU RPARAM table 12, schema 6, compact ICD status layout 1. */
+/* Layout 2 appends one atomic PI snapshot per channel to RPARAM table 12. */
+typedef struct {
+    uint8_t state, valid, x, y;
+    int32_t centi_c;
+    uint32_t sample_seq, sample_ms;
+} HkIrProfile;
 typedef struct {
     uint16_t schema;
     uint32_t seq, tick_ms, boot_id, group_tick_ms[4];
     uint8_t layout_ver, valid_mask;
     uint8_t thm_stat[6], fld_stat[16], rba_stat[16], pc_stat;
+    HkIrProfile profile[2];
     char build_id[21];
 } HkExpIcdStatus;
 

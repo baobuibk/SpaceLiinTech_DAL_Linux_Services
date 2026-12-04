@@ -37,10 +37,25 @@ impl Sub {
                 "Sensors",
                 "Dosing",
                 "Flow sensors",
+                "IR Temp",
             ],
             Sub::Pdu => &["Overview"],
         }
     }
+    pub fn page_order(self) -> &'static [usize] {
+        match self {
+            Sub::Exp => &[0,12,1,2,3,4,5,6,7,8,9,10,11],
+            Sub::Obc => &[0,1,2],
+            Sub::Pdu => &[0],
+        }
+    }
+
+    pub fn adjacent_page(self, page: usize, direction: isize) -> usize {
+        let order = self.page_order();
+        let current = order.iter().position(|&i| i == page).unwrap_or(0);
+        order[(current as isize + direction).rem_euclid(order.len() as isize) as usize]
+    }
+
     pub fn controls(self, page: usize) -> &'static [Control] {
         match (self, page) {
             (Sub::Obc, 0) => OBC_MAIN,
@@ -57,6 +72,7 @@ impl Sub {
             (Sub::Exp, 8) => EXP_CAMERA,
             (Sub::Exp, 10) => crate::dose::CONTROLS,
             (Sub::Exp, 11) => crate::flow::CONTROLS,
+            (Sub::Exp, 12) => EXP_IR_TEMP,
             (Sub::Exp, _) => EXP_SENSORS,
             (Sub::Pdu, _) => PDU,
         }
@@ -865,8 +881,24 @@ pub static EXP_CAMERA: &[Control] = &[
     c("Temperature control", "exp.cam_pi_kp", "PI Kp", step(0,1000000,1,"milli"), "1000 means 1.000 percent per °C."),
     c("Temperature control", "exp.cam_pi_ki", "PI Ki", step(0,1000000,1,"milli"), "10 means 0.010 percent per °C per second."),
     c("Temperature control", "exp.cam_pi_set", "Set config", Kind::Action, "Send point and PI draft to EXP; no heating starts. Stop control before changing configuration."),
-    c("Temperature control", "exp.cam_pi_start", "Start", Kind::Action, "Start immediately using confirmed EXP config, not the current draft. Enable 12V_EXP and initialize first."),
+    c("Temperature control", "exp.cam_pi_start", "Start", Kind::Action, "Start immediately using confirmed EXP config, not the current draft. EXP prepares power, I2C buffer and camera automatically."),
     c("Temperature control", "exp.cam_pi_stop", "Stop", Kind::Action, "Stop this pair's LED immediately; the other pair and monitor continue."),
+];
+
+pub static EXP_IR_TEMP: &[Control] = &[
+    c("Profile", "exp.cam_sel", "Profile", Kind::Choice(&["1","2"]), "Fixed camera and LED pair."),
+    c("Temperature control", "exp.cam_pi_point", "Point (x,y)", Kind::Action, "Edit the exact feedback pixel: x=0-31, y=0-23. Set config sends it to EXP."),
+    c("Temperature control", "exp.cam_pi_target", "Target temp", step(0,300,1,"°C"), "Draft target for the configured feedback point."),
+    c("Temperature control", "exp.cam_pi_cutoff", "Overtemp", step(1,327,1,"°C"), "Full-frame maximum cutoff; must exceed target."),
+    c("Temperature control", "exp.cam_pi_max", "PI max duty", step(1,100,1,"%"), "Maximum automatic duty, within the applied LED limit."),
+    c("Temperature control", "exp.cam_pi_kp", "PI Kp", step(0,1000000,1,"milli"), "1000 means 1.000 percent per °C."),
+    c("Temperature control", "exp.cam_pi_ki", "PI Ki", step(0,1000000,1,"milli"), "10 means 0.010 percent per °C per second."),
+    c("Temperature control","exp.cam_pi_slew","Duty rise limit",step(1,100,1,"%/s"),"Maximum duty increase per second."),
+    c("Temperature control","exp.cam_pi_timeout","Feedback timeout",step(2,60,1,"s"),"Stop heating when feedback exceeds this age."),
+    c("Profile","exp.profile_set","Set config",Kind::Action,"Apply this draft to the stopped profile on EXP."),
+    c("Profile","exp.profile_read","Read profile / status",Kind::Action,"Read the applied configuration, controller phase and LED duty."),
+    c("Profile","exp.profile_start","Start",Kind::Action,"Start using the stored profile. EXP prepares power, I2C buffer and camera automatically."),
+    c("Profile","exp.profile_stop","Stop",Kind::Action,"Stop heating for this camera and LED."),
 ];
 
 pub static EXP_BURN: &[Control] = &[

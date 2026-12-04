@@ -1,3 +1,4 @@
+#include "services/capture_stamp.h"
 #include "services/exp_data_service.h"
 #include "services/exp_csp_service.h"
 #include "services/exp_uart_service.h"
@@ -9,6 +10,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <sqlite3.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -30,6 +32,13 @@ static uint32_t saved_boot, saved_object;
 static unsigned saved_type, saved_source;
 static char saved_file[160];
 static struct { uint32_t boot, object; } image_saved[2];
+
+static time_t monotonic_seconds(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec;
+}
 
 bool exp_data_image_saved(unsigned camera, uint32_t boot, uint32_t object)
 {
@@ -194,7 +203,9 @@ static int save_object(const descriptor_t *d, const char *path)
 {
     if (access(path, F_OK) == 0) return crc_file(path, d->length, d->crc32);
     char temp[640];
-    if (snprintf(temp, sizeof(temp), "%s.part.XXXXXX", path) >= (int)sizeof(temp)) return -1;
+    const char *basename = strrchr(path, '/');
+    if (!basename || snprintf(temp, sizeof(temp), "%.*s/.%s.part.XXXXXX",
+            (int)(basename - path), path, basename + 1) >= (int)sizeof(temp)) return -1;
     int fd = mkstemp(temp);
     if (fd < 0) {
         fprintf(stderr, "[EXP-DATA] cannot create %s: %s\n", temp, strerror(errno));
@@ -223,7 +234,9 @@ static int save_object(const descriptor_t *d, const char *path)
     }
     if (fsync(fd)) { fprintf(stderr, "[EXP-DATA] fsync %s: %s\n", temp, strerror(errno)); ok = 0; }
     if (close(fd)) ok = 0;
-    if (ok && rename(temp, path) == 0) {
+    if (ok && (link(temp, path) == 0 ||
+               (errno == EEXIST && crc_file(path, d->length, d->crc32) == 0))) {
+        unlink(temp);
         char parent[640];
         snprintf(parent, sizeof(parent), "%s", path);
         char *slash = strrchr(parent, '/');
@@ -248,9 +261,89 @@ static void put_base36_7(char *out, uint64_t value)
     }
 }
 
+/* Reserve the basename before reading any chunks. The unique constraints also
+ * protect two collectors starting together. Keep the row after ACK so the
+ * original EXP descriptor can be found from the downloaded filename. */
+static int object_name(const descriptor_t *d, const char *folder, char name[20])
+{
+    char db_path[680], path[680], stamp[11];
+    const char *prefix = d->type == 1 ? "LWL" : d->type == 2 ? "PC" :
+                         d->source == 0 ? "IR0" : "IR1";
+    char legacy[20];
+    legacy[0] = d->type == 1 ? 'L' : d->type == 2 ? 'P' : d->source == 0 ? 'A' : 'B';
+    put_base36_7(legacy + 1, ((uint64_t)d->boot << 4) | (d->encoding >> 4));
+    put_base36_7(legacy + 8, ((uint64_t)d->object << 4) | (d->encoding & 15));
+    memcpy(legacy + 15, ".bin", 5);
+
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+    int result = -1;
+    snprintf(db_path, sizeof(db_path), "%s/.exp_objects.sqlite", folder);
+    if (sqlite3_open(db_path, &db) != SQLITE_OK) goto done;
+    sqlite3_busy_timeout(db, 2000);
+    if (sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS objects ("
+            "boot INTEGER, object INTEGER, encoding INTEGER, source INTEGER, "
+            "name TEXT NOT NULL UNIQUE, PRIMARY KEY(boot,object,encoding,source));"
+            "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK) goto done;
+    if (sqlite3_prepare_v2(db, "SELECT name FROM objects WHERE boot=?1 AND object=?2 "
+            "AND encoding=?3 AND source=?4", -1, &stmt, NULL) != SQLITE_OK) goto done;
+    sqlite3_bind_int64(stmt, 1, d->boot);
+    sqlite3_bind_int64(stmt, 2, d->object);
+    sqlite3_bind_int(stmt, 3, d->encoding);
+    sqlite3_bind_int(stmt, 4, d->source);
+    int rc = sqlite3_step(stmt);
+    if (rc == SQLITE_ROW) {
+        const char *stored = (const char *)sqlite3_column_text(stmt, 0);
+        if (stored && strlen(stored) < 20 && !strchr(stored, '/') &&
+            (strcmp(stored, legacy) == 0 || strncmp(stored, prefix, strlen(prefix)) == 0)) {
+            strcpy(name, stored);
+            result = 0;
+        }
+        goto done;
+    }
+    if (rc != SQLITE_DONE) goto done;
+    sqlite3_finalize(stmt);
+    stmt = NULL;
+    if (!capture_stamp(time(NULL), stamp)) goto done;
+    if (sqlite3_prepare_v2(db, "INSERT INTO objects(boot,object,encoding,source,name)"
+            " VALUES (?1,?2,?3,?4,?5)", -1, &stmt, NULL) != SQLITE_OK) goto done;
+    sqlite3_bind_int64(stmt, 1, d->boot);
+    sqlite3_bind_int64(stmt, 2, d->object);
+    sqlite3_bind_int(stmt, 3, d->encoding);
+    sqlite3_bind_int(stmt, 4, d->source);
+    snprintf(path, sizeof(path), "%s/%s", folder, legacy);
+    struct stat st;
+    bool reuse_legacy = lstat(path, &st) == 0;
+    if (!reuse_legacy && errno != ENOENT) goto done;
+    for (unsigned slot = 0; slot <= 26; ++slot) {
+        if (reuse_legacy) {
+            strcpy(name, legacy); /* save_object verifies the existing CRC before ACK */
+        } else {
+            char suffix[2] = {slot ? (char)('A' + slot - 1) : 0, 0};
+            snprintf(name, 20, "%s_%s%s.bin", prefix, stamp, suffix);
+            snprintf(path, sizeof(path), "%s/%s", folder, name);
+            if (lstat(path, &st) == 0) continue;
+            if (errno != ENOENT) goto done;
+        }
+        sqlite3_bind_text(stmt, 5, name, -1, SQLITE_TRANSIENT);
+        rc = sqlite3_step(stmt);
+        if (rc == SQLITE_DONE) {
+            if (sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) result = 0;
+            break;
+        }
+        if (rc != SQLITE_CONSTRAINT || reuse_legacy) break;
+        sqlite3_reset(stmt);
+    }
+done:
+    sqlite3_finalize(stmt);
+    if (result && db) fprintf(stderr, "[EXP-DATA] name reservation failed: %s\n", sqlite3_errmsg(db));
+    sqlite3_close(db);
+    return result;
+}
+
 static int collect(const HkExpInventory *inventory)
 {
-    char line[96], reply[1024], folder[640], path[640], name[80];
+    char line[96], reply[1024], folder[640], path[640], name[20];
     snprintf(line, sizeof(line), "data_ready_collect %u", inventory->object_id);
     if (command(line, reply, sizeof(reply))) return -1;
     descriptor_t d;
@@ -273,10 +366,7 @@ static int collect(const HkExpInventory *inventory)
         fprintf(stderr, "[EXP-DATA] cannot create destination %s: %s\n", folder, strerror(errno));
         return -1;
     }
-    name[0] = d.type == 1 ? 'L' : d.type == 2 ? 'P' : d.source == 0 ? 'A' : 'B';
-    put_base36_7(name + 1, ((uint64_t)d.boot << 4) | (d.encoding >> 4));
-    put_base36_7(name + 8, ((uint64_t)d.object << 4) | (d.encoding & 15));
-    memcpy(name + 15, ".bin", 5);
+    if (object_name(&d, folder, name)) return -1;
     if (snprintf(path, sizeof(path), "%s/%s", folder, name) >= (int)sizeof(path) ||
         save_object(&d, path)) return -1;
     pthread_mutex_lock(&saved_lock);
@@ -314,11 +404,11 @@ static void *run(void *unused)
             inventory.pending && inventory.object_id &&
             (inventory.boot_id != done_boot || inventory.object_id != done_object) &&
             (inventory.boot_id != failed_boot || inventory.object_id != failed_object ||
-             time(NULL) >= retry_at)) {
+             monotonic_seconds() >= retry_at)) {
             if (collect(&inventory)) {
                 failed_boot = inventory.boot_id;
                 failed_object = inventory.object_id;
-                retry_at = time(NULL) + 5;
+                retry_at = monotonic_seconds() + 5;
                 fprintf(stderr, "[EXP-DATA] transfer failed for boot=%u object=%u; retrying\n",
                         failed_boot, failed_object);
             } else {

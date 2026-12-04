@@ -362,7 +362,7 @@ the exact EXP command string generated.
 | T-THM-03 | Invalid index, selector, limits, duty above max, PWM, time or reserved bytes | Reject before EXP traffic |
 | T-THM-04 | len ≠ 0/32 | `FF/00` |
 | T-THM-05 | `thm_ctl` heater/IR on, off, feedback_start; ranges | ACK = 4-byte uptime; invalid combos `FF/01` (see handler conditions at `bee_dal_tmtc_service.c:769-773`) |
-| T-THM-06 | `thm_stat` | Eight bytes, six channel states plus two zeros. Running with zero duty is allowed on IR LEDs |
+| T-THM-06 | `thm_stat` | Eight bytes, six channel states plus two IR temperature profile states. Running with zero duty is allowed on IR LEDs |
 | T-FLD-01 | `fld_cfg get` + paging 0..N | 28 B/page, reassembled JSON valid; offset ≥ total → `FF/01`; `CHUNK_REQUIRED` path |
 | T-FLD-02 | each set sub-op 1–9 (valve map, pulse, flow ch/interval, route standby/test/replace/circulation/ground, profile, resume, pump_type, pump detect/result) with valid values | echo of request; EXP command string exact |
 | T-FLD-03 | invalid: duplicate valve map entries, pulse 0/101, flow ch 2, route mask >15, profile field/target combos the handler rejects, `p[8..31]≠0` on pump ops | `FF/01` |
@@ -387,7 +387,7 @@ the exact EXP command string generated.
 | T-UVC-02 | set each field (format, resolution, fps, exposure, exposure_time, gain, autofocus, focus, white_balance, white_balance_temp, brightness, led_pwm) | fake tool receives the exact 64-hex string; reply echoes |
 | T-UVC-03 | camera 0 / 5; set with `p[1]≠1`, PWM >100 or nonzero without bit 12, mask bits 13–15 | `FF/01` |
 | T-UVC-04 | tool exits non-zero or prints < 64 chars | `FF/01` |
-| T-UVC-05 | `uvc_ctl` capture → `uvc_stat` polls until camera reports saved | 6-byte replies; file `…/USB{camera-1}_{request_id:08}.jpg` exists, starts `FF D8` |
+| T-UVC-05 | `uvc_ctl` capture → `uvc_stat` polls until camera reports saved | 6-byte replies; file `…/USB{camera-1}_MMDDHHMMSS.jpg` exists, starts `FF D8` |
 | T-UVC-06 | stat with nonempty payload; ctl with op ≠ 1 | `FF/00` for status, `FF/01` for control |
 | T-UVC-07 | Capture does not block other RS-422 commands (ping during capture) | ping answers < 200 ms |
 | T-UVC-08 | Real camera capture, JPEG decodes | C |
@@ -404,7 +404,7 @@ Scope: `dal_obc_fsw --gui-hw mipi-power|mipi-route|mipi-capture|camera-led` and 
 | --- | --- | --- |
 | power | `dal_obc_fsw --gui-hw mipi-power <1\|2> on\|off` | board 1 or 2. Off drops `en_i2c_mipicam_N` first, then `pow_mipicam_N` |
 | route | `dal_obc_fsw --gui-hw mipi-route <1\|2> <0..3>` | other board's I2C off, this board's power on, `sel_mipicam_on2_off1` (off = board 1, on = board 2), I2C on, 1 s settle, write sensor number to `1-0020/sensor_switch/current_sensor` and `1-0070/lane_switch/current_lane`, 0.1 s, read both back |
-| capture | `dal_obc_fsw --gui-hw mipi-capture <1\|2> <0..3>` | route, then `bash $DAL_GUI_MIPI_CAPTURE <dir>/MIPI<B-1>.<S>_H_<nnnnnn>.raw` (six-digit sequence, first unused); accepted only if RAW is exactly 39,321,600 bytes; then `raw_png` creates a full-resolution PNG with the same basename |
+| capture | `dal_obc_fsw --gui-hw mipi-capture <1\|2> <0..3>` | route, then `bash $DAL_GUI_MIPI_CAPTURE <dir>/M<B-1><S>_MMDDHHMMSS.raw` (UTC, optional collision suffix A–Z); accepted only if RAW is exactly 39,321,600 bytes; then `raw_png` creates a full-resolution PNG with the same basename |
 | script | `media-ctl -d /dev/media0 --set-v4l2 '"<entity>":0[fmt:SRGGB10_1X10/5120x3840]'` for `ar2020 1-0036`, `dw-csi.0`, `csi2dc`, `<scaler>` | scaler is `microchip_isc_scaler` for kernel ≥ 6.2.0, or 6.1.x with `linux4microchip` in the release string; otherwise `atmel_isc_scaler` |
 | | `v4l2-ctl --device=/dev/video0 --set-fmt-video=width=5120,height=3840,pixelformat=BG10` | |
 | | `v4l2-ctl --device=/dev/video0 --stream-mmap --stream-count=1 --stream-to=<file> --verbose` | one 39,321,600-byte frame |

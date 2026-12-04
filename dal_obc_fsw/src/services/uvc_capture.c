@@ -1,3 +1,4 @@
+#include "services/capture_stamp.h"
 #include "services/uvc_capture.h"
 #include "services/gui_hw.h"
 #include "dal_obc_config.h"
@@ -14,6 +15,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <time.h>
 
 #define UVC_HISTORY 8
 typedef struct { uint32_t id; uint8_t state, error; } job_state_t;
@@ -48,10 +50,20 @@ static int profile_pwm(uint8_t camera, uint8_t *duty)
     return 0;
 }
 
-static int image_path(uint8_t camera, uint32_t id, char *path, size_t capacity)
+static bool capture_path(uint8_t camera, char *path, size_t capacity)
 {
-    int n = snprintf(path, capacity, "%s/USB%u_%08u.jpg", base_dir(), camera - 1, id);
-    return n > 0 && (size_t)n < capacity ? 0 : -1;
+    /* A second capture in the same second may use the next actual UTC second. */
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        time_t now = time(NULL);
+        char stamp[11];
+        if (!capture_stamp(now, stamp)) return false;
+        int n = snprintf(path, capacity, "%s/USB%u_%s.jpg", base_dir(), camera - 1, stamp);
+        if (n < 0 || (size_t)n >= capacity) return false;
+        struct stat st;
+        if (lstat(path, &st) < 0) return errno == ENOENT;
+        if (attempt == 0) sleep(1);
+    }
+    return false;
 }
 
 static job_state_t *find_job(uint8_t camera, uint32_t id)
@@ -72,9 +84,10 @@ static void *capture_worker(void *opaque)
     if (entry) entry->state = 2;
     pthread_mutex_unlock(&lock);
 
-    bool lit = job->pwm_duty > 0;
+    bool path_ok = capture_path(job->camera, job->path, sizeof(job->path));
+    bool lit = path_ok && job->pwm_duty > 0;
     bool led_ok = !lit || gui_hw_set_led(job->pwm_duty) == 0;
-    pid_t pid = led_ok ? fork() : -1;
+    pid_t pid = path_ok && led_ok ? fork() : -1;
     int status = 0;
     if (pid == 0) {
         int fd = open("/dev/null", O_WRONLY);
@@ -102,11 +115,6 @@ static void *capture_worker(void *opaque)
 int uvc_capture_queue(uint8_t camera, uint32_t request_id)
 {
     if (camera < 1 || camera > 4 || !request_id) return -2;
-    char directory[512], path[512];
-    int n = snprintf(directory, sizeof(directory), "%s", base_dir());
-    if (n <= 0 || (size_t)n >= sizeof(directory) || image_path(camera, request_id, path, sizeof(path))) return -2;
-    struct stat st;
-    if (stat(path, &st) == 0 || errno != ENOENT) return -2;
     if (mkdir(BEEIF_DATA_DIR, 0755) && errno != EEXIST && !getenv("DAL_UVC_DATA_DIR")) return -1;
     if (!getenv("DAL_UVC_DATA_DIR")) {
         if (mkdir(BEEIF_DATA_DIR "/images", 0755) && errno != EEXIST) return -1;
@@ -116,7 +124,6 @@ int uvc_capture_queue(uint8_t camera, uint32_t request_id)
     if (!job) return -1;
     job->camera = camera; job->id = request_id;
     if (profile_pwm(camera, &job->pwm_duty)) { free(job); return -1; }
-    memcpy(job->path, path, strlen(path) + 1);
     pthread_mutex_lock(&lock);
     if (busy || find_job(camera, request_id)) {
         pthread_mutex_unlock(&lock); free(job); return -2;

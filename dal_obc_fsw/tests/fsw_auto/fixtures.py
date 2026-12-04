@@ -174,6 +174,8 @@ class Fsw:
         uvc.write_text("#!/usr/bin/env python3\nimport os, sys\nfrom pathlib import Path\n"
                        "profile = Path(os.environ['DAL_UVC_PROFILE_DIR']) / f'camera{sys.argv[1]}.bin'\n"
                        "if sys.argv[2] == '-o':\n"
+                       "    if '--self-test' in sys.argv and sys.argv[1] == '2': sys.exit(1)\n"
+                       "    if '--self-test' in sys.argv and sys.argv[1] == '3': sys.exit(0)\n"
                        "    Path(sys.argv[3]).write_bytes(b'\\xff\\xd8test\\xff\\xd9')\n"
                        "elif sys.argv[2] == '--uvc-set':\n"
                        "    data = bytes.fromhex(sys.argv[3])\n"

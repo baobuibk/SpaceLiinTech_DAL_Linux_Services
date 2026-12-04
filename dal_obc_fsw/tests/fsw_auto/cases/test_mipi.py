@@ -69,7 +69,8 @@ class MipiJobs(unittest.TestCase):
         request(2, 1, 1025).expect_err(1)
         request(2, 1, 1026).expect_err(1)
         self.wait_done(0x400 | 0x80 | 0x40, 2)
-        saved = pathlib.Path(self.temp.name) / 'images' / 'M10_000001.png'
+        saved, = (pathlib.Path(self.temp.name) / 'images').glob('M10_*.png')
+        self.assertRegex(saved.name, r'^M10_\d{10}\.png$')
         self.assertEqual(saved.stat().st_size, 12)
         self.assertEqual(saved.with_suffix('.raw').stat().st_size, 5120*3840*2)
         request(3, 0, 1025).expect_ack(1, 0x11, 4)

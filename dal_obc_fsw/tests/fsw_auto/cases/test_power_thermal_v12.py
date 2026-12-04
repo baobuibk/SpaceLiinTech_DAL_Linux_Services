@@ -98,12 +98,12 @@ class PowerThermalV12(FswTestCase):
         cli=json.loads(self.fsw.console.run("--json","pwr_stat","EXP","get"))
         self.assertFalse(cli["ok"])
 
-    def test_thermal_v12_length_reserved_and_crc_position(self):
+    def test_thermal_v12_length_unavailable_profiles_and_crc_position(self):
         tm=self.link.txrx(1,0x15,timeout=10)
         p=tm.expect_ack(1,0x15,8)
         self.assertEqual(len(tm.raw),15)
         self.assertEqual(tm.raw[:5],bytes.fromhex("a5 01 15 08 00"))
-        self.assertEqual(p[6:],bytes(2))
+        self.assertEqual(p[6:],b"\xff\xff")  # No CSP profile publisher in this fixture.
         for value in p[:6]:
             self.assertLessEqual(value&127,100)
         self.link.txrx(1,0x15,b"\x00").expect_err(0)

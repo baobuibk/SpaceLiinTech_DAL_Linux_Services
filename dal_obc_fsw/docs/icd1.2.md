@@ -265,8 +265,8 @@ The native Data Transfer commands use the following category mapping. Paths are 
 
 | Type | Category | Content | OBC folders |
 | ---: | --- | --- | --- |
-| 0 | HK | Housekeeping CSV files | `logs/hk/` |
-| 1 | SCI1 | USB/MIPI camera images and EXP IR camera frames | `images/usb/`, `images/mipi/`, `images/exp/` |
+| 0 | HK | Housekeeping and self-test CSV reports | `logs/hk/`, `self_test/` |
+| 1 | SCI1 | USB/MIPI images, EXP IR frames and USB self-test JPEGs | `images/usb/`, `images/mipi/`, `images/exp/`, `self_test/` |
 | 2 | SCI2 | LWL firmware and PC experiment logs | `logs/lwl/`, `logs/pc/` |
 
 `dat_lst` returns counts; `dat_sel` returns metadata; repeated `dat_get` downloads chunks. [File collection procedure](obc-file-collection.md).
@@ -361,18 +361,31 @@ Get system information.
 
 ##### Current DAL payload
 
-GET is empty. SET is exactly `01` (one byte) and performs the same non-actuating identity/connectivity checks against OBC, EXP and PDU, returning their availability in the 96-byte report. This checks identity communication, not motor actuation, sensor calibration or a destructive hardware test.
+Empty GET returns the existing identity report (schema 1). The one-byte TC `01` starts the peripheral self-test. DAL assigns `02` to a status query on the same address. Start during a running job returns its current summary. Status never starts a job. Console forms are `sys_info`, `sys_info self_test` and `sys_info self_test status`.
 
-The existing report has a 12-byte header and three 28-byte records. Header: schema U8 at 0, record count U8 at 1, online mask U8 at 2 (PDU bit 0, EXP bit 1, OBC bit 2), diagnostic U8 at 3, epoch U32 at 4, four reserved zero bytes at 8. Diagnostic is zero for GET; for self-test it is `80 OR online_mask`. A record is board ID U8, online U8, hardware version U8[3], firmware version U8[3], build identifier char[20]. IDs are PDU=1, EXP=2, OBC=3. Unavailable version bytes are `FF`. [Record interpretation](icd1.2.md#cmd-01-00-payload).
+The self-test TM has 96 bytes, schema 2. All multi-byte integers are little-endian.
 
-Console: `sys_info` or `sys_info self_test`.
+| Bytes | Meaning |
+|---|---|
+| 0–3 | Schema 2, state (0 idle, 1 running, 2 pass, 3 fail, 4 incomplete), current board (1 OBC, 2 EXP, 3 PDU), current inventory ID (one-based) |
+| 4–11 | Run ID and start UTC epoch, U32 each |
+| 12–35 | Three 8-byte records in OBC, EXP, PDU order. Each contains total, done, OK, fail, missing, blocked, unsupported and first issue ID (zero if none). |
+| 36–47 | Per-board U32 issue masks. Bits 0–16 correspond to board link, sensor sample, RTC, reserved, USB, MIPI, EXP device ACK, EXP RTC, PSRAM ID, DRV8910 model ID, limit input, PDU temperature, PDU PAC, TPS, unavailable readback, reserved and FPGA ID. |
+| 48–67 | CSV basename, ASCII, zero padded |
+| 68 | CSV state (0 none, 1 writing, 2 saved, 3 error) |
+| 69–88 | Current device name, ASCII, zero padded |
+| 89–95 | Reserved, zero |
+
+To supply power first, select **SYSTEM → Power Supply → Power Supply [ON]**. This sends `pwr_en on 0x1fff` (01/03, payload `FF 3F`). A full readback of `FF FF` confirms all 13 rail enables. After enabling TRANS, FSW reads the PDU target from holding register 40001. If it is unset (0xFFFF), FSW writes and verifies 12000 mV before enabling VOUT. An existing target is used as configured. Some rails can already be on if the request reports an error. Start the inventory separately with **SYSTEM → Self-test → Run self-test**. **Read status** retrieves the latest run from the current FSW process. Reports persist under `/home/bee/data/self_test/` (or `$DAL_DATA_DIR/self_test/`) and appear as HK in `dat_lst`. One English CSV row per physical device or input gives `board,device,test,value,status`. For MIPI1 and MIPI2, the test isolates each powered board in turn and reads the TCA6416 configuration (0x20) and the selected AR2020 chip ID (0x36, expected 0x0653). If AR2020 does not acknowledge and both TCA6416 ports are still inputs (0xFF), FSW temporarily selects sensor 0 and PCA9544 lane 0, retries the ID read and restores the previous hardware register values. A failed lane-register read yields `lane70`; a failed sensor selection yields `select0`. FSW restores the initial board selector and buffers after both probes. CSV values include `20+36` for OK, `nack20` or `nack36` for MISS, `id36`, `io20`, `io36` or `restore` for FAIL, and `power_off`, `lock`, `gpio`, `route` or `bus` for BLOCK. For USB1–USB4 the test selects each camera, captures one JPEG and restores its previous route and power. The capture waits up to 60 seconds for the USB lock. An OK capture records its JPEG basename in the value column; a failed capture records FAIL and the test continues. Samples are stored beside the report as `ST_MMDDHHMMSSU1.jpg` through `ST_MMDDHHMMSSU4.jpg` and appear as SCI1. The shared UTC timestamp matches the report (ST_MMDDHHMMSS.csv). The OBC RTC row contains UTC read from /dev/rtc2 (YYYY-MM-DDTHH:MM:SSZ). The OBC FPGA chip_id row contains the 57-bit Device DNA from GET_ID, as 0x followed by 15 hexadecimal digits. Both values are empty if the check is blocked or fails. OBC BoardTemp is in degrees Celsius. The OBC BME688 row gives temperature (°C), pressure (Pa), humidity (% RH) and gas resistance (ohms, NA if unavailable). PAC-U6 and PAC-U2 each have four channel rows with the rail name, voltage (V) and signed current (A). EXP records hardware RTC time (UTC), the eight PSRAM ID bytes, and the FRAM manufacturer byte verified by its presence probe. EXP BoardTemp is in °C. EXP BME688 uses the OBC units. The EXP IMU records temperature, XYZ acceleration (mg) and XYZ angular rate (°/s). Each EXP PAC1934 rail has its own voltage (V), signed current (A) and measured power (mW). For NTC rows on OBC, EXP and PDU, a valid sample records the temperature in degrees Celsius with two decimal places in the value column. An unavailable or invalid reading leaves the value empty. For presence checks, value 1 records positive evidence and 0 an address NACK or missing enumeration. An inaccessible rail, route or stale sample yields BLOCK. Outputs without independent readback yield UNSUP. For the MAX22200 (U35), the EXP valve worker initializes the driver if needed and verifies the STATUS and channel configuration registers. The CSV records CFG_CH0. For the DRV8910, EXP briefly wakes a sleeping driver, reads its model ID and restores sleep. Both probes follow the EXP request ID to completion without commanding valve pulses or motor movement. FPGA is checked with GET_ID on its idle UART. A failed read or missing device yields FAIL for the run. Blocked or unsupported checks alone yield INCOMPLETE. A CSV error is visible independently at byte 68.
+
+**Identity GET (schema 1)**
 
 | Payload offset | Type | Meaning |
 | ---: | --- | --- |
 | 0 | U8 | Report schema, 1 |
 | 1 | U8 | Record count, 3 |
 | 2 | U8 | Online mask: bit 0 PDU, 1 EXP, 2 OBC |
-| 3 | U8 | GET: 0; self-test: `0x80 OR online_mask` |
+| 3 | U8 | Reserved zero |
 | 4 | U32 | UTC Unix epoch, seconds |
 | 8–11 | U8[4] | Reserved zero |
 | 12 + 28×i | U8 | Board ID: PDU 1, EXP 2, OBC 3 |
@@ -1310,7 +1323,22 @@ GET has an empty TC. SET addresses one physical output with a 32-byte TC. Types 
 
 Parameters are 1 max duty (both, 0–100%), 2 heater slew (0–100), 3 heater maximum on time (10–600000 ms, multiples of 10), 4 IR duty (0–max duty), 5 IR PWM (100–100000 Hz), 6 IR on time (0–5000 ms, zero means continuous). A full SET validates the entire configuration together. A duration change applies at the next ON.
 
-Successful GET and SET return the same 32-byte aggregate. Bytes 0–1 are 02 3F. Bytes 2–17 contain four heater records, each U8 max duty, U8 slew and U16 LE maximum on time in 10 ms units. Bytes 18–24 and 25–31 contain LED 1 and 2, each U8 max duty, U8 preset duty, U24 LE PWM Hz, U16 LE on time ms.
+For heater and LED outputs, GET and SET return the same 32-byte aggregate. Bytes 0–1 are 02 3F. Bytes 2–17 contain four heater records, each U8 max duty, U8 slew and U16 LE maximum on time in 10 ms units. Bytes 18–24 and 25–31 contain LED 1 and 2, each U8 max duty, U8 preset duty, U24 LE PWM Hz, U16 LE on time ms.
+
+**IR temperature profiles** use a separate 32-byte record. Profile 1 controls camera/LED 0 and profile 2 controls camera/LED 1. A selected read sends `03 index` followed by 30 zero bytes. Set sends `A3 index` followed by the fields below. Both replies carry the confirmed EXP record with `03 index` as the prefix.
+
+| Offset | Set field |
+|---|---|
+| 2–3 | Zero, then camera index (0 or 1) |
+| 4–7 | Feedback pixel x, y, width=1, height=1 |
+| 8–11 | Target and frame cutoff, each I16 LE in 0.01 °C |
+| 12–15 | Compatibility fields, I16 LE 32767 and U16 LE 0 on set. The camera monitor supplies the sampling period. |
+| 16–19 | U16 LE feedback timeout in ms (2000–60000), U8 max duty (1–100%), U8 duty rise limit (1–100 percentage points/s) |
+| 20–31 | Kp, Ki and fixed Kd=0, each IEEE 754 F32 LE |
+
+During control, `thm_cfg profile <1|2> sample` reads the PI worker’s feedback point. The 32-byte TC starts with `03 index 01` followed by zeroes. The 32-byte TM echoes that prefix, then b3 is phase, b4 is sample validity, b5–6 are x/y, and b7–10 are signed I32 LE in 0.01 °C. Bytes 11–31 are zero. DALTUI displays the measured temperature once an active controller has a valid sample. The OBC serves this request from EXP RPARAM table 12 layout 2 over CSP; it returns error 03 if the cached profile is unavailable.
+
+Console example: `thm_cfg profile 1 set 16 12 4000 6000 30000 25 5 1 0.01`. Read back with `thm_cfg profile 1 get`. The SET acknowledgement reflects the configuration applied by EXP. Firmware schedules persistence through its profile database.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-01-13-tc) · [PDF TM envelope](#cmd-01-13-tm)
 
@@ -1390,6 +1418,8 @@ Thermal subsystem manual control
 | 3 | 1 | Duty | `0` for off/feedback start; zero for preset ON; 1–100% for explicit manual set |
 | 4–7 | 4 | Duration | U32 LE milliseconds for heater set (1–600000); zero for IR and off |
 
+For an IR temperature profile, b0=3, b1=1 or 2, b2=1 for start or 0 for stop, and b3–7 are zero. Console examples: `thm_ctl profile 1 start`, `thm_ctl profile 2 stop`.
+
 **TM:** exactly 4 bytes: U32 LE system uptime in seconds at payload offset 0. This acknowledges submission/acceptance, not physical completion; no job ID is returned by this native command.
 
 The EXP service can reject manual heater commands while a profile owns that heater. Read `thm_stat` for applied output state.
@@ -1467,9 +1497,9 @@ Thermal subsystem status
 | ---: | --- |
 | 0–3 | Heater 1–4 |
 | 4–5 | IR LED 1–2 |
-| 6–7 | Reserved, zero |
+| 6–7 | IR temperature controller status for profiles 1 and 2 |
 
-Each of the six channel bytes contains running in bit 7 and duty percent in bits 0–6. An enabled IR LED can report logical duty 0 (minimum drive). Heater running with zero duty and all duty values above 100 are invalid. Bytes 6–7 are reserved zero, not extra channels.
+Each of the six channel bytes contains running in bit 7 and duty percent in bits 0–6. An enabled IR LED can report logical duty 0 (minimum drive). Heater running with zero duty and all duty values above 100 are invalid. In each profile byte, bits 0–2 are phase (0 idle, 1 starting, 2 waiting for sample, 3 running, 4 fault), bits 3–6 are the EXP reason (0 none, 1 config, 2 owner, 3 camera, 4 stale feedback, 5 overtemperature, 6 rise limit, 7 IR service, 8 monitor off, 9 EXP power, 10 I2C buffer, 11 camera busy, 12 camera initialization, 13 monitor setup), and bit 7 means configured. FF means profile status unavailable.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-01-15-tc) · [PDF TM envelope](#cmd-01-15-tm)
 

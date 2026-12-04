@@ -252,7 +252,7 @@ fn settle(st: &mut State) {
 /// Headless render for checking layouts: `daltui --dump exp 120x40 down,enter`.
 fn dump(mut st: State, args: &[String]) -> io::Result<()> {
     let tab = match args.first().map(String::as_str) {
-        Some("home") => Tab::Home,
+        Some("home" | "system") => Tab::Home,
         Some("obc") => Tab::Obc,
         Some("exp") => Tab::Exp,
         Some("pdu") => Tab::Pdu,

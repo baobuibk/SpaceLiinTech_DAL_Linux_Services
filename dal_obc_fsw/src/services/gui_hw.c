@@ -1,9 +1,13 @@
+#include "services/capture_stamp.h"
 #include "services/gui_hw.h"
 #include "dal_obc_config.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/i2c.h>
+#include <linux/i2c-dev.h>
+#include <sys/ioctl.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -103,6 +107,163 @@ static int hardware_lock(void)
     }
     return fd;
 }
+static const char *const mipi_buffers[] = {"en_i2c_mipicam_1", "en_i2c_mipicam_2"};
+static const char *const mipi_selector = "sel_mipicam_on2_off1";
+
+static int gpio_bit(const char *name)
+{
+    char path[PATH_MAX];
+    const char *root = setting("DAL_GUI_LED_ROOT", "/sys/class/leds");
+    int value;
+    if (snprintf(path, sizeof(path), "%s/%s/brightness", root, name) >= (int)sizeof(path) ||
+        read_int(path, &value) || (value != 0 && value != 1)) return -1;
+    return value;
+}
+
+/* Disconnect both branches before changing the selector or enabling either buffer. */
+static int probe_route(int selector, int first, int second)
+{
+    int a = gpio_set("off", mipi_buffers[0]);
+    int b = gpio_set("off", mipi_buffers[1]);
+    if (a || b || gpio_set(selector ? "on" : "off", mipi_selector)) return -1;
+    if (first && gpio_set("on", mipi_buffers[0])) return -1;
+    if (second && gpio_set("on", mipi_buffers[1])) return -1;
+    return 0;
+}
+
+static int probe_register(int fd, uint16_t addr, uint8_t *reg, uint16_t reg_len,
+                          uint8_t *value, uint16_t len)
+{
+    struct i2c_msg msgs[] = {
+        {.addr=addr, .len=reg_len, .buf=reg},
+        {.addr=addr, .flags=I2C_M_RD, .len=len, .buf=value}
+    };
+    struct i2c_rdwr_ioctl_data transfer = {.msgs=msgs, .nmsgs=2};
+    int rc = ioctl(fd, I2C_RDWR, &transfer);
+    return rc == 2 ? 0 : rc < 0 ? errno : EIO;
+}
+
+static int bus_byte(int fd, uint16_t address, bool read, uint8_t *bytes, uint16_t size)
+{
+    struct i2c_msg msg = {.addr=address, .flags=read ? I2C_M_RD : 0, .len=size, .buf=bytes};
+    struct i2c_rdwr_ioctl_data transfer = {.msgs=&msg, .nmsgs=1};
+    return ioctl(fd, I2C_RDWR, &transfer) == 1 ? 0 : -1;
+}
+
+static int tca_write(int fd, uint8_t reg, uint8_t value)
+{
+    uint8_t bytes[] = {reg, value};
+    return bus_byte(fd, 0x20, false, bytes, sizeof(bytes));
+}
+
+static mipi_probe_result_t probe_sensor(int fd)
+{
+    uint8_t id_reg[] = {0, 0x16}, id[2];
+    int err = probe_register(fd, 0x36, id_reg, 2, id, 2);
+    if (err == ENXIO || err == EREMOTEIO) return (mipi_probe_result_t){MIPI_PROBE_MISS, "nack36"};
+    if (err) return (mipi_probe_result_t){MIPI_PROBE_FAIL, "io36"};
+    if (id[0] != 0x06 || id[1] != 0x53) return (mipi_probe_result_t){MIPI_PROBE_FAIL, "id36"};
+    return (mipi_probe_result_t){MIPI_PROBE_OK, "20+36"};
+}
+
+/* Cold board: select U1 and lane 0 temporarily, without changing either
+ * driver's cached selection. Snapshot the hardware on this specific branch. */
+static mipi_probe_result_t probe_cold_sensor0(int fd)
+{
+    uint8_t port0, port1, dir1, lane;
+    uint8_t reg = 7;
+    if (probe_register(fd, 0x20, &reg, 1, &dir1, 1))
+        return (mipi_probe_result_t){MIPI_PROBE_FAIL, "io20"};
+    if (dir1 != 0xff) return (mipi_probe_result_t){MIPI_PROBE_MISS, "nack36"};
+
+    reg = 2;
+    if (probe_register(fd, 0x20, &reg, 1, &port0, 1))
+        return (mipi_probe_result_t){MIPI_PROBE_FAIL, "io20"};
+    reg = 3;
+    if (probe_register(fd, 0x20, &reg, 1, &port1, 1))
+        return (mipi_probe_result_t){MIPI_PROBE_FAIL, "io20"};
+    if (bus_byte(fd, 0x70, true, &lane, 1))
+        return (mipi_probe_result_t){MIPI_PROBE_FAIL, "lane70"};
+
+    mipi_probe_result_t result = {MIPI_PROBE_FAIL, "select0"};
+    uint8_t lane0 = 4;
+    /* Preload both output latches before driving pins. U1 selection
+     * then mirrors the reset, port1 and port0 stages in tca6416-sensor.c. */
+    if (tca_write(fd, 2, 0) || tca_write(fd, 3, 0) ||
+        tca_write(fd, 6, 0) || tca_write(fd, 7, 0)) goto restore;
+    usleep(12000);
+    if (tca_write(fd, 3, 0x70)) goto restore;
+    usleep(24000);
+    if (tca_write(fd, 2, 0x80)) goto restore;
+    usleep(12000);
+    if (bus_byte(fd, 0x70, false, &lane0, 1)) goto restore;
+    usleep(100000);
+    result = probe_sensor(fd);
+
+restore:
+    lane &= 7; /* upper bits are read-only interrupt status */
+    int failed = bus_byte(fd, 0x70, false, &lane, 1);
+    failed |= tca_write(fd, 6, 0xff);
+    failed |= tca_write(fd, 7, 0xff);
+    failed |= tca_write(fd, 2, port0);
+    failed |= tca_write(fd, 3, port1);
+    if (failed) {
+        fprintf(stderr, "[SELF-TEST] Failed to restore cold MIPI sensor route\n");
+        return (mipi_probe_result_t){MIPI_PROBE_FAIL, "restore"};
+    }
+    return result;
+}
+
+static mipi_probe_result_t probe_devices(int fd)
+{
+    uint8_t reg = 6, dir0;
+    int err = probe_register(fd, 0x20, &reg, 1, &dir0, 1);
+    if (err == ENXIO || err == EREMOTEIO) return (mipi_probe_result_t){MIPI_PROBE_MISS, "nack20"};
+    if (err) return (mipi_probe_result_t){MIPI_PROBE_FAIL, "io20"};
+    mipi_probe_result_t result = probe_sensor(fd);
+    if (dir0 == 0xff && result.status == MIPI_PROBE_MISS)
+        return probe_cold_sensor0(fd);
+    return result;
+}
+
+void gui_hw_probe_mipi_pair(mipi_probe_result_t result[2])
+{
+    int lock = hardware_lock();
+    result[0] = result[1] = (mipi_probe_result_t){MIPI_PROBE_BLOCK, "lock"};
+    if (lock < 0) return;
+    int selector = gpio_bit(mipi_selector);
+    int first = gpio_bit(mipi_buffers[0]), second = gpio_bit(mipi_buffers[1]);
+    int fd = -1;
+    bool modified = false;
+    for (int i = 0; i < 2; i++) {
+        int power = gpio_bit(i ? "pow_mipicam_2" : "pow_mipicam_1");
+        if (power == 0) {
+            result[i] = (mipi_probe_result_t){MIPI_PROBE_BLOCK, "power_off"};
+        } else if (power < 0 || selector < 0 || first < 0 || second < 0) {
+            result[i] = (mipi_probe_result_t){MIPI_PROBE_BLOCK, "gpio"};
+        } else {
+            if (fd < 0) fd = open("/dev/i2c-1", O_RDWR | O_CLOEXEC);
+            if (fd < 0) {
+                result[i] = (mipi_probe_result_t){MIPI_PROBE_BLOCK, "bus"};
+                continue;
+            }
+            modified = true;
+            if (probe_route(i, i == 0, i == 1)) {
+                result[i] = (mipi_probe_result_t){MIPI_PROBE_BLOCK, "route"};
+                continue;
+            }
+            usleep(100000);
+            result[i] = probe_devices(fd);
+        }
+    }
+    if (modified && probe_route(selector, first, second)) {
+        fprintf(stderr, "[SELF-TEST] Failed to restore MIPI buffers/selector\n");
+        result[0] = result[1] = (mipi_probe_result_t){MIPI_PROBE_FAIL, "restore"};
+    }
+    if (fd >= 0) close(fd);
+    close(lock);
+}
+
 static int mipi_names(unsigned board,const char **power,const char **i2c,const char **other_i2c,
                       const char **selector)
 {
@@ -200,6 +361,7 @@ int gui_hw_capture_mipi(unsigned board,unsigned sensor,char *saved_path,
 {
     if (board<1 || board>2 || sensor>3) return -1;
     int lock=hardware_lock();if (lock<0) return -1;
+    time_t capture_time = time(NULL);
     double started=mipi_seconds(), stage=started;
     printf("[MIPI] START route camera=%u sensor=%u\n",board,sensor);
     int result=mipi_route(board,sensor);
@@ -213,22 +375,25 @@ int gui_hw_capture_mipi(unsigned board,unsigned sensor,char *saved_path,
         }
         if (!result && mkdir(directory,0755)&&errno!=EEXIST) result=-1;
         if (!result) {
-            unsigned sequence;
-            for (sequence=1;sequence<=999999;sequence++) {
-                if (snprintf(path,sizeof(path),"%s/M%u%u_%06u.raw",
-                             directory,board-1,sensor,sequence)>=(int)sizeof(path)) {result=-1;break;}
-                if (snprintf(png,sizeof(png),"%s/M%u%u_%06u.png",
-                             directory,board-1,sensor,sequence)>=(int)sizeof(png) ||
-                    snprintf(high,sizeof(high),"%s/M%u%u_%06u_high.png",
-                             directory,board-1,sensor,sequence)>=(int)sizeof(high) ||
-                    snprintf(low,sizeof(low),"%s/M%u%u_%06u_low.png",
-                             directory,board-1,sensor,sequence)>=(int)sizeof(low)) {result=-1;break;}
+            char stamp[11];
+            unsigned slot = 0;
+            if (!capture_stamp(capture_time, stamp)) result = -1;
+            for (; !result && slot <= 26; ++slot) {
+                char suffix[2] = {slot ? (char)('A' + slot - 1) : 0, 0};
+                if (snprintf(path,sizeof(path),"%s/M%u%u_%s%s.raw",
+                             directory,board-1,sensor,stamp,suffix)>=(int)sizeof(path)) {result=-1;break;}
+                if (snprintf(png,sizeof(png),"%s/M%u%u_%s%s.png",
+                             directory,board-1,sensor,stamp,suffix)>=(int)sizeof(png) ||
+                    snprintf(high,sizeof(high),"%s/M%u%u_%s%s_high.png",
+                             directory,board-1,sensor,stamp,suffix)>=(int)sizeof(high) ||
+                    snprintf(low,sizeof(low),"%s/M%u%u_%s%s_low.png",
+                             directory,board-1,sensor,stamp,suffix)>=(int)sizeof(low)) {result=-1;break;}
                 if (access(path,F_OK)!=0 && errno==ENOENT &&
                     access(png,F_OK)!=0 && errno==ENOENT &&
                     access(high,F_OK)!=0 && errno==ENOENT &&
                     access(low,F_OK)!=0 && errno==ENOENT) break;
             }
-            if (sequence>999999) result=-1;
+            if (slot>26) result=-1;
         }
         if (!result) {
             char *const args[]={"bash",(char *)setting("DAL_GUI_MIPI_CAPTURE","/home/root/tools/camera_tools/capture_ar2020.sh"),path,NULL};
@@ -291,6 +456,10 @@ int gui_hw_main(int argc,char **argv)
                 if (lock>=0) close(lock);
                 return 1;
             }
+        }
+        if (strstr(argv[3],"mipicam")) {
+            lock=hardware_lock();
+            if (lock<0) return 1;
         }
         int result=gpio_set(argv[4],argv[3]);
         if (lock>=0) close(lock);

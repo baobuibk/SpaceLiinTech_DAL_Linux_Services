@@ -1,4 +1,5 @@
 #include "services/power_en.h"
+#include "services/gui_hw.h"
 #include "services/exp_uart_service.h"
 #include "services/gui_state.h"
 #include "services/exp_csp_service.h"
@@ -21,18 +22,9 @@ static int obc_led(uint8_t bit, bool write_state, bool desired, bool *state)
     if (!root || !*root) root="/sys/class/leds";
     char path[512];
     if (snprintf(path,sizeof(path),"%s/%s/brightness",root,obc_lines[bit]) >= (int)sizeof(path)) return -1;
-    if (write_state) {
-        /* A powered-down camera must not leave its I2C switch enabled. */
-        if (bit>=6 && !desired) {
-            char i2c_path[512];
-            if (snprintf(i2c_path,sizeof(i2c_path),"%s/en_i2c_mipicam_%u/brightness",
-                         root,(unsigned)bit-5U) >= (int)sizeof(i2c_path)) return -1;
-            FILE *i2c=fopen(i2c_path,"w");
-            if (!i2c) return -1;
-            int written=fputs("0\n",i2c);
-            int closed=fclose(i2c);
-            if (written<0 || closed!=0) return -1;
-        }
+    if (write_state && bit>=6) {
+        if (gui_hw_set_mipi_power(bit-5U,desired)!=0) return -1;
+    } else if (write_state) {
         FILE *fp=fopen(path,"w");
         if (!fp) return -1;
         int written=fputs(desired ? "1\n" : "0\n",fp);
@@ -86,11 +78,12 @@ int power_en_execute(uint8_t addr, uint16_t select, uint16_t on, uint8_t flags,
     if (!result) return -1;
     memset(result,0,sizeof(*result));
     uint16_t allowed=addr==3 ? 0x00ffU : addr==4 ? 0x0007U : addr==5 ? 0x0003U : 0;
-    if (!allowed || (select & ~allowed) || (on & ~select) || (flags & ~1U) ||
-        (flags && (addr!=4 || !select || (on & select))) ||
+    if (!allowed || (select & ~allowed) || (on & ~select) || (flags & ~(POWER_EN_FORCE_OFF | POWER_EN_DEFAULT_VOUT)) ||
+        ((flags & POWER_EN_FORCE_OFF) && (addr!=4 || !select || (on & select))) ||
+        ((flags & POWER_EN_DEFAULT_VOUT) && (addr!=5 || select!=3 || on!=3)) ||
         (addr==5 && (select & 3U)==3U && (on & 3U)==1U)) return -2;
     if (addr==5)
-        return gui_pdu_power(select,on,&result->on,&result->known,&result->failed);
+        return gui_pdu_power(select,on,(flags & POWER_EN_DEFAULT_VOUT)!=0,&result->on,&result->known,&result->failed);
     if (addr==4 && !select)
         return exp_csp_rail_state(&result->known, &result->on);
     if (addr==4 && select==0x0007U && (on==0 || on==0x0007U)) {

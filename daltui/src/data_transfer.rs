@@ -88,13 +88,38 @@ impl Default for Transfer {
         }
     }
 }
+fn timestamp_stem(stamp: &str) -> bool {
+    let digits = stamp.as_bytes();
+    (digits.len() == 10 || (digits.len() == 11 && digits[10].is_ascii_uppercase()))
+        && digits[..10].iter().all(u8::is_ascii_digit)
+}
+
+fn self_test_run(run: &str) -> bool {
+    (run.len() == 8 && run.bytes().all(|b| b.is_ascii_hexdigit()))
+        || run.strip_prefix('_').is_some_and(|s| s.len() == 10 && timestamp_stem(s))
+}
+
 // The native dat_sel reply supplies the category and the producer's basename.
 fn source_folder(kind: u8, name: &str) -> Option<&'static str> {
     if kind == 0 {
-        return Some("logs/hk");
+        let report = name.strip_prefix("ST").and_then(|n| n.strip_suffix(".csv"))
+            .is_some_and(self_test_run);
+        return Some(if report { "self_test" } else { "logs/hk" });
     }
     let (stem, ext) = name.rsplit_once('.')?;
     let bytes = stem.as_bytes();
+    if let Some((prefix, stamp)) = stem.split_once('_') {
+        if timestamp_stem(stamp) {
+            match (kind, prefix, ext) {
+                (1, "IR0" | "IR1", "bin") => return Some("images/exp"),
+                (2, "LWL", "bin") => return Some("logs/lwl"),
+                (2, "PC", "bin") => return Some("logs/pc"),
+                (1, _, "raw" | "png") if matches!(prefix.as_bytes(), [b'M', b'0'..=b'1', b'0'..=b'3']) =>
+                    return Some("images/mipi"),
+                _ => {}
+            }
+        }
+    }
     if ext == "bin"
         && bytes.len() == 15
         && bytes[1..]
@@ -109,6 +134,12 @@ fn source_folder(kind: u8, name: &str) -> Option<&'static str> {
         };
     }
     if kind == 1 && ext == "jpg" {
+        if let Some((run, channel)) = stem.strip_prefix("ST").and_then(|s| s.split_once('U')) {
+            if self_test_run(run)
+                && matches!(channel, "1" | "2" | "3" | "4") {
+                return Some("self_test");
+            }
+        }
         let (cam, seq) = stem.strip_prefix("USB")?.split_once('_')?;
         if matches!(cam, "0" | "1" | "2" | "3")
             && (8..=10).contains(&seq.len())
@@ -265,8 +296,8 @@ impl Transfer {
         if basename != name
             || !matches!(
                 (kind, folder),
-                (0, "logs/hk")
-                    | (1, "images/exp" | "images/usb" | "images/mipi")
+                (0, "logs/hk" | "self_test")
+                    | (1, "images/exp" | "images/usb" | "images/mipi" | "self_test")
                     | (2, "logs/lwl" | "logs/pc")
             )
         {
@@ -633,6 +664,16 @@ mod download_tests {
     fn downloads_mirror_each_obc_source_directory() {
         for (kind, folder, name) in [
             (0, "logs/hk", "HK0_20250101.csv"),
+            (0, "self_test", "ST000001AF.csv"),
+            (1, "self_test", "ST000001AFU4.jpg"),
+            (0, "self_test", "ST_1203143522.csv"),
+            (1, "self_test", "ST_1203143522U4.jpg"),
+            (1, "images/exp", "IR1_1203143522A.bin"),
+            (1, "images/exp", "IR0_1203143522.bin"),
+            (1, "images/mipi", "M12_1203143522.png"),
+            (1, "images/mipi", "M12_1203143522A.raw"),
+            (2, "logs/lwl", "LWL_1203143522.bin"),
+            (2, "logs/pc", "PC_1203143522A.bin"),
             (1, "images/exp", "B0000040000007M.bin"),
             (1, "images/usb", "USB0_4294967295.jpg"),
             (1, "images/mipi", "M12_000003.png"),

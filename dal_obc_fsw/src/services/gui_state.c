@@ -303,7 +303,7 @@ int gui_pdu_vout(bool set, uint16_t target_mv, gui_pdu_vout_t *result)
     }
     return ok;
 }
-int gui_pdu_power(uint16_t select, uint16_t on, uint16_t *state,
+int gui_pdu_power(uint16_t select, uint16_t on, bool default_vout, uint16_t *state,
                   uint16_t *known, uint16_t *failed)
 {
     if (!state || !known || !failed || (select & ~3U) || (on & ~select) ||
@@ -332,7 +332,17 @@ int gui_pdu_power(uint16_t select, uint16_t on, uint16_t *state,
         /* First energize TRANS, then handle VOUT, then de-energize TRANS. */
         if ((select & 2U) && (on & 2U) &&
             modbus_write_coil(fd,(uint8_t)unit,1,true)!=0) *failed|=2U;
-        if ((select & 1U) && !(*failed & 2U) &&
+        if (default_vout && !(*failed & 2U)) {
+            /* Holding 40001 reports FFFF when the PDU has no target. */
+            const uint16_t default_mv = 12000;
+            uint16_t target;
+            if (modbus_read(fd, unit, 3, 0, 1, &target) != 0 ||
+                (target == UINT16_MAX &&
+                 (modbus_write_single(fd, unit, 0, default_mv) != 0 ||
+                  modbus_read(fd, unit, 3, 0, 1, &target) != 0 || target != default_mv)))
+                *failed |= 1U;
+        }
+        if ((select & 1U) && !*failed &&
             modbus_write_coil(fd,(uint8_t)unit,0,(on & 1U)!=0)!=0) *failed|=1U;
         else if ((select & 1U) && (*failed & 2U)) *failed|=1U;
         if ((select & 2U) && !(on & 2U) &&

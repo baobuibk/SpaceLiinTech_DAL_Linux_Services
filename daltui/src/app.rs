@@ -170,7 +170,7 @@ impl Tab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Tab::Home => "HOME",
+            Tab::Home => "SYSTEM",
             Tab::Obc => "OBC",
             Tab::Exp => "EXP",
             Tab::Pdu => "PDU",
@@ -219,9 +219,9 @@ pub struct State {
     /// Current page per subsystem.
     pub page: [usize; 3],
     /// Selected control per subsystem and page (index into `Sub::controls`).
-    pub sel: [[usize; 12]; 3],
+    pub sel: [[usize; 13]; 3],
     /// Last selected control in each of the two visible control panels.
-    pub panel_sel: [[[usize; 2]; 12]; 3],
+    pub panel_sel: [[[usize; 2]; 13]; 3],
     pub burn_request: Option<BurnRequest>,
     pub action_request: Option<ActionRequest>,
     pub log: Vec<LogLine>,
@@ -422,6 +422,13 @@ mod panel_navigation_tests {
         assert_eq!(st.page[Sub::Exp.idx()], 11);
         st.on_key(key(KeyCode::Char('>')));
         assert_eq!(st.page[Sub::Exp.idx()], 0);
+        st.on_key(key(KeyCode::Char('.')));
+        assert_eq!(st.page[Sub::Exp.idx()], 12);
+        assert_eq!(st.sim.exp.cam_sel, 0);
+        st.on_key(key(KeyCode::Char('>')));
+        assert_eq!(st.sim.exp.cam_sel, 1);
+        st.on_key(key(KeyCode::Char('>')));
+        assert_eq!(st.page[Sub::Exp.idx()], 1);
     }
 
     #[test]
@@ -604,7 +611,7 @@ fn panel_of(sub: Sub, page: usize, index: usize) -> usize {
 
 fn panel_indices(sub: Sub, page: usize, panel: usize) -> Vec<usize> {
     (0..sub.controls(page).len())
-        .filter(|&i| !(sub == Sub::Exp && matches!(page, 5 | 8) && i == 0))
+        .filter(|&i| !(sub == Sub::Exp && matches!(page, 5 | 8 | 12) && i == 0))
         .filter(|&i| panel_of(sub, page, i) == panel)
         .collect()
 }
@@ -615,8 +622,8 @@ impl State {
             tab: Tab::Home,
             sim: Sim::new(),
             page: [0; 3],
-            sel: [[0; 12]; 3],
-            panel_sel: [[[0; 2]; 12]; 3],
+            sel: [[0; 13]; 3],
+            panel_sel: [[[0; 2]; 13]; 3],
             burn_request: None,
             action_request: None,
             log: Vec::new(),
@@ -944,21 +951,41 @@ impl State {
     }
 
     fn home_key(&mut self, code: KeyCode) {
-        let rows = if self.sim.live.auto || self.sim.live.control_only {
-            1
+        let rows: &[usize] = if self.sim.live.auto || self.sim.live.control_only {
+            &[0, 2, 3, 4]
         } else {
-            2
+            &[0, 1, 2, 3, 4]
         };
+        let index = rows.iter().position(|&r| r == self.home_sel).unwrap_or(0);
         match code {
-            KeyCode::Up | KeyCode::Char('k') => self.home_sel = (self.home_sel + rows - 1) % rows,
-            KeyCode::Down | KeyCode::Char('j') => self.home_sel = (self.home_sel + 1) % rows,
+            KeyCode::Up | KeyCode::Char('k') => self.home_sel = rows[(index + rows.len() - 1) % rows.len()],
+            KeyCode::Down | KeyCode::Char('j') => self.home_sel = rows[(index + 1) % rows.len()],
+            KeyCode::Enter | KeyCode::Char(' ') if self.home_sel == 2 => {
+                let live = &mut self.sim.live;
+                if live.mode == crate::link::Mode::Sim || live.link.is_none() {
+                    live.power_supply_note = "Connect to FSW to supply power".into();
+                } else if !live.power_supply_pending {
+                    live.power_supply_pending = true;
+                    live.power_supply_note = "Waiting for FSW".into();
+                    live.send(crate::proto::system_power_on(), crate::link::Why::Action("system.power_on".into()));
+                }
+            }
+            KeyCode::Enter | KeyCode::Char(' ') if self.home_sel >= 3 && !self.sim.live.power_supply_pending => {
+                if self.sim.live.mode == crate::link::Mode::Sim {
+                    self.sim.live.self_test_note = "Connect to FSW to test hardware".into();
+                } else if self.sim.live.self_test_note != "Waiting for FSW" {
+                    let start = self.home_sel == 3;
+                    self.sim.live.self_test_note = "Waiting for FSW".into();
+                    self.sim.live.send(crate::proto::self_test(start), crate::link::Why::Action("system.self_test".into()));
+                }
+            }
             KeyCode::Left | KeyCode::Char('h') if self.home_sel == 0 => self.set_auto(true),
             KeyCode::Right | KeyCode::Char('l') if self.home_sel == 0 => self.set_auto(false),
             KeyCode::Enter | KeyCode::Char(' ') if self.home_sel == 0 => {
                 let auto = !self.sim.live.auto;
                 self.set_auto(auto);
             }
-            KeyCode::Enter | KeyCode::Char(' ') => self.update_now(),
+            KeyCode::Enter | KeyCode::Char(' ') if self.home_sel == 1 => self.update_now(),
             _ => {}
         }
     }
@@ -1325,9 +1352,8 @@ impl State {
     fn control_key(&mut self, code: KeyCode, _coarse: bool) {
         let Some(sub) = self.tab.sub() else { return };
         let si = sub.idx();
-        let np = sub.pages().len() as isize;
         let pg = self.page[si];
-        if sub == Sub::Exp && matches!(pg, 5 | 8) {
+        if sub == Sub::Exp && matches!(pg, 5 | 8 | 12) {
             self.sel[si][pg] = self.sel[si][pg].max(1);
         }
         let cur = self.sel[si][pg];
@@ -1335,8 +1361,8 @@ impl State {
         let indices = panel_indices(sub, pg, panel);
         let pos = indices.iter().position(|&i| i == cur).unwrap_or(0);
         match code {
-            KeyCode::Char('.') => self.page[si] = (pg as isize + 1).rem_euclid(np) as usize,
-            KeyCode::Char(',') => self.page[si] = (pg as isize - 1).rem_euclid(np) as usize,
+            KeyCode::Char('.') => self.page[si] = sub.adjacent_page(pg, 1),
+            KeyCode::Char(',') => self.page[si] = sub.adjacent_page(pg, -1),
             KeyCode::Char('>') | KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('L') => {
                 self.move_panel(sub, 1)
             }
@@ -1366,9 +1392,18 @@ impl State {
             _ => return,
         }
         let new_page = self.page[si];
+        if sub==Sub::Exp && new_page==12 && pg!=12 {
+            if self.sim.live.mode==Mode::Sim {
+                for camera in &mut self.sim.exp.camera {
+                    camera.pi_status.get_or_insert_with(|| crate::sim::IrPiStatus::from_draft(&crate::sim::IrPiDraft::default()));
+                }
+            }
+            self.sim.exp.cam_sel=0;
+            self.sel[si][12]=self.panel_sel[si][12][0].max(1);
+        }
         if new_page == pg {
             let selected = self.sel[si][pg];
-            let selected_panel = if sub == Sub::Exp && pg == 8 {
+            let selected_panel = if sub == Sub::Exp && matches!(pg, 8 | 12) {
                 self.sim.exp.cam_sel
             } else if sub == Sub::Exp && pg == 5 {
                 self.sim.exp.burn_sel
@@ -1382,7 +1417,8 @@ impl State {
                 3 => vec![crate::proto::rba_cfg_get(), crate::proto::rba_stat()],
                 4 => vec![crate::proto::thm_cfg_get(), crate::proto::thm_stat()],
                 6 => vec![crate::proto::exp_stat(), crate::proto::fld_stat()],
-                8 => (0..2).map(|i| crate::proto::ir_profile_action(i,0)).collect(),
+                12 => vec![crate::proto::thermal_profile_get(0), crate::proto::thermal_profile_get(1), crate::proto::thm_stat()],
+                8 => vec![crate::proto::thm_stat()],
                 _ => Vec::new(),
             };
             for cmd in commands { self.sim.live.send(cmd, crate::link::Why::Refresh); }
@@ -1393,8 +1429,8 @@ impl State {
     fn move_panel(&mut self, sub: Sub, direction: isize) {
         let si = sub.idx();
         let page = self.page[si];
-        if sub == Sub::Exp && matches!(page, 5 | 8) {
-            let current = if page == 8 {
+        if sub == Sub::Exp && matches!(page, 5 | 8 | 12) {
+            let current = if matches!(page, 8 | 12) {
                 self.sim.exp.cam_sel
             } else {
                 self.sim.exp.burn_sel
@@ -1403,11 +1439,11 @@ impl State {
             let next = current as isize + direction;
             if !(0..2).contains(&next) {
                 self.page[si] =
-                    (page as isize + direction).rem_euclid(sub.pages().len() as isize) as usize;
+                    sub.adjacent_page(page, direction);
                 return;
             }
             let next = next as usize;
-            if page == 8 {
+            if matches!(page, 8 | 12) {
                 self.sim.exp.cam_sel = next;
             } else {
                 self.sim.exp.burn_sel = next;
@@ -1420,7 +1456,7 @@ impl State {
         let next = current as isize + direction;
         if next < 0 || next >= count as isize {
             self.page[si] =
-                (page as isize + direction).rem_euclid(sub.pages().len() as isize) as usize;
+                sub.adjacent_page(page, direction);
             return;
         }
         self.panel_sel[si][page][current] = self.sel[si][page];
@@ -1562,7 +1598,7 @@ mod camera_point_editor_tests {
                 assert_eq!(st.sim.live.pending, 0);
                 assert!(
                     crate::live::plan(&mut st.sim, "exp.cam_pi_start", &crate::live::Act::Run)
-                        .is_err()
+                        .is_ok()
                 );
                 st.activate(Sub::Exp, i, 0, false);
                 for ch in "32,0".chars() {
@@ -1672,7 +1708,7 @@ mod reset_confirmation_tests {
         st.on_key(key(KeyCode::Tab));
         st.on_key(key(KeyCode::Enter));
         assert!(st.action_request.is_none());
-        assert_eq!(st.sim.obc.boot_count, boot + 1);
+        assert_eq!(st.sim.obc.boot_count, Some(boot.unwrap() + 1));
         assert_eq!(st.sim.obc.uptime, 0.0);
         // Live mode sends one confirmed request; it does not simulate a reboot.
         for mode in [Mode::Console, Mode::Rs422] {

@@ -167,6 +167,47 @@ static void exp_sample(const item_t *item,sample_t *s,const char *json,time_t no
          scalar(json,key,&value))!=0) {s->flags=ERROR;return;}
     set(s,value,factor,s->age,30000);
 }
+int sensor_stat_exp_measurement(unsigned source, unsigned channel, char *value, size_t size)
+{
+    char json[16384];
+    time_t now = time(NULL);
+    uint32_t epoch;
+    if (read_exp(json, now, &epoch)) return 1;
+    if (source != 3 && source != 4 && source != 7) return -1;
+
+    int32_t values[7] = {0};
+    unsigned count = source == 3 ? 3 : source == 4 ? 7 : 1;
+    for (unsigned i = 0; i < count; ++i) {
+        item_t item = {.source=source, .channel=source == 7 ? 0 : i + 1};
+        sample_t sample = {0};
+        exp_sample(&item, &sample, json, now, epoch);
+        if (!(sample.flags & VALID)) return sample.flags & ERROR ? -1 : 1;
+        values[i] = sample.value;
+    }
+    if (source == 3) {
+        double gas, valid;
+        char resistance[32] = "NA";
+        if (!scalar(json,"bme_gas_valid",&valid) && valid == 1) {
+            if (scalar(json,"bme_gas_ohm",&gas)) return -1;
+            snprintf(resistance,sizeof(resistance),"%.0f",gas);
+        }
+        snprintf(value,size,"T_C=%.2f P_Pa=%d RH_pct=%.2f gas_ohm=%s",
+                 values[0]/100.0, values[1], values[2]/100.0, resistance);
+    } else if (source == 4) {
+        snprintf(value,size,"T_C=%.2f accel_mg=%d/%d/%d gyro_dps=%.3f/%.3f/%.3f",
+                 values[0]/100.0, values[1], values[2], values[3],
+                 values[4]/1000.0, values[5]/1000.0, values[6]/1000.0);
+    } else {
+        double mv, ma, mw;
+        if (channel < 1 || channel > 4 ||
+            element(json,"pwr_volt_mv",channel-1,&mv) ||
+            element(json,"pwr_curr_ma",channel-1,&ma) ||
+            element(json,"pwr_mw",channel-1,&mw)) return -1;
+        snprintf(value,size,"%.3f V %.3f A %.0f mW",mv/1000,ma/1000,mw);
+    }
+    return 0;
+}
+
 int sensor_stat_read(uint8_t board,uint8_t group,uint8_t source,uint8_t cursor,
                      uint8_t *payload,size_t capacity,size_t *length) {
     if (!payload || !length || capacity<SENSOR_STAT_MAX_PAYLOAD) return -1;

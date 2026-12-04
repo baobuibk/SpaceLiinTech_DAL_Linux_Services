@@ -63,11 +63,7 @@ The 10 unavailable commands return `ERR 03`; they do not return fabricated confi
 
 ## Identity and self-test
 
-GET is empty. SET is exactly `01` (one byte) and performs the same non-actuating identity/connectivity checks against OBC, EXP and PDU, returning their availability in the 96-byte report. This checks identity communication, not motor actuation, sensor calibration or a destructive hardware test.
-
-The existing report has a 12-byte header and three 28-byte records. Header: schema U8 at 0, record count U8 at 1, online mask U8 at 2 (PDU bit 0, EXP bit 1, OBC bit 2), diagnostic U8 at 3, epoch U32 at 4, four reserved zero bytes at 8. Diagnostic is zero for GET; for self-test it is `80 OR online_mask`. A record is board ID U8, online U8, hardware version U8[3], firmware version U8[3], build identifier char[20]. IDs are PDU=1, EXP=2, OBC=3. Unavailable version bytes are `FF`. [Record interpretation](icd1.2.md#cmd-01-00-payload).
-
-Console: `sys_info` or `sys_info self_test`.
+See the [identity and self-test layouts](icd1.2.md#cmd-01-00-payload).
 
 ## Adjustable power
 

@@ -147,6 +147,11 @@ pub fn draw_exp_camera(f: &mut Frame, st: &State, area: Rect, channel: usize) {
     );
 }
 
+pub fn draw_profile(f: &mut Frame, st: &State, area: Rect, i: usize) {
+    draw_filtered_channel(f, st, Sub::Exp, area, &format!("IR PROFILE {} CONTROL", i+1),
+        |c| c.id != "exp.cam_sel", false, Some(i));
+}
+
 pub fn draw_burn(f: &mut Frame, st: &State, area: Rect, wire: usize) {
     draw_filtered_channel(
         f,

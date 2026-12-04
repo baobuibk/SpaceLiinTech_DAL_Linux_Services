@@ -238,6 +238,11 @@ pub fn ping() -> Cmd {
 pub fn sys_info() -> Cmd {
     cmd("sys_info", 1, 0, vec![], 3)
 }
+pub fn self_test(start: bool) -> Cmd {
+    let text = if start { "sys_info self_test" } else { "sys_info self_test status" };
+    cmd(text, 1, 0, vec![if start { 1 } else { 2 }], 3)
+}
+
 fn system_command(text: String, object: u8, action: u8, epoch: u32) -> Cmd {
     let mut payload = vec![object, action, 0, 0];
     payload.extend_from_slice(&epoch.to_le_bytes());
@@ -389,31 +394,44 @@ pub fn ir_config_all(channel: usize, draft: &crate::sim::IrSetup) -> Result<Cmd,
         draft.max_duty,draft.duty,draft.pwm_hz,draft.on_ms),1,0x13,payload,20))
 }
 
-pub fn ir_profile(channel: usize, p: &crate::sim::IrPiDraft) -> Result<Cmd, String> {
-    if !(0..32).contains(&p.x) || !(0..24).contains(&p.y) || !(1..=25).contains(&p.max_duty)
-        || !(2..=60).contains(&p.timeout) || !(1..=100).contains(&p.slew)
-        || !(0..=327).contains(&p.target) || !(1..=327).contains(&p.cutoff)
-        || p.target >= p.cutoff || p.kp < 0 || p.ki < 0 || (p.kp == 0 && p.ki == 0) {
-        return Err("Invalid IR point profile (ICD maximum duty 1..25%)".into());
+pub fn thermal_profile_sample(i: usize) -> Cmd {
+    let mut payload=vec![0;32];
+    payload[..3].copy_from_slice(&[3,i as u8+1,1]);
+    cmd(format!("thm_cfg profile {} sample",i+1),1,0x13,payload,5)
+}
+
+pub fn thermal_profile_get(i: usize) -> Cmd {
+    let mut b=vec![0;32];
+    b[..2].copy_from_slice(&[3,i as u8+1]);
+    cmd(format!("thm_cfg profile {} get",i+1),1,0x13,b,20)
+}
+
+pub fn thermal_profile_set(i: usize,p: &crate::sim::IrPiDraft) -> Result<Cmd,String> {
+    let mut b=thermal_profile_get(i).payload;
+    if p.target>=p.cutoff || (p.kp==0 && p.ki==0) {
+        return Err("Set cutoff above target and at least one positive PI gain".into());
     }
-    let mut b = vec![0; 32];
-    b[..8].copy_from_slice(&[1,1,channel as u8,channel as u8,p.x as u8,p.y as u8,1,1]);
-    for (offset,value) in [(8,p.target*100),(10,p.cutoff*100),(12,32767),(14,1000),(16,p.timeout*1000)] {
+    b[0]=0xa3;
+    b[3..8].copy_from_slice(&[i as u8,p.x as u8,p.y as u8,1,1]);
+    let target=p.target*100;
+    let cutoff=p.cutoff*100;
+    let timeout=p.timeout*1000;
+    for (offset,value) in [(8,target),(10,cutoff),(12,32767),(16,timeout)] {
         b[offset..offset+2].copy_from_slice(&(value as u16).to_le_bytes());
     }
     b[18]=p.max_duty as u8;
     b[19]=p.slew as u8;
-    let kp=p.kp as f32/1000.0;
-    let ki=p.ki as f32/1000.0;
+    let kp=p.kp as f32/1000.;
+    let ki=p.ki as f32/1000.;
     b[20..24].copy_from_slice(&kp.to_le_bytes());
     b[24..28].copy_from_slice(&ki.to_le_bytes());
-    Ok(cmd(format!("thp_cfg ir set {channel} {channel} {} {} 1 1 {} {} 32767 1000 {} {} {} {kp:.3} {ki:.3} 0",
-        p.x,p.y,p.target*100,p.cutoff*100,p.timeout*1000,p.max_duty,p.slew),2,3,b,20))
+    Ok(cmd(format!("thm_cfg profile {} set {} {} {target} {cutoff} {timeout} {} {} {kp:.3} {ki:.3}",
+        i+1,p.x,p.y,p.max_duty,p.slew),1,0x13,b,20))
 }
 
-pub fn ir_profile_action(channel: usize, action: u8) -> Cmd {
-    let name = ["status","start","stop"][action as usize];
-    cmd(format!("thp_en ir {channel} {name}"),2,4,vec![channel as u8 | 4 | action << 3],20)
+pub fn thermal_profile_control(i:usize,start:bool) -> Cmd {
+    let verb=if start {"start"} else {"stop"};
+    cmd(format!("thm_ctl profile {} {verb}",i+1),1,0x14,vec![3,i as u8+1,start as u8,0,0,0,0,0],20)
 }
 
 pub fn exp_csp_snapshot(table: u8) -> Cmd {
@@ -500,12 +518,19 @@ pub fn pwr_en(board: Board, output: usize, on: bool, force: bool) -> Cmd {
 
 pub fn pwr_en_mask(board: Board, select: u16, on: bool, force: bool) -> Cmd {
     let shift = match board { Board::Obc => 0, Board::Exp => 8, Board::Pdu => 11 };
-    let mask = select << shift;
+    power_command(select << shift, on, force)
+}
+
+pub fn system_power_on() -> Cmd {
+    power_command(0x1fff, true, false)
+}
+
+fn power_command(mask: u16, on: bool, force: bool) -> Cmd {
     let word = mask | ((on as u16) << 13) | ((force as u16) << 14);
     let action = if on { "on" } else { "off" };
     let suffix = if force { " force" } else { "" };
     cmd(format!("pwr_en {action} 0x{mask:x}{suffix}"), 1, 3, word.to_le_bytes().to_vec(),
-        15 * (1 + u64::from(select.count_ones())))
+        15 * (1 + u64::from(mask.count_ones())))
 }
 
 pub fn uvc_capture(camera: u8, id: u32) -> Cmd {
@@ -1030,11 +1055,24 @@ pub fn dec_sys_info(p: &[u8]) -> Option<[BoardInfo; 3]> {
     Some([rec(0), rec(1), rec(2)])
 }
 
+pub fn ir_profile_reason(state: u8) -> &'static str {
+    let fault = state & 7 == 4;
+    match (state >> 3) & 15 {
+        0 => "None", 1 => "Config", 2 => "Owner", 3 => "Camera",
+        4 => "Stale feedback", 5 => "Overtemp", 6 => "Rise limit",
+        7 => "IR service", 8 => "Monitor off",
+        9 => if fault { "EXP power unavailable" } else { "Enabling EXP power" },
+        10 => if fault { "I2C buffer unavailable" } else { "Enabling I2C buffer" },
+        11 => if fault { "Camera busy timeout" } else { "Waiting for camera" },
+        12 => if fault { "Camera init failed" } else { "Initializing camera" },
+        13 => "Monitor setup failed", _ => "Unknown",
+    }
+}
+
 /// `thm_stat`: heater 0-3 then IR 0-1, bit 7 running, bits 0-6 duty %.
 pub fn dec_thm_stat(p: &[u8]) -> Option<[(bool, u8); 6]> {
     if p.len() != 8
-        || p[6] != 0
-        || p[7] != 0
+        || p[6..].iter().any(|&v| v != 0xff && ((v & 7)>4 || ((v>>3)&15)>13))
         || p[..6]
             .iter()
             .enumerate().any(|(i,v)| v & 0x7f > 100 || i < 4 && v & 0x80 != 0 && v & 0x7f == 0)
@@ -1268,6 +1306,9 @@ mod tests {
 
     #[test]
     fn builders_match_console_text() {
+        let all = system_power_on();
+        assert_eq!((all.ty, all.addr, all.payload.as_slice()), (1, 3, &[0xff, 0x3f][..]));
+        assert_eq!(all.text, "pwr_en on 0x1fff");
         let c = pwr_en(Board::Obc, 2, true, false);
         assert_eq!(c.text, "pwr_en on 0x4");
         assert_eq!(c.payload, vec![4, 32]);
@@ -1542,7 +1583,7 @@ mod power_thermal_v12_tests {
         assert_eq!(v[4], (true, 10));
         assert!(dec_thm_stat(&p[..6]).is_none());
         let mut bad = p;
-        bad[6] = 1;
+        bad[6] = 5;
         assert!(dec_thm_stat(&bad).is_none());
         let mut bad = p;
         bad[0] = 0x80;

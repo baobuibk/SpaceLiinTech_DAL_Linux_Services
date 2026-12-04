@@ -1,9 +1,11 @@
+import fcntl
 import importlib.util
 import json
 import struct
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +16,29 @@ spec.loader.exec_module(cam)
 
 
 class CameraTests(unittest.TestCase):
+    def test_self_test_waits_for_lock_and_restores_route_after_capture_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = {"sel_usb_sw0": "0", "sel_usb_sw1": "1",
+                        "en_switch_usb": "0", "usb_1_pwr_en": "0"}
+            for pin, value in original.items():
+                (root / pin).mkdir()
+                (root / pin / "brightness").write_text(value)
+            with (root / "lock").open("a") as owner, (root / "lock").open("a") as client:
+                fcntl.flock(owner, fcntl.LOCK_EX)
+                release = threading.Timer(0.1, lambda: fcntl.flock(owner, fcntl.LOCK_UN))
+                release.start()
+                with patch.object(cam, "LEDS", root), self.assertRaisesRegex(RuntimeError, "capture failed"):
+                    with cam.camera_session(client, 1, True):
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        for pin in original:
+                            cam.led(pin, 1)
+                        raise RuntimeError("capture failed")
+                release.join()
+                for pin, value in original.items():
+                    self.assertEqual((root / pin / "brightness").read_text().strip(), value)
+
     def test_manual_params_set_modes_before_absolute_values_and_read_back(self):
         listing = """auto_exposure 0x009a0901 (menu) : value=3
             1: Manual Mode
@@ -222,7 +247,7 @@ class CameraTests(unittest.TestCase):
                 if args[-1] == "--set-parm=30":
                     return ""
                 if args[-1] == "--get-parm":
-                    return "Frames per second: 30.000 (30/1)"
+                    return "Frames per second: 60.000 (60/1)"
                 if args[-1] == "--get-fmt-video":
                     return "Width/Height : 1920/1080\nPixel Format : 'MJPG'"
                 path = next(x.split("=", 1)[1] for x in args
@@ -231,6 +256,9 @@ class CameraTests(unittest.TestCase):
                 return ""
 
             with patch.object(cam, "configure_format"), patch.object(cam, "run", stream):
+                profile = cam.mode_profile(bytes([1, 1]) + bytes(30))
+                with self.assertRaisesRegex(RuntimeError, "camera reports 60/1"):
+                    cam.uvc_readback("/dev/video2", 1, profile)
                 cam.capture("/dev/video2", output, 1920, 1080, 1)
                 self.assertEqual(output.read_bytes(), b"\xff\xd8test\xff\xd9")
                 with self.assertRaises(FileExistsError):

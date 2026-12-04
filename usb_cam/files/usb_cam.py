@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Select a DAL USB camera and capture one MJPEG frame."""
 import argparse
+from contextlib import contextmanager
 from functools import lru_cache
 import fcntl
 import json
@@ -207,7 +208,7 @@ def uvc_apply(device, blob):
     return blob
 
 
-def uvc_readback(device, camera, requested):
+def uvc_readback(device, camera, requested, *, single_frame=False):
     """Return a verified profile. Unsupported fields cause the request to fail."""
     blob = bytearray(requested)
     mask = uvc_decode(blob)
@@ -224,7 +225,10 @@ def uvc_readback(device, camera, requested):
         num, den = read_fps(device)
         expected_num, expected_den = struct.unpack_from("<HH", requested, 12)
         if num * expected_den != expected_num * den:
-            raise RuntimeError(f"Requested {expected_num}/{expected_den} fps, camera reports {num}/{den}")
+            message = f"Requested {expected_num}/{expected_den} fps, camera reports {num}/{den}"
+            if not single_frame:
+                raise RuntimeError(message)
+            print(f"usb_cam: {message}; continuing single-frame capture", file=sys.stderr)
         struct.pack_into("<HH", blob, 12, num, den)
     names = {4: "exposure_auto", 5: "exposure_absolute", 6: "gain",
              7: "focus_auto", 8: "focus_absolute", 9: "white_balance_automatic",
@@ -325,7 +329,7 @@ def configure_format(device, width, height):
 def capture(device, output, width, height, timeout, profile=None):
     effective = mode_profile(profile or bytes([1, 1]) + bytes(30), width, height)
     uvc_apply(device, effective)
-    uvc_readback(device, effective[0], effective)
+    uvc_readback(device, effective[0], effective, single_frame=True)
     fd, name = tempfile.mkstemp(prefix=".usb-cam-", dir=output.parent)
     os.close(fd)
     temporary = Path(name)
@@ -341,9 +345,40 @@ def capture(device, output, width, height, timeout, profile=None):
         temporary.unlink(missing_ok=True)
 
 
+@contextmanager
+def camera_session(lock, camera, self_test):
+    def acquire():
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+
+    if self_test:
+        wait_for(acquire, 60, "USB camera lock still busy after 60 s")
+    elif not acquire():
+        raise RuntimeError("Another usb_cam process is running")
+
+    if not self_test:
+        yield
+        return
+    power = f"usb_{camera}_pwr_en"
+    pins = ("sel_usb_sw0", "sel_usb_sw1", power, "en_switch_usb")
+    previous = [(name, (LEDS / name / "brightness").read_text().strip()) for name in pins]
+    if any(value not in ("0", "1") for _, value in previous):
+        raise RuntimeError("Invalid USB switch or power state")
+    try:
+        yield
+    finally:
+        led("en_switch_usb", 1)
+        for name, value in previous:
+            led(name, value)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("camera", type=int, choices=range(1, 5))
+    parser.add_argument("--self-test", action="store_true", help="wait for camera access and restore routing and power after capture")
     parser.add_argument("--uvc-get", action="store_true", help="return current saved 32-byte configuration as hex")
     parser.add_argument("--uvc-set", metavar="HEX", help="apply and save a 32-byte configuration")
     parser.add_argument("-o", "--output", type=Path)
@@ -389,11 +424,7 @@ def main():
         if not os.access(LEDS / name / "brightness", os.W_OK):
             raise RuntimeError(f"Missing or unwritable LED control: {name}")
     os.environ["LC_ALL"] = "C"
-    with open("/run/usb-cam.lock", "a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise RuntimeError("Another usb_cam process is running")
+    with open("/run/usb-cam.lock", "a") as lock, camera_session(lock, args.camera, args.self_test):
         run("modprobe", "uvcvideo")
         # Break before make, and wait for the old device to disappear.
         led("en_switch_usb", 1)

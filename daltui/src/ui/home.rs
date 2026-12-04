@@ -1,89 +1,104 @@
-//! HOME tab: three side-by-side subsystem cards.
+//! SYSTEM tab: housekeeping, power, self-test and subsystem cards.
 
 use super::*;
 use crate::sim::Sim;
 
 pub fn draw(f: &mut Frame, st: &State, area: Rect) {
-    let split = Layout::vertical([Constraint::Length(4), Constraint::Min(0)]).split(area);
-    update_strip(f, st, split[0]);
-    let area = split[1];
-    let rects = if area.width >= 96 {
-        Layout::horizontal([Constraint::Ratio(1, 3); 3]).split(area)
+    let live = &st.sim.live;
+    let extra_note = live.self_test_summary.is_some() && !live.self_test_note.is_empty();
+    let split = Layout::vertical([
+        Constraint::Length(4),
+        Constraint::Length(3),
+        Constraint::Length(if live.self_test_summary.is_some() { 8 + u16::from(extra_note) } else { 4 }),
+        Constraint::Min(0),
+    ]).split(area);
+    housekeeping(f, st, split[0]);
+
+    let [power_status, power_control] = system_columns(split[1]);
+    let power = if live.power_supply_note.is_empty() {
+        "All 13 rails (OBC, EXP, PDU) · No request yet"
     } else {
-        Layout::vertical([Constraint::Ratio(1, 3); 3]).split(area)
+        &live.power_supply_note
+    };
+    let tone = if power.starts_with("13/13") { Color::Green }
+        else if power.starts_with("Power unconfirmed") { Color::Yellow }
+        else { Color::White };
+    panel(f, power_status, "Power Supply Status", STATUS_COLOR, vec![Line::from(txt(power.to_owned(), tone))]);
+    framed_panel(f, power_control, "Power Supply Control", control_color(st.home_sel == 2),
+        vec![system_button(st, 2, "Power Supply [ON]")]);
+
+    let [test_status, test_control] = system_columns(split[2]);
+    self_test_status(f, st, test_status);
+    framed_panel(f, test_control, "Self-test Control", control_color(matches!(st.home_sel, 3 | 4)),
+        vec![system_button(st, 3, "Run self-test [RUN]"), system_button(st, 4, "Read status [RUN]")]);
+    let area = split[3];
+    let rects = if area.width >= 96 {
+        system_thirds(area)
+    } else {
+        Layout::vertical([Constraint::Ratio(1, 3); 3]).areas(area)
     };
     for (i, sub) in Sub::ALL.into_iter().enumerate() {
         card(f, st, sub, rects[i]);
     }
 }
 
-/// Update Housekeeping selector and the UPDATE button.
-fn update_strip(f: &mut Frame, st: &State, area: Rect) {
+fn system_thirds(area: Rect) -> [Rect; 3] {
+    Layout::horizontal([Constraint::Ratio(1, 3); 3]).areas(area)
+}
+
+fn system_columns(area: Rect) -> [Rect; 2] {
+    let [first, second, control] = system_thirds(area);
+    [first.union(second), control]
+}
+
+fn system_button(st: &State, row: usize, label: &str) -> Line<'static> {
+    if st.home_sel == row {
+        Line::styled(format!("▶ {label}"), control_focus_style())
+    } else {
+        Line::styled(format!("  {label}"), Style::default().fg(Color::Green))
+    }
+}
+
+fn self_test_status(f: &mut Frame, st: &State, area: Rect) {
+    let live = &st.sim.live;
+    let mut lines = Vec::new();
+    if !live.self_test_note.is_empty() {
+        lines.push(Line::from(txt(live.self_test_note.clone(), Color::Yellow)));
+    }
+    if let Some(p) = &live.self_test_summary {
+        let field = |bytes: &[u8]| String::from_utf8_lossy(bytes.split(|&b| b == 0).next().unwrap_or_default()).into_owned();
+        let states = ["IDLE","RUN","PASS","FAIL","INCOMPLETE"];
+        let csv = ["none","writing","saved","write failed"];
+        let state_color = match p[1] {
+            1 => Color::Magenta, 2 => Color::Indexed(153), 3 => Color::Red,
+            4 => Color::Yellow, _ => Color::White,
+        };
+        lines.push(Line::from(vec![
+            txt(states[p[1] as usize].to_owned(), state_color),
+            Span::raw(format!("  {} {}", ["","OBC","EXP","PDU"][p[2] as usize], field(&p[69..89]))),
+        ]));
+        lines.push(Line::raw(format!("CSV  {} {}", field(&p[48..68]), csv[p[68] as usize])));
+        lines.push(Line::raw("Board  Done   OK Fail Miss Block Unsup"));
+        for (board, r) in ["OBC","EXP","PDU"].iter().zip(p[12..36].chunks_exact(8)) {
+            lines.push(Line::raw(format!("{board}   {:>2}/{:<2}  {:>2} {:>4} {:>4} {:>5} {:>5}",
+                r[1], r[0], r[2], r[3], r[4], r[5], r[6])));
+        }
+    } else if lines.is_empty() {
+        lines.push(Line::raw("No self-test status received"));
+    }
+    framed_panel(f, area, "Self-test Status", STATUS_COLOR, lines);
+}
+
+fn housekeeping(f: &mut Frame, st: &State, area: Rect) {
     let l = &st.sim.live;
     let live = l.mode != crate::link::Mode::Sim;
-    let mark = |row: usize| {
-        if st.home_sel == row {
-            Span::styled("▶", Style::default().fg(Color::Yellow))
-        } else {
-            Span::raw(" ")
-        }
-    };
-    let name = |row: usize, t: &str| {
-        Span::styled(
-            format!(" {t:<20}"),
-            if st.home_sel == row {
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                lbl()
-            },
-        )
-    };
-    let pick = |on: bool, t: &str| {
-        let style = if on {
-            Style::default()
-                .bg(Color::Green)
-                .fg(Color::Black)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            dim()
-        };
-        Span::styled(format!(" {t} "), style)
-    };
-    let mut row0 = vec![
-        mark(0),
-        name(0, "Update Housekeeping"),
-        pick(l.auto && !l.control_only, "AUTO"),
-        Span::raw(" "),
-        pick(!l.auto && !l.control_only, "MANUAL"),
-    ];
-    row0.push(txt(
-        if l.control_only {
-            "   CONTROL ONLY: no automatic reads".into()
-        } else if l.auto {
-            format!("   every {:.1} s", l.poll_every)
-        } else {
-            "   nothing is sent until UPDATE".into()
-        },
-        Color::DarkGray,
-    ));
-
-    let button = if !live || l.auto || l.control_only {
-        Span::styled(" UPDATE ", dim())
-    } else if l.round.is_some() || l.update_req {
-        Span::styled(
-            " UPDATE ",
-            Style::default().bg(Color::Yellow).fg(Color::Black),
-        )
+    let [status_area, control_area] = system_columns(area);
+    let mode = if l.control_only {
+        "CONTROL ONLY".to_owned()
+    } else if l.auto {
+        format!("AUTO · every {:.1} s", l.poll_every)
     } else {
-        Span::styled(
-            " UPDATE ",
-            Style::default()
-                .bg(Color::Cyan)
-                .fg(Color::Black)
-                .add_modifier(Modifier::BOLD),
-        )
+        "MANUAL · update on request".to_owned()
     };
     let status = if l.control_only && live {
         txt("operator commands only".to_string(), Color::DarkGray)
@@ -115,19 +130,20 @@ fn update_strip(f: &mut Frame, st: &State, area: Rect) {
     } else {
         txt("no update yet".to_string(), Color::DarkGray)
     };
-    let row1 = vec![
-        mark(1),
-        name(1, "Request now"),
-        button,
-        txt("   ".to_string(), Color::Gray),
-        status,
-    ];
-    control_panel(
-        f,
-        area,
-        "Housekeeping",
-        vec![Line::from(row0), Line::from(row1)],
-    );
+    panel(f, status_area, "Housekeeping Status", STATUS_COLOR,
+        vec![Line::raw(mode), Line::from(status)]);
+    let mode_control = if l.control_only {
+        Line::styled(if st.home_sel == 0 { "▶ AUTO / MANUAL" } else { "  AUTO / MANUAL" }, dim())
+    } else {
+        system_button(st, 0, if l.auto { "[AUTO] / MANUAL" } else { "AUTO / [MANUAL]" })
+    };
+    let update = if !live || l.auto || l.control_only {
+        Line::styled(if st.home_sel == 1 { "▶ UPDATE" } else { "  UPDATE" }, dim())
+    } else {
+        system_button(st, 1, "UPDATE")
+    };
+    framed_panel(f, control_area, "Housekeeping Control", control_color(st.home_sel < 2),
+        vec![mode_control, update]);
 }
 
 fn card(f: &mut Frame, st: &State, sub: Sub, area: Rect) {
@@ -179,7 +195,7 @@ fn obc(s: &Sim) -> Vec<Line<'static>> {
             ],
         ),
         kv1("Uptime", 9, fmt_uptime(o.uptime), Color::White),
-        kv1("Boots", 9, o.boot_count.to_string(), Color::White),
+        kv1("Boots", 9, o.boot_count.map_or_else(|| "n/a".into(), |n| n.to_string()), Color::White),
         bar_line("CPU", o.cpu_pct, 12, ""),
         bar_line("Memory", o.mem_pct, 12, ""),
         Line::raw(""),
@@ -406,4 +422,48 @@ fn pdu(s: &Sim) -> Vec<Line<'static>> {
     ));
     l.push(kv1("Last evt", 9, d.last_event.clone(), Color::White));
     l
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+
+    #[test]
+    fn system_summary_and_controls_fit_side_by_side() {
+        let mut state = State::new();
+        state.home_sel = 4;
+        let mut summary = [0; 96];
+        summary[1] = 4;
+        summary[48..62].copy_from_slice(b"ST00000012.csv");
+        summary[68] = 2;
+        state.sim.live.self_test_summary = Some(summary);
+        state.sim.live.power_supply_note = "13/13 rails confirmed ON".into();
+        for width in [80, 96, 101, 120, 181] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            terminal.draw(|f| draw(f, &state, f.area())).unwrap();
+            let buffer = terminal.backend().buffer();
+            let [status, control] = system_columns(buffer.area);
+            let contents = |area: Rect| (0..24).map(|y|
+                (area.x..area.right()).map(|x| buffer[(x,y)].symbol()).collect::<String>()
+            ).collect::<Vec<_>>().join("\n");
+            let left = contents(status);
+            let right = contents(control);
+            assert!(control.width.abs_diff(width / 3) <= 1);
+            if width >= 96 {
+                let pdu = buffer.content().chunks(width as usize)
+                    .find(|row| row[control.x as usize..].iter().map(|cell| cell.symbol())
+                          .collect::<String>().starts_with("┌ PDU "));
+                assert!(pdu.is_some(), "PDU alignment at {width}");
+            }
+            for text in ["Housekeeping Status", "Power Supply Status", "13/13 rails confirmed ON", "Self-test Status",
+                         "INCOMPLETE", "ST00000012.csv saved", "Unsup", "PDU"] {
+                assert!(left.contains(text), "{width}: {text}");
+            }
+            for text in ["Housekeeping Control", "AUTO", "MANUAL", "UPDATE", "Power Supply Control", "Power Supply [ON]", "Self-test Control",
+                         "Run self-test [RUN]", "▶ Read status [RUN]"] {
+                assert!(right.contains(text), "{width}: {text}");
+            }
+        }
+    }
 }

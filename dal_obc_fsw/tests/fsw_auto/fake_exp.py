@@ -158,6 +158,15 @@ class ExpModel:
             return self.pi_command(command)
         if command.startswith("camera_"):
             return self.camera_command(command)
+        parts = command.split()
+        if len(parts) == 3 and re.fullmatch(r"[0-9a-f]{8}", parts[2]):
+            verb, data, tag = parts
+            if verb == "thp_wire_cfg":
+                reply = self("thp_wire_cfg " + data)
+                return reply + " " + tag if reply.startswith("THP_CFG ") else reply
+            if verb == "thp_wire_ctl":
+                reply = self.thermal.ctl(data, self.power["exp12v"])
+                return f"IR_ACK {data} {tag} {int(not reply.startswith('THP_CTL '))}"
         if command.startswith("thp_wire_cfg "):
             return self.thermal.handle(command.split(" ", 1)[1])
         if command.startswith("thp_wire_ctl "):
@@ -215,7 +224,8 @@ class ExpModel:
             elif words[0]!="ir_temp_status":return "ERROR IR_PI INVALID"
             target,cutoff,maximum,kp,ki,timeout,slew=c.get("pi_config",(0,0,0,0,0,0,0))
             x,y=c.get("pi_point",(0,0));phase=c.get("pi_phase",0)
-            return (f"IR_PI_CONFIG channel={channel} configured={int('pi_config' in c)} feedback=MONITOR_POINT x={x} y={y} target_cC={target} cutoff_cC={cutoff} max_pct={maximum} kp_milli={round(kp*1000)} ki_milli={round(ki*1000)} timeout_ms={timeout*1000} slew_pct_s={slew}\r\n"
+            return (f"IR_TEMP channel={channel} configured={int(self.thermal.ir[channel] is not None)} phase={self.thermal.ir_phase[channel]} reason={self.thermal.ir_reason[channel]}\r\n"
+                    f"IR_PI_CONFIG channel={channel} configured={int('pi_config' in c)} feedback=MONITOR_POINT x={x} y={y} target_cC={target} cutoff_cC={cutoff} max_pct={maximum} kp_milli={round(kp*1000)} ki_milli={round(ki*1000)} timeout_ms={timeout*1000} slew_pct_s={slew}\r\n"
                     f"IR_PI_SAMPLE channel={channel} phase={phase} reason=NONE valid=0 point_cC=0 point_x={x} point_y={y} min_cC=0 max_cC=0 min_x=0 min_y=0 monitor_seq=0 sample_ms=0 requested_pct=0 applied_pct=0")
         except (ValueError,IndexError):return "ERROR IR_PI INVALID"
 

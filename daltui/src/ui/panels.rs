@@ -175,7 +175,7 @@ fn obc(s: &Sim, rail_line: RailFn) -> (Vec<Panel>, Vec<Panel>) {
             }],
         ),
         kv1("Uptime", 10, fmt_uptime(o.uptime), Color::White),
-        kv1("Boot count", 10, o.boot_count.to_string(), Color::White),
+        kv1("Boot count", 10, o.boot_count.map_or_else(|| "n/a".into(), |n| n.to_string()), Color::White),
         kv1("RTC", 10, civil(s.rtc_now()), Color::White),
         kv1(
             "HK age",
@@ -503,11 +503,15 @@ fn exp_camera(s: &Sim, content_width: usize) -> (Vec<Panel>, Vec<Panel>) {
         let point = confirmed
             .map(|p| (p.x, p.y))
             .or_else(|| actual_point.map(|(_, x, y)| (x as i32, y as i32)));
-        let reference = actual_point
+        let reference = if c.profile_state.is_some_and(|v| matches!(v & 7, 1..=3)) {
+            c.profile_sample.map(|(_, _, temperature)| temperature)
+        } else { actual_point
             .filter(|(_, x, y)| point == Some((*x as i32, *y as i32)))
             .map(|(t, _, _)| t)
-            .or_else(|| confirmed.and_then(|p| p.reference));
+            .or_else(|| confirmed.and_then(|p| p.reference)) };
         let (pi_text, pi_color) = match pi {
+            _ if s.live.mode != crate::link::Mode::Sim && c.profile_state.is_none() =>
+                ("Waiting for EXP status".into(), Color::Magenta),
             Some(p) if p.phase == 4 => (format!("FAULT {}", p.reason), Color::Red),
             Some(p) if s.live.mode != crate::link::Mode::Sim => (format!("{} / reason {}", ["STOP", "START", "WAIT", "RUN", "FAULT"][p.phase.min(4) as usize], p.reason), Color::White),
             _ if monitor_color == Color::Red => (monitor_status.clone(), Color::Red),

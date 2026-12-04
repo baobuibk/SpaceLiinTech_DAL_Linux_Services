@@ -265,9 +265,9 @@ static void scan_add_file(uint8_t type, const char *relpath, const char *name,
     ++*stored;
 }
 
-static const char *const source_dirs[3][4] = {
-    {"logs/hk", NULL},
-    {"images/usb", "images/mipi", "images/exp", NULL},
+static const char *const source_dirs[3][5] = {
+    {"self_test", "logs/hk", NULL},
+    {"images/usb", "images/mipi", "images/exp", "self_test", NULL},
     {"logs/lwl", "logs/pc", NULL}
 };
 
@@ -281,6 +281,10 @@ static void scan_source(uint8_t type, const char *folder, uint32_t *seen)
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL) {
         if (ent->d_name[0] == '.' || strlen(ent->d_name) >= BEE_DAL_FILES_NAME_MAX) continue;
+        if (strcmp(folder, "self_test") == 0) {
+            const char *ext = strrchr(ent->d_name, '.');
+            if (!ext || strcmp(ext, type == 0 ? ".csv" : ".jpg") != 0) continue;
+        }
         char relative[BEE_DAL_FILES_REL_PATH_MAX];
         if (snprintf(relative, sizeof(relative), "%s/%s", folder, ent->d_name) >=
             (int)sizeof(relative)) continue;

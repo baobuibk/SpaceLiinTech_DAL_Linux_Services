@@ -3,7 +3,7 @@
 #include "services/flight_console_service.h"
 #include "services/bee_dal_tmtc_service.h"
 #include "services/gui_state.h"
-#include "services/sys_info_wire.h"
+#include "services/self_test.h"
 #include "services/fluid_wire.h"
 #include "services/exp_csp_service.h"
 #include "services/port_config.h"
@@ -242,8 +242,10 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         *type = 1; *addr = 0;
         char *action = token(&save);
         if (action) {
-            if (strcmp(action, "self_test") || token(&save)) return -1;
-            payload[0] = 1; *length = 1;
+            if (strcmp(action, "self_test")) return -1;
+            char *op = token(&save);
+            if (op && (strcmp(op, "status") || token(&save))) return -1;
+            payload[0] = op ? 2 : 1; *length = 1;
         }
     }
     else if (!strcmp(cmd, "sys_rtc_cfg")) {
@@ -380,6 +382,13 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
     else if (!strcmp(cmd,"thm_ctl")) {
         char *kind=token(&save),*channel=token(&save),*action=token(&save);
         if (!kind || !channel || !action) return -1;
+        if (!strcasecmp(kind,"profile")) {
+            if (number(channel,2,&a) || !a || token(&save) ||
+                (strcmp(action,"start") && strcmp(action,"stop"))) return -1;
+            *type=1;*addr=0x14;*length=8;memset(payload,0,8);
+            payload[0]=3;payload[1]=a;payload[2]=!strcmp(action,"start");
+            return 0;
+        }
         unsigned board=!strcasecmp(kind,"heater") ? 0u : !strcasecmp(kind,"ir") ? 1u : 2u;
         if (board>1u || number(channel,board?2:4,&a) || !a) return -1;
         *type=1;*addr=0x14;*length=8;
@@ -833,6 +842,21 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         if (kind && !strcasecmp(kind,"get") && !token(&save)) return 0;
         if (!kind) return -1;
         char *index=token(&save),*action=token(&save);
+        if (!strcasecmp(kind,"profile")) {
+            if (!action || number(index,2,&a) || !a) return -1;
+            *length=32;memset(payload,0,32);payload[1]=a;
+            if (!strcmp(action,"sample")) {payload[0]=3;payload[2]=1;return token(&save)?-1:0;}
+            if (!strcmp(action,"get")) {payload[0]=3;return token(&save)?-1:0;}
+            if (strcmp(action,"set")) return -1;
+            payload[0]=0xa3;payload[3]=a-1;payload[6]=payload[7]=1;
+            payload[12]=0xff;payload[13]=0x7f;
+            if (thp_u8_arg(&save,payload,4,31) || thp_u8_arg(&save,payload,5,23) ||
+                thp_i16_arg(&save,payload,8,-32768,32766) || thp_i16_arg(&save,payload,10,-32767,32767) ||
+                thp_u16_arg(&save,payload,16,2000,60000) || thp_u8_arg(&save,payload,18,100) ||
+                thp_u8_arg(&save,payload,19,100) || thp_gain_arg(&save,payload,20) ||
+                thp_gain_arg(&save,payload,24) || token(&save)) return -1;
+            return 0;
+        }
         if (!action || strcasecmp(action,"set")) return -1;
         bool heater=!strcasecmp(kind,"heater");
         if ((!heater && strcasecmp(kind,"ir")) || number(index,heater?4:2,&a) || !a) return -1;
@@ -1052,6 +1076,19 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
         append(info, sizeof(info), &used, "uptime=%" PRIu32 "s", bee_dal_get_u32(reply->payload, &off));
     }
     else if (type == 1 && addr == 0 && reply->length == SYS_INFO_PAYLOAD_SIZE &&
+             reply->payload[0] == SELF_TEST_SCHEMA) {
+        const uint8_t *p = reply->payload;
+        const char *states[] = {"IDLE","RUN","PASS","FAIL","INCOMPLETE"};
+        append(info,sizeof(info),&used,"Self-test %s; CSV=%.20s state=%u",
+               p[1]<5?states[p[1]]:"UNKNOWN",(const char *)p+48,p[68]);
+        const char *names[] = {"OBC","EXP","PDU"};
+        for (unsigned i=0;i<3;i++) {
+            const uint8_t *r=p+12+8*i;
+            append(info,sizeof(info),&used," | %s %u/%u OK=%u FAIL=%u MISS=%u BLOCK=%u UNSUP=%u",
+                   names[i],r[1],r[0],r[2],r[3],r[4],r[5],r[6]);
+        }
+    }
+    else if (type == 1 && addr == 0 && reply->length == SYS_INFO_PAYLOAD_SIZE &&
              reply->payload[0] == SYS_INFO_SCHEMA && reply->payload[1] == 3) {
         static const char *names[] = {"PDU", "EXP", "OBC"};
         for (size_t i = 0; i < 3; ++i) {
@@ -1245,6 +1282,12 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
                    i?"\n":"",i<4?"heater":"ir",i<4?i+1:i-3,
                    value&0x80u ? "running" : "stopped",value&0x7fu);
         }
+        for (unsigned i=0;i<2;i++) {
+            uint8_t v=reply->payload[6+i];
+            if (v==0xff) append(info,sizeof(info),&used,"\nprofile%u unavailable",i+1);
+            else append(info,sizeof(info),&used,"\nprofile%u configured=%u phase=%u reason=%u",
+                        i+1,v>>7,v&7,(v>>3)&15);
+        }
     }
     else if (type==2 && addr==0x00 && reply->length==1) {
         static const char *const states[]={"standby","test","replace","circulation",
@@ -1405,6 +1448,18 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
             else append(info,sizeof(info),&used,"\nflow%u unavailable",i);
         }
     }
+    else if (type==1 && addr==0x13 && reply->length==32 && reply->payload[0]==3 && reply->payload[2]==1) {
+        const uint8_t *p=reply->payload;
+        size_t off=7;
+        append(info,sizeof(info),&used,"IR profile=%u phase=%u valid=%u point=(%u,%u) point_cC=%d",
+               p[1],p[3],p[4],p[5],p[6],(int32_t)bee_dal_get_u32(p,&off));
+    }
+    else if (type==1 && addr==0x13 && reply->length==32 && reply->payload[0]==3) {
+        const uint8_t *p=reply->payload;
+        append(info,sizeof(info),&used,"IR profile=%u camera=%u point=(%u,%u) target_cC=%d cutoff_cC=%d timeout_ms=%u max_duty=%u slew=%u",
+               p[1],p[3],p[4],p[5],(int16_t)(p[8]|p[9]<<8),(int16_t)(p[10]|p[11]<<8),
+               p[16]|p[17]<<8,p[18],p[19]);
+    }
     else if (type==1 && addr==0x13 && reply->length==32 && (reply->payload[0]==1 || reply->payload[0]==2)) {
         const uint8_t *p=reply->payload;
         for (unsigned i=0;i<4;i++) {
@@ -1472,7 +1527,7 @@ static void handle_client(int fd)
     char command[REQUEST_MAX + 1];
     snprintf(command, sizeof(command), "%s", cmd);
     if (!strcmp(cmd, "help")) {
-        const char *help = "ping | sys_info [self_test] | sys_rtc_cfg [epoch|now|rtc get|rtc set <epoch>|obc reboot|exp reset|pdu reset|pdu bootloader] | pwr_adj_cfg get|set <mV>\n"
+        const char *help = "ping | sys_info [self_test [status]] | sys_rtc_cfg [epoch|now|rtc get|rtc set <epoch>|obc reboot|exp reset|pdu reset|pdu bootloader] | pwr_adj_cfg get|set <mV>\n"
                            "pwr_en get|on <global_mask>|off <global_mask> [force] (ICD 01/03)\n"
                            "pwr_en <OBC|EXP|PDU> get | <output> on|off (ICD 01/03)\n"
                            "OBC outputs: AI_power FPGA_power USB1_power USB2_power USB3_power USB4_power MIPI1_power MIPI2_power\n"
@@ -1485,6 +1540,8 @@ static void handle_client(int fd)
                            "sen_stat all|temperature|bme|imu|flow (ICD v1.2)\n"
                            "uvc_cfg usb <1-4> set <setting> <value> | uvc_cfg mipi <1-2> <0-3> route <id> | uvc_cfg ir <0-1> set <model> <addr> <format> <hz> <emissivity_milli>\n"
                            "uvc_ctl <1|2|3|4> capture <request_id> | uvc_ctl mipi <1-2> <0-3> capture <id> | uvc_ctl ir <0-1> capture|init|buffer_on|buffer_off <id> | uvc_stat\n"
+                           "thm_cfg profile <1-2> get|sample|set <x> <y> <target_cC> <cutoff_cC> <timeout_ms> <max_duty> <slew> <kp> <ki>\n"
+                           "thm_ctl profile <1-2> start|stop\n"
                            "thm_cfg get | thm_cfg heater <1-4> set <field value ...> (max_duty, slew, max_on_ms: one or all)\n"
                            "thm_cfg ir <1-2> set <field value ...> (max_duty, duty, pwm_hz, on_ms: one or all)\n"
                            "thm_ctl heater <1-4> set <duty_pct> <duration_ms>|off\n"

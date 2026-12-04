@@ -45,7 +45,9 @@ typedef struct {
 
 static pthread_t worker;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t wake;
+static pthread_once_t wake_once = PTHREAD_ONCE_INIT;
+static int wake_init_rc;
 static bool running;
 static request_t queue[QUEUE_SIZE];
 static unsigned queue_head, queue_count;
@@ -69,6 +71,9 @@ static HkExpInventory inventory_state;
 static struct timespec icd_received;
 static bool icd_poll_ok;
 static HkExpIcdStatus icd_status;
+static bool icd_from_csp, ir_refresh;
+static unsigned ir_wait[2];
+static uint32_t ir_barrier_boot[2], ir_barrier_seq[2];
 static HkExpIdentity identity;
 static char identity_cache[256];
 static struct timespec identity_received;
@@ -77,6 +82,23 @@ static time_t identity_retry_at;
 static uint8_t flow_summary[2];
 static uint32_t flow_sample_age[2];
 static uint8_t rail_cache[3];
+
+static void init_wake(void)
+{
+    pthread_condattr_t attr;
+    wake_init_rc = pthread_condattr_init(&attr);
+    if (wake_init_rc) return;
+    wake_init_rc = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    if (!wake_init_rc) wake_init_rc = pthread_cond_init(&wake, &attr);
+    pthread_condattr_destroy(&attr);
+}
+
+static time_t monotonic_seconds(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec;
+}
 
 static void cache_snapshot(unsigned table, const char *json)
 {
@@ -271,6 +293,7 @@ static bool icd_fresh_locked(unsigned group)
     if (!icd_poll_ok || !icd_received.tv_sec ||
         age_ms < 0 || age_ms > 3000)
         return false;
+    if (group == 5) return true; /* Table-wide freshness */
     return group == 4 ? (icd_status.valid_mask & 0x10U) != 0 :
         group < 4 && (icd_status.valid_mask & (1U << group)) &&
         (uint32_t)(icd_status.tick_ms - icd_status.group_tick_ms[group]) <= 3000U;
@@ -290,6 +313,47 @@ int exp_csp_icd_status(unsigned group, uint8_t *output, size_t output_size)
     }
     pthread_mutex_unlock(&lock);
     return fresh ? 0 : -1;
+}
+
+static bool ir_available_locked(unsigned channel)
+{
+    return icd_from_csp && icd_status.layout_ver == 2 && !ir_wait[channel] &&
+           icd_status.profile[channel].state != 0xff;
+}
+
+int exp_csp_thermal_status(uint8_t out[8])
+{
+    pthread_mutex_lock(&lock);
+    bool ok = icd_fresh_locked(0);
+    if (ok) {
+        memcpy(out, icd_status.thm_stat, 6);
+        for (unsigned i = 0; i < 2; i++)
+            out[6+i] = ir_available_locked(i) ? icd_status.profile[i].state : 0xff;
+    }
+    pthread_mutex_unlock(&lock);
+    return ok ? 0 : -1;
+}
+
+int exp_csp_ir_profile(unsigned channel, HkIrProfile *out)
+{
+    if (channel >= 2 || !out) return -1;
+    pthread_mutex_lock(&lock);
+    bool ok = icd_fresh_locked(5) && ir_available_locked(channel);
+    if (ok) *out = icd_status.profile[channel];
+    pthread_mutex_unlock(&lock);
+    return ok ? 0 : -1;
+}
+
+void exp_csp_refresh_ir(unsigned channel)
+{
+    if (channel >= 2) return;
+    pthread_mutex_lock(&lock);
+    /* A getall already in flight may predate the command. Wait for the
+     * next distinct publication after the first reply observed here. */
+    ir_wait[channel] = 2;
+    ir_refresh = true;
+    pthread_cond_signal(&wake);
+    pthread_mutex_unlock(&lock);
 }
 
 static int parse_version(const char *text, uint8_t result[3])
@@ -338,7 +402,7 @@ static bool publish_identity(const HkExpIdentity *data)
         clock_gettime(CLOCK_MONOTONIC, &identity_received);
     }
     identity_refresh_needed = !valid;
-    identity_retry_at = valid ? 0 : time(NULL) + 5;
+    identity_retry_at = valid ? 0 : monotonic_seconds() + 5;
     pthread_mutex_unlock(&lock);
     return valid;
 }
@@ -367,6 +431,19 @@ static void publish_icd(const HkExpIcdStatus *d)
     if (icd_poll_ok) {
         if (icd_status.boot_id != d->boot_id || icd_status.seq != d->seq)
             clock_gettime(CLOCK_MONOTONIC, &icd_received);
+        icd_from_csp = !on_uart;
+        if (icd_from_csp && d->layout_ver == 2) {
+            for (unsigned i = 0; i < 2; i++) {
+                if (ir_wait[i] == 2) {
+                    ir_wait[i] = 1;
+                    ir_barrier_boot[i] = d->boot_id;
+                    ir_barrier_seq[i] = d->seq;
+                } else if (ir_wait[i] && (d->boot_id != ir_barrier_boot[i] ||
+                                          d->seq != ir_barrier_seq[i])) {
+                    ir_wait[i] = 0;
+                }
+            }
+        }
         icd_status = *d;
         strcpy(icd_cache, json);
         if (identity_valid && identity.boot_id != d->boot_id) {
@@ -589,13 +666,14 @@ static void *thread_main(void *unused)
     hk_csv_init(&flow_csv, csv_dir, "HK2", 5);
     printf("[EXP-FLOW] collecting cached flow samples to %s/HK2_YYYYMMDD.csv every 5 s\n", csv_dir);
     struct timespec next_poll = {0};
-    time_t last_csv = 0;
+    time_t last_csv_poll = 0;
     while (true) {
         request_t req;
         bool have_request = false;
         pthread_mutex_lock(&lock);
         for (;;) {
             if (!running) { pthread_mutex_unlock(&lock); hk_csv_close(&csv); hk_csv_close(&flow_csv); return NULL; }
+            if (ir_refresh) { ir_refresh = false; break; }
             if (queue_count) {
                 req = queue[queue_head];
                 queue_head = (queue_head + 1U) % QUEUE_SIZE;
@@ -605,16 +683,16 @@ static void *thread_main(void *unused)
                 break;
             }
             struct timespec now;
-            clock_gettime(CLOCK_REALTIME, &now);
+            clock_gettime(CLOCK_MONOTONIC, &now);
             if (now.tv_sec > next_poll.tv_sec ||
                 (now.tv_sec == next_poll.tv_sec && now.tv_nsec >= next_poll.tv_nsec)) break;
             pthread_cond_timedwait(&wake, &lock, &next_poll);
         }
         pthread_mutex_unlock(&lock);
         if (have_request) { process_request(&req); continue; }
-        clock_gettime(CLOCK_REALTIME, &next_poll);
+        clock_gettime(CLOCK_MONOTONIC, &next_poll);
         next_poll.tv_sec += 1;
-        time_t cycle_time = time(NULL);
+        time_t cycle_time = monotonic_seconds();
         if ((on_rs485 || on_uart) && cycle_time >= next_can_probe) {
             HkExpSensors probe;
             next_can_probe = cycle_time + 10;
@@ -676,7 +754,7 @@ static void *thread_main(void *unused)
         online = sensors_valid;
         pthread_mutex_lock(&lock);
         bool refresh_identity = identity_refresh_needed &&
-            time(NULL) >= identity_retry_at;
+            cycle_time >= identity_retry_at;
         pthread_mutex_unlock(&lock);
         if (online && refresh_identity) {
             HkExpIdentity fresh;
@@ -699,13 +777,13 @@ static void *thread_main(void *unused)
         publish_inventory(inventory_valid ? &inventory : NULL);
         publish_icd(icd_valid ? &icd : NULL);
         time_t wall = time(NULL);
-        if (wall - last_csv >= 5) {
+        if (cycle_time - last_csv_poll >= 5) {
             append_csv(&csv, sensors_valid ? &sensors : NULL, wall);
             append_flow_csv(&flow_csv, sensors_valid ? &sensors : NULL, wall);
-            last_csv = wall;
+            last_csv_poll = cycle_time;
         }
         struct timespec finished;
-        clock_gettime(CLOCK_REALTIME, &finished);
+        clock_gettime(CLOCK_MONOTONIC, &finished);
         if (finished.tv_sec > next_poll.tv_sec ||
             (finished.tv_sec == next_poll.tv_sec && finished.tv_nsec >= next_poll.tv_nsec)) {
             next_poll = finished;
@@ -716,6 +794,7 @@ static void *thread_main(void *unused)
 
 int exp_csp_service_start(void)
 {
+    if (pthread_once(&wake_once, init_wake) || wake_init_rc) return -1;
     pthread_mutex_lock(&lock);
     if (running) { pthread_mutex_unlock(&lock); return -1; }
     if (!strcmp(setting("DAL_EXP_CSP_ENABLE", "1"), "0")) {
@@ -777,6 +856,8 @@ int exp_csp_service_start(void)
     identity_cache[0] = '\0';
     sensor_poll_ok = thermal_poll_ok = inventory_poll_ok = icd_poll_ok = false;
     memset(&icd_status, 0, sizeof(icd_status));
+    memset(ir_wait, 0, sizeof(ir_wait));
+    ir_refresh = icd_from_csp = false;
     icd_received = thermal_received = (struct timespec){0};
     thermal_seq = thermal_tick = 0;
     identity_received = (struct timespec){0};

@@ -180,7 +180,7 @@ pub struct Obc {
     pub rs422_up: bool,
     pub rx_frames: u32,
     pub tx_frames: u32,
-    pub boot_count: u32,
+    pub boot_count: Option<u32>,
     pub uptime: f64,
     pub rtc_offset: i64,
     pub cpu_pct: f32,
@@ -426,8 +426,8 @@ pub struct IrPiDraft {
 impl Default for IrPiDraft {
     fn default() -> Self {
         Self {
-            x: 0,
-            y: 0,
+            x: 16,
+            y: 12,
             target: 40,
             cutoff: 60,
             max_duty: 25,
@@ -460,10 +460,30 @@ pub struct IrPiStatus {
     pub requested: u8,
     pub applied: u8,
 }
+impl IrPiStatus {
+    pub(crate) fn from_draft(p: &IrPiDraft) -> Self {
+        Self {
+            x: p.x,
+            y: p.y,
+            point_feedback: true,
+            configured: true,
+            target_centi: p.target * 100,
+            cutoff_centi: p.cutoff * 100,
+            max_duty: p.max_duty,
+            kp: p.kp,
+            ki: p.ki,
+            timeout_ms: p.timeout as u32 * 1000,
+            slew: p.slew,
+            ..IrPiStatus::default()
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub struct IrCamera {
     pub pi_draft: IrPiDraft,
     pub pi_status: Option<IrPiStatus>,
+    pub profile_sample: Option<(u8,u8,i32)>,
+    pub profile_state: Option<u8>,
     pub pi_watch: bool,
     pub model: usize,
     pub address: i32,
@@ -525,6 +545,8 @@ impl Default for IrCamera {
         Self {
             pi_draft: IrPiDraft::default(),
             pi_status: None,
+            profile_sample: None,
+            profile_state: None,
             pi_watch: false,
             model: 0,
             address: 0x33,
@@ -681,7 +703,7 @@ impl Sim {
             rs422_up: true,
             rx_frames: 0,
             tx_frames: 0,
-            boot_count: 7,
+            boot_count: Some(7),
             uptime: 4_000.0,
             rtc_offset: 0,
             cpu_pct: 12.0,
@@ -1126,6 +1148,12 @@ impl Sim {
         }
 
         if e.link {
+            for (i, camera) in e.camera.iter_mut().enumerate() {
+                if let Some(pi) = camera.pi_status.as_mut().filter(|p| p.phase == 2) {
+                    pi.reference = Some(2400 + i as i32 * 100 + pi.x * 4 + pi.y * 2);
+                    pi.phase = 3;
+                }
+            }
             for i in 0..4 {
                 if e.ht_manual_left[i] > 0.0 {
                     e.ht_manual_left[i] = (e.ht_manual_left[i] - dt).max(0.0);
@@ -2405,50 +2433,37 @@ impl Sim {
                 self.exp.camera[i].result = "OK".into();
                 self.log(Sub::Exp, Level::Ok, format!("camera_init {i}: ready"));
             }
-            "exp.cam_pi_set" => {
+            "exp.cam_pi_set" | "exp.profile_set" => {
                 let c = &mut self.exp.camera[self.exp.cam_sel];
                 let p = &c.pi_draft;
                 if p.target >= p.cutoff || p.kp == 0 && p.ki == 0 {
                     return self.log(Sub::Exp, Level::Err, "invalid PI settings");
                 }
-                c.pi_status = Some(IrPiStatus {
-                    x: p.x,
-                    y: p.y,
-                    point_feedback: true,
-                    configured: true,
-                    target_centi: p.target * 100,
-                    cutoff_centi: p.cutoff * 100,
-                    max_duty: p.max_duty,
-                    kp: p.kp,
-                    ki: p.ki,
-                    timeout_ms: p.timeout as u32 * 1000,
-                    slew: p.slew,
-                    ..IrPiStatus::default()
-                });
+                c.pi_status = Some(IrPiStatus::from_draft(p));
             }
-            "exp.cam_pi_start" => {
+            "exp.cam_pi_start" | "exp.profile_start" => {
+                self.exp.exp12v = true;
                 let c = &mut self.exp.camera[self.exp.cam_sel];
-                if !c.initialized || !c.pi_status.as_ref().is_some_and(|s| s.configured) {
-                    return self.log(
-                        Sub::Exp,
-                        Level::Warn,
-                        "initialize camera and Set PI config first",
-                    );
+                c.buffer_enabled = Some(true);
+                c.initialized = true;
+                let profile = c.pi_status.get_or_insert_with(|| IrPiStatus::from_draft(&IrPiDraft::default()));
+                if !matches!(profile.phase, 1..=3) {
+                    profile.phase = 2;
                 }
-                c.pi_status.as_mut().unwrap().phase = 2;
                 c.monitor_enabled = Some(true);
                 c.pi_watch = true;
             }
-            "exp.cam_pi_stop" => {
+            "exp.cam_pi_stop" | "exp.profile_stop" => {
                 let c = &mut self.exp.camera[self.exp.cam_sel];
                 if let Some(s) = c.pi_status.as_mut() {
                     s.phase = 0;
+                    s.reference = None;
                     s.applied = 0;
                     s.requested = 0;
                 }
                 c.pi_watch = false;
             }
-            "exp.cam_pi_status" => {}
+            "exp.cam_pi_status" | "exp.profile_read" => {}
             "exp.cam_monitor_interval_set" => {
                 let i = self.exp.cam_sel;
                 let seconds = self.exp.camera[i].monitor_interval_s.clamp(1, 3600);
@@ -2567,11 +2582,9 @@ impl Sim {
                     );
                 }
                 self.obc.led_pwm = self.obc.usb_led_pwm[cam];
-                let path = format!(
-                    "/home/bee/data/images/usb/USB{}_{:08}.jpg",
-                    cam,
-                    self.obc.rx_frames.max(1)
-                );
+                let utc = civil(unix_now() + self.obc.rtc_offset);
+                let stamp: String = utc[5..].chars().filter(char::is_ascii_digit).collect();
+                let path = format!("/home/bee/data/images/usb/USB{cam}_{stamp}.jpg");
                 let sh = &mut self.obc.usb_shot[cam];
                 *sh = Shot {
                     state: ShotState::Capturing,
@@ -2597,10 +2610,9 @@ impl Sim {
                 let (c, sn) = (self.obc.mipi_sel, self.obc.mipi_sensor[self.obc.mipi_sel]);
                 self.obc.mipi[c] = true;
                 self.obc.mipi_route = Some((c, sn));
-                let path = format!(
-                    "/home/bee/data/images/mipi/M{c}{sn}_{:06}.png",
-                    (self.obc.rx_frames % 999_999) + 1
-                );
+                let utc = civil(unix_now() + self.obc.rtc_offset);
+                let stamp: String = utc[5..].chars().filter(char::is_ascii_digit).collect();
+                let path = format!("/home/bee/data/images/mipi/M{c}{sn}_{stamp}.png");
                 self.obc.mipi_shot = Shot {
                     state: ShotState::Capturing,
                     path: path.clone(),
@@ -2623,7 +2635,7 @@ impl Sim {
             }
             "obc.reboot" => {
                 let o = &mut self.obc;
-                o.boot_count += 1;
+                o.boot_count = o.boot_count.map(|count| count.wrapping_add(1));
                 o.uptime = 0.0;
                 o.usb = [false; 4];
                 o.mipi = [false; 2];

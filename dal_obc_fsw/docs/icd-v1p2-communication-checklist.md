@@ -99,7 +99,7 @@ opaque payload semantics remain subject to the findings elsewhere on this page.
 | Address | Command | PDF TC | PDF success TM | Printed PDF pages | Result / implementation evidence |
 | --- | --- | ---: | ---: | --- | --- |
 | `00/00` | [ping](icd1.2.md#cmd-00-00) | 0 | ACK4 | 12 | PASS envelope; `handle_ping` |
-| `01/00` | [sys_info](icd1.2.md#cmd-01-00) | 0/1 | 96 | 12 | PASS envelope; self-test `01` is identity/connectivity only, not a comprehensive hardware diagnostic |
+| `01/00` | [sys_info](icd1.2.md#cmd-01-00) | 0/1 | 96 | 12 | PASS simulated start, status, 96-byte summary, CSV and HK download; hardware verification pending |
 | `01/01` | [sys_rtc_cfg](icd1.2.md#cmd-01-01) | 0/4 | 4 | 13 | PASS for PDF RTC requests. DAL also accepts the [8-byte object/action extension](icd1.2.md#cmd-01-01-payload). Reset dispatch tested with simulated OBC, EXP and PDU |
 | `01/02` | [pwr_adj_cfg](icd1.2.md#cmd-01-02) | 0/8 | 8 | 13–14 | PASS envelope; `handle_pwr_adj_cfg`; DAL mV setpoint schema |
 | `01/03` | [pwr_en](icd1.2.md#cmd-01-03) | 0/2 | 2 | 14 | PASS envelope; `handle_power_en`; DAL global rail mask/validity |
@@ -111,7 +111,7 @@ opaque payload semantics remain subject to the findings elsewhere on this page.
 | `01/12` | [uvc_stat](icd1.2.md#cmd-01-12) | 0 | **6** | 17–18 | PASS envelope; USB states in bytes 0–1, MIPI in 2–3, IR0/IR1 in 4/5 |
 | `01/13` | [thm_cfg](icd1.2.md#cmd-01-13) | 0/32 | 32 | 18 | PASS envelope; heater limits and per-channel IR duty, ceiling, PWM and ON time |
 | `01/14` | [thm_ctl](icd1.2.md#cmd-01-14) | 8 | ACK4 | 18–19 | PASS envelope; manual heater control and IR preset ON/OFF |
-| `01/15` | [thm_stat](icd1.2.md#cmd-01-15) | 0 | **8** | 19 | PASS envelope; 6 channel bytes + 2 reserved zero bytes; CRC at wire offset **13** |
+| `01/15` | [thm_stat](icd1.2.md#cmd-01-15) | 0 | **8** | 19 | PASS envelope; 6 channel bytes + 2 IR profile states; CRC at wire offset **13** |
 | `01/16` | [fld_cfg](icd1.2.md#cmd-01-16) | 0/32 | 32 | 19–20 | PASS envelope; DAL paged JSON/config operations; native empty GET reads first page only |
 | `01/17` | [fld_ctl](icd1.2.md#cmd-01-17) | 8 | ACK4 | 20 | PASS envelope; native ACK contains uptime even when EXP returns a pump ticket |
 | `01/18` | [fld_stat](icd1.2.md#cmd-01-18) | 0 | 16 | 20–21 | PASS envelope; CSP cache or UART cached fallback |

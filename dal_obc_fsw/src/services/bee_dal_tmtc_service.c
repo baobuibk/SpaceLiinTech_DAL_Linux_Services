@@ -15,7 +15,7 @@
 #include "services/sensor_stat.h"
 #include "services/sensor_cfg.h"
 #include "services/uvc_capture.h"
-#include "services/sys_info_wire.h"
+#include "services/self_test.h"
 #include "services/fluid_wire.h"
 #include "services/flow_wire.h"
 #include "services/exp_csp_service.h"
@@ -262,7 +262,13 @@ static void handle_ping(const bee_dal_tc_frame_t *f)
 
 static void handle_sys_info(const bee_dal_tc_frame_t *f)
 {
-    if (f->length != 0 && (f->length != 1 || f->payload[0] != 1)) {
+    if (f->length == 1 && (f->payload[0] == 1 || f->payload[0] == 2)) {
+        uint8_t summary[SYS_INFO_PAYLOAD_SIZE];
+        self_test_request(f->payload[0] == 1, summary);
+        send_ack(f, summary, sizeof(summary));
+        return;
+    }
+    if (f->length) {
         send_err(BEE_DAL_ERR_TC_INVALID); return;
     }
     uint8_t payload[SYS_INFO_PAYLOAD_SIZE] = {0};
@@ -307,8 +313,6 @@ static void handle_sys_info(const bee_dal_tc_frame_t *f)
     obc[6] = DAL_OBC_VERSION_MINOR;
     obc[7] = DAL_OBC_VERSION_PATCH;
     payload[2] = (uint8_t)((pdu[1] ? 1U : 0U) | (exp[1] ? 2U : 0U) | 4U);
-    /* Self-test is a non-actuating identity/connectivity diagnostic. */
-    if (f->length == 1) payload[3] = (uint8_t)(0x80u | payload[2]);
     send_ack(f, payload, sizeof(payload));
 }
 
@@ -674,6 +678,35 @@ static void handle_pc_cfg(const bee_dal_tc_frame_t *f)
     handle_fld_cfg(f);
 }
 
+static unsigned exp_profile_cfg(const uint8_t p[32], uint8_t out[32], bool tagged)
+{
+    static uint32_t cfg_tag; /* command dispatch is serialized */
+    char command[96],reply[512];
+    static const char digits[]="0123456789abcdef";
+    memcpy(command,"thp_wire_cfg ",13);
+    for (unsigned i=0;i<32;i++) {
+        command[13+2*i]=digits[p[i]>>4];command[14+2*i]=digits[p[i]&15];
+    }
+    command[77]='\0';
+    if (tagged) snprintf(command+77,sizeof(command)-77," %08x",++cfg_tag);
+    if (exp_uart_command(command,reply,sizeof(reply))!=0) return BEE_DAL_ERR_UNKNOWN;
+    const char *hex=strstr(reply,"THP_CFG ");
+    if (!hex) return BEE_DAL_ERR_DATA;
+    hex+=8;
+    if (strlen(hex)<64) return BEE_DAL_ERR_DATA;
+    if (tagged && (strncmp(hex+64,command+77,9) ||
+        !strchr("\r\n",hex[73]))) return BEE_DAL_ERR_DATA;
+    for (unsigned i=0;i<32;i++) {
+        unsigned byte;int consumed=0;
+        if (sscanf(hex+2*i,"%2x%n",&byte,&consumed)!=1 || consumed!=2) {
+            return BEE_DAL_ERR_DATA;
+        }
+        out[i]=(uint8_t)byte;
+    }
+    if (out[0]!=p[0] || out[1]!=p[1] || out[2]!=p[2]) return BEE_DAL_ERR_DATA;
+    return 0;
+}
+
 static void handle_thp_cfg(const bee_dal_tc_frame_t *f)
 {
     if (f->length != 0 && f->length != 32) {
@@ -690,27 +723,29 @@ static void handle_thp_cfg(const bee_dal_tc_frame_t *f)
     } else if (!p[1]) {
         for (unsigned i=28;i<32;i++) if (p[i]) {send_err(BEE_DAL_ERR_DATA);return;}
     }
-    char command[78],reply[512];
-    static const char digits[]="0123456789abcdef";
-    memcpy(command,"thp_wire_cfg ",13);
-    for (unsigned i=0;i<32;i++) {
-        command[13+2*i]=digits[p[i]>>4];command[14+2*i]=digits[p[i]&15];
-    }
-    command[77]='\0';
-    if (exp_uart_command(command,reply,sizeof(reply))!=0) {send_err(BEE_DAL_ERR_UNKNOWN);return;}
-    const char *hex=strstr(reply,"THP_CFG ");
-    if (!hex) {send_err(BEE_DAL_ERR_DATA);return;}
-    hex+=8;
     uint8_t out[32];
-    for (unsigned i=0;i<32;i++) {
-        unsigned byte;int consumed=0;
-        if (sscanf(hex+2*i,"%2x%n",&byte,&consumed)!=1 || consumed!=2) {
-            send_err(BEE_DAL_ERR_DATA);return;
-        }
-        out[i]=(uint8_t)byte;
-    }
-    if (out[0]!=p[0] || out[1]!=p[1] || out[2]!=p[2]) {send_err(BEE_DAL_ERR_DATA);return;}
+    unsigned err=exp_profile_cfg(p,out,false);
+    if (err) {send_err(err);return;}
     send_ack(f,out,32);
+}
+
+static unsigned exp_profile_ctl(uint8_t selector, uint8_t *out)
+{
+    unsigned kind=(selector>>2)&1u;
+    char command[24],reply[256];
+    snprintf(command,sizeof(command),"thp_wire_ctl %02x",selector);
+    if (exp_uart_command(command,reply,sizeof(reply))!=0) return BEE_DAL_ERR_UNKNOWN;
+    const char *hex=strstr(reply,"THP_CTL ");
+    unsigned value;int consumed=0;
+    if (!hex || sscanf(hex+8,"%2x%n",&value,&consumed)!=1 || consumed!=2 ||
+        (value&7u)>(kind?4u:2u)) return BEE_DAL_ERR_DATA;
+    uint8_t status=(uint8_t)value;
+    if ((!!(status&0x80u))!=
+        (kind?((status&7u)>=1u && (status&7u)<=3u):((status&7u)==1u))) {
+        return BEE_DAL_ERR_DATA;
+    }
+    *out=status;
+    return 0;
 }
 
 static void handle_thp_ctl(const bee_dal_tc_frame_t *f)
@@ -721,18 +756,9 @@ static void handle_thp_ctl(const bee_dal_tc_frame_t *f)
     if ((selector&0xe0u) || (kind && (channel>1u || action==3u))) {
         send_err(BEE_DAL_ERR_DATA);return;
     }
-    char command[24],reply[256];
-    snprintf(command,sizeof(command),"thp_wire_ctl %02x",selector);
-    if (exp_uart_command(command,reply,sizeof(reply))!=0) {send_err(BEE_DAL_ERR_UNKNOWN);return;}
-    const char *hex=strstr(reply,"THP_CTL ");
-    unsigned value;int consumed=0;
-    if (!hex || sscanf(hex+8,"%2x%n",&value,&consumed)!=1 || consumed!=2 ||
-        (value&7u)>(kind?4u:2u)) {send_err(BEE_DAL_ERR_DATA);return;}
-    uint8_t status=(uint8_t)value;
-    if ((!!(status&0x80u))!=
-        (kind?((status&7u)>=1u && (status&7u)<=3u):((status&7u)==1u))) {
-        send_err(BEE_DAL_ERR_DATA);return;
-    }
+    uint8_t status;
+    unsigned err=exp_profile_ctl(selector,&status);
+    if (err) {send_err(err);return;}
     send_ack(f,&status,1);
 }
 
@@ -1274,9 +1300,42 @@ static void handle_rba_stat(const bee_dal_tc_frame_t *f)
     send_ack(f,out,sizeof(out));
 }
 
+/* Read the PI worker's accepted pixel sample, including its run phase. */
+static void send_profile_sample(const bee_dal_tc_frame_t *f)
+{
+    unsigned index=f->payload[1];
+    if (index<1 || index>2 || memcmp(f->payload+3,(uint8_t[29]){0},29)) {
+        send_err(BEE_DAL_ERR_DATA); return;
+    }
+    HkIrProfile pi;
+    if (exp_csp_ir_profile(index-1, &pi)) { send_err(BEE_DAL_ERR_UNKNOWN); return; }
+    uint8_t out[32]={3,index,1,pi.state & 7u,pi.valid,pi.x,pi.y};
+    size_t off=7;
+    bee_dal_put_u32(out,&off,(uint32_t)pi.centi_c);
+    send_ack(f,out,sizeof(out));
+}
+
 static void handle_thm_cfg(const bee_dal_tc_frame_t *f)
 {
     if (f->length != 0 && f->length != 32) { send_err(BEE_DAL_ERR_TC_INVALID); return; }
+    if (f->length && f->payload[0]==3 && f->payload[2]==1) {send_profile_sample(f);return;}
+    if (f->length && (f->payload[0]==3 || f->payload[0]==0xa3)) {
+        uint8_t record[32], out[32];
+        memcpy(record,f->payload,sizeof(record));
+        bool set=record[0]==0xa3;
+        unsigned index=record[1];
+        if (!index || index>2 || record[2] ||
+            (!set && memcmp(record+3,(uint8_t[29]){0},29)) ||
+            (set && (record[3]!=index-1 || record[6]!=1 || record[7]!=1))) {
+            send_err(BEE_DAL_ERR_DATA);return;
+        }
+        record[0]=set; record[1]=1; record[2]=index-1;
+        unsigned err=exp_profile_cfg(record,out,set);
+        if (set) exp_csp_refresh_ir(index-1);
+        if (err) {send_err(err);return;}
+        out[0]=3; out[1]=index; out[2]=0;
+        send_ack(f,out,sizeof(out));return;
+    }
     if (f->length && !thermal_set_valid(f->payload)) { send_err(BEE_DAL_ERR_DATA); return; }
     char command[80]="thm_cfg";
     if (f->length) {
@@ -1302,6 +1361,23 @@ static void handle_thm_ctl(const bee_dal_tc_frame_t *f)
 {
     if (f->length!=8) {send_err(BEE_DAL_ERR_TC_INVALID);return;}
     const uint8_t *p=f->payload;
+    if (p[0]==3) {
+        if (!p[1] || p[1]>2 || p[2]>1 || memcmp(p+3,(uint8_t[5]){0},5)) {
+            send_err(BEE_DAL_ERR_DATA);return;
+        }
+        static uint32_t ctl_tag;
+        unsigned selector=4u+(p[1]-1u)+((p[2]?1u:2u)<<3);
+        char command[40],reply[256],expected[40];
+        snprintf(command,sizeof(command),"thp_wire_ctl %02x %08x",selector,++ctl_tag);
+        snprintf(expected,sizeof(expected),"\nIR_ACK %02x %08x 0",selector,ctl_tag);
+        int result=exp_uart_sensor_command(command,reply,sizeof(reply));
+        exp_csp_refresh_ir(p[1]-1);
+        const char *ack=result ? NULL : strstr(reply,expected);
+        if (result) send_err(BEE_DAL_ERR_UNKNOWN);
+        else if (!ack || !strchr("\r\n",ack[strlen(expected)])) send_err(BEE_DAL_ERR_DATA);
+        else send_ack_uptime(f);
+        return;
+    }
     uint32_t duration=(uint32_t)p[4]|((uint32_t)p[5]<<8)|
         ((uint32_t)p[6]<<16)|((uint32_t)p[7]<<24);
     if ((p[0]!=1 && p[0]!=2) || !p[1] || p[1]>(p[0]==1?4:2) || p[2]>3 || p[3]>100 ||
@@ -1323,14 +1399,13 @@ static void handle_thm_ctl(const bee_dal_tc_frame_t *f)
 static void handle_thm_stat(const bee_dal_tc_frame_t *f)
 {
     if (f->length!=0) {send_err(BEE_DAL_ERR_TC_INVALID);return;}
-    uint8_t cached[6];
-    if (exp_csp_icd_status(0, cached, sizeof(cached)) == 0) {
+    uint8_t cached[8];
+    if (exp_csp_thermal_status(cached) == 0) {
         for (unsigned i=0;i<6;i++)
             if ((cached[i]&0x7fu)>100u || (i<4 && (cached[i]&0x80u) && !(cached[i]&0x7fu))) {
                 send_err(BEE_DAL_ERR_DATA);return;
             }
-        uint8_t out[8]={0};memcpy(out,cached,6);
-        send_ack(f,out,sizeof(out));return;
+        send_ack(f,cached,sizeof(cached));return;
     }
     if (icd_can_required()) {send_err(BEE_DAL_ERR_UNKNOWN);return;}
     char reply[256];
@@ -1349,6 +1424,7 @@ static void handle_thm_stat(const bee_dal_tc_frame_t *f)
             send_err(BEE_DAL_ERR_DATA);return;
         }
     }
+    out[6]=out[7]=0xff; /* UART-only mode has no PI telemetry cache. */
     send_ack(f,out,sizeof(out));
 }
 
@@ -1480,8 +1556,9 @@ static void handle_power_en(const bee_dal_tc_frame_t *f)
     for (unsigned i = 0; i < 3; ++i) {
         uint16_t select = (selected >> shifts[i]) & masks[i];
         power_en_result_t result = {0};
-        int rc = power_en_execute((uint8_t)(3 + i), select, on ? select : 0,
-                                 force && i == 1 ? 1 : 0, &result);
+        uint8_t flags = force && i == 1 ? POWER_EN_FORCE_OFF : 0;
+        if (i == 2 && on && selected == 0x1fffU) flags = POWER_EN_DEFAULT_VOUT;
+        int rc = power_en_execute((uint8_t)(3 + i), select, on ? select : 0, flags, &result);
         if (!rc) {
             status |= (uint16_t)((result.on & result.known & masks[i]) << shifts[i]);
             if ((result.known & masks[i]) == masks[i]) status |= (uint16_t)(1u << (13 + i));
@@ -2081,7 +2158,7 @@ xerr_t bee_dal_tmtc_service_start(void)
 
 void bee_dal_tmtc_service_stop(void)
 {
-    if (!g_rx_started && !g_socket_started && g_fd < 0) { obc_reboot_stop(); mipi_job_stop(); ir_camera_stop(); return; }
+    if (!g_rx_started && !g_socket_started && g_fd < 0) { self_test_join(); obc_reboot_stop(); mipi_job_stop(); ir_camera_stop(); return; }
     printf("[BEE-DAL] Stopping...\n");
     g_running = false;
     if (g_socket_started) {
@@ -2102,6 +2179,7 @@ void bee_dal_tmtc_service_stop(void)
         close(g_fd);
         g_fd = -1;
     }
+    self_test_join();
     obc_reboot_stop();
     mipi_job_stop(); ir_camera_stop();
     printf("[BEE-DAL] Stopped\n");

@@ -54,6 +54,11 @@ pub struct Live {
     pub baud: u32,
     pub link: Option<Link>,
     pub pending: usize,
+    pub self_test_summary: Option<[u8; 96]>,
+    pub power_supply_pending: bool,
+    pub power_supply_note: String,
+    pub self_test_note: String,
+    pub self_test_poll: Option<f64>,
     pub poll_every: f64,
     pub poll_clock: f64,
     /// Housekeeping update: periodic (true) or only when the operator asks (false).
@@ -84,6 +89,7 @@ pub struct Live {
     pub cam_wait: [Option<f64>; 2],
     /// Capture whose archived filename has not yet been reported by FSW.
     pub cam_download_wait: [Option<f64>; 2],
+    pub sample_poll_at: f64,
     pub cam_clock: f64,
     buffer_probe_attempts: u8,
     buffer_probe_at: f64,
@@ -121,6 +127,11 @@ impl Live {
             baud: 921_600,
             link: None,
             pending: 0,
+            self_test_summary: None,
+            power_supply_pending: false,
+            power_supply_note: String::new(),
+            self_test_note: String::new(),
+            self_test_poll: None,
             poll_every: 2.0,
             poll_clock: 0.0,
             auto: true,
@@ -145,6 +156,7 @@ impl Live {
             last_mipi_summary: None,
             cam_wait: [None; 2],
             cam_download_wait: [None; 2],
+            sample_poll_at: 0.0,
             cam_clock: 0.0,
             buffer_probe_attempts: 0,
             buffer_probe_at: 0.0,
@@ -174,6 +186,11 @@ impl Live {
         self.buffer_probe_at = 0.0;
         self.link = None;
         self.mode = mode;
+        self.self_test_summary = None;
+        self.power_supply_pending = false;
+        self.power_supply_note.clear();
+        self.self_test_note.clear();
+        self.self_test_poll = None;
         self.last_mipi_summary = None;
         self.pending = 0;
         self.mipi_job = None;
@@ -269,7 +286,6 @@ fn poll_set() -> Vec<Cmd> {
         proto::sen_flow(), proto::tm_get(), proto::pwr_stat(), proto::pdu_vout_get(),
         proto::uvc_stat(), proto::thm_stat(), proto::fld_stat(), proto::rba_stat(), proto::exp_stat(),
     ];
-    commands.extend((0..2).map(|i| proto::ir_profile_action(i, 0)));
     commands.extend((0..4).map(|i| proto::thp_en(i, 0)));
     commands
 }
@@ -289,6 +305,7 @@ impl Sim {
             "Read EXP status to verify configuration after connection change".into();
         self.exp.power_off_request = None;
         let o = &mut self.obc;
+        o.boot_count = None;
         o.cpu_pct = f32::NAN;
         o.mem_pct = f32::NAN;
         o.disk_pct = f32::NAN;
@@ -314,6 +331,8 @@ impl Sim {
             c.actual_emissivity = None;
             c.image_result = None;
             c.pi_status = None;
+            c.profile_sample = None;
+            c.profile_state = None;
             c.pi_watch = false;
             c.monitor = None;
             c.monitor_enabled = None;
@@ -367,6 +386,10 @@ impl Sim {
             for camera in &mut self.exp.camera {
                 camera.buffer_enabled = None;
             }
+        }
+        if self.live.pending == 0 && self.live.self_test_poll.is_some_and(|at| self.t >= at) {
+            self.live.self_test_poll = None;
+            self.live.send(proto::self_test(false), Why::Action("system.self_test_status".into()));
         }
         if self.exp.dose.watch && self.live.pending == 0 && self.t - self.exp.dose.queried >= 1.0 {
             self.exp.dose.queried = self.t;
@@ -422,6 +445,15 @@ impl Sim {
         self.live.gui_state_age += dt;
         self.obc.snapshot_age += dt;
 
+        if self.t >= self.live.sample_poll_at && self.live.pending == 0 {
+            self.live.sample_poll_at = self.t + 2.0;
+            for (i,camera) in self.exp.camera.iter().enumerate() {
+                if camera.profile_state.is_some_and(|v| matches!(v & 7, 1..=3)) {
+                    self.live.send(proto::thermal_profile_sample(i), Why::Action("exp.profile_sample".into()));
+                }
+            }
+        }
+
         // Complete an explicitly requested camera capture even with background polling off.
         if self.live.cam_clock >= 1.0 && self.live.pending == 0 {
             self.live.cam_clock = 0.0;
@@ -451,20 +483,10 @@ impl Sim {
                     );
                 }
             }
-            for camera in 0..2 {
-                if self.exp.camera[camera].pi_watch {
-                    self.live.send(
-                        proto::ir_profile_action(camera, 0),
-                        Why::Action("exp.cam_pi_status".into()),
-                    );
-                    if self.live.cam_wait[camera].is_none() {
-                        self.live.send(
-                            proto::exp_run(&format!("camera_status {camera}")),
-                            Why::Action("exp.cam_status".into()),
-                        );
-                    }
-                }
+            if self.exp.camera.iter().any(|camera| camera.pi_watch) {
+                self.live.send(proto::thm_stat(), Why::Action("exp.cam_pi_status".into()));
             }
+
         }
         // Follow an explicitly requested MIPI job even without housekeeping polling.
         if let Some((id, since, next, capture)) = self.live.mipi_job {
@@ -651,7 +673,7 @@ impl Sim {
                     self.live.power_owner_check = None;
                     self.exp.power_off_request = None;
                 }
-                if matches!(id, "exp.cam_pi_start" | "exp.cam_pi_stop") {
+                if matches!(id, "exp.cam_pi_start" | "exp.cam_pi_stop" | "exp.profile_start" | "exp.profile_stop") {
                     self.exp.camera[self.exp.cam_sel].pi_watch = true;
                 }
                 let sub = sub_of(id);
@@ -723,6 +745,8 @@ impl Sim {
                 ) && !id.starts_with("exp.dose_")
                     && !id.starts_with("exp.flow_")
                     && !id.starts_with("exp.pc_")
+                    && !id.starts_with("exp.profile_")
+                    && !id.starts_with("exp.cam_pi_")
                     && !id.starts_with("exp.ht_")
                     && !id.starts_with("exp.sensor_")
                 {
@@ -744,25 +768,12 @@ impl Sim {
                         Why::Action("exp.cam_status".into()),
                     );
                 }
-                if matches!(
-                    id,
-                    "exp.cam_pi_set" | "exp.cam_pi_start" | "exp.cam_pi_stop"
-                ) {
-                    self.live.send(
-                        proto::ir_profile_action(self.exp.cam_sel, 0),
-                        Why::Action("exp.cam_pi_status".into()),
-                    );
-                    self.live.send(
-                        proto::exp_run(&format!("camera_status {}", self.exp.cam_sel)),
-                        Why::Action("exp.cam_status".into()),
-                    );
-                }
                 if matches!(id,"exp.cam_buffer_on" | "exp.cam_buffer_off") {
                     self.live.send(proto::uvc_stat(), Why::Action("exp.cam_status".into()));
                 }
                 if id == "exp.cam_status" {
                     self.live.send(
-                        proto::ir_profile_action(self.exp.cam_sel, 0),
+                        proto::thm_stat(),
                         Why::Action("exp.cam_pi_status".into()),
                     );
                 }
@@ -1090,15 +1101,12 @@ fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
         "exp.sensor_set_gyro" => one(proto::sen_cfg_set(&e.sensor_draft, 2)),
         "exp.sensor_set_freefall" => one(proto::sen_cfg_set(&e.sensor_draft, 3)),
         "exp.sensor_set_wakeup" => one(proto::sen_cfg_set(&e.sensor_draft, 4)),
-        "exp.cam_pi_set" => one(proto::ir_profile(e.cam_sel, &e.camera[e.cam_sel].pi_draft)?),
-        "exp.cam_pi_start" => {
-            if !e.camera[e.cam_sel].pi_status.as_ref().is_some_and(|p| p.configured && p.point_feedback) {
-                return Err("Set the point profile and wait for EXP confirmation before Start".into());
-            }
-            one(proto::ir_profile_action(e.cam_sel, 1))
-        }
-        "exp.cam_pi_stop" => one(proto::ir_profile_action(e.cam_sel, 2)),
-        "exp.cam_pi_status" => one(proto::ir_profile_action(e.cam_sel, 0)),
+        "exp.profile_set" | "exp.cam_pi_set" => Ok(vec![proto::thermal_profile_set(e.cam_sel,&e.camera[e.cam_sel].pi_draft)?,proto::thm_stat()]),
+        "exp.profile_start" | "exp.profile_stop" => Ok(vec![proto::thermal_profile_control(e.cam_sel,id=="exp.profile_start"),proto::thm_stat()]),
+        "exp.profile_read" => Ok(vec![proto::thermal_profile_get(e.cam_sel),proto::thm_stat()]),
+        "exp.cam_pi_start" => Ok(vec![proto::thermal_profile_control(e.cam_sel, true), proto::thm_stat()]),
+        "exp.cam_pi_stop" => Ok(vec![proto::thermal_profile_control(e.cam_sel, false), proto::thm_stat()]),
+        "exp.cam_pi_status" => one(proto::thm_stat()),
         "obc.ai_efuse" => one(proto::pwr_en(Board::Obc, 0, on, false)),
         "obc.fpga_efuse" => one(proto::pwr_en(Board::Obc, 1, on, false)),
         "obc.usb0" | "obc.usb1" | "obc.usb2" | "obc.usb3" => {
@@ -2792,6 +2800,16 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                 bad("ping")
             }
         }
+        (1, 0) if !cmd.payload.is_empty() => {
+            if p.len() != 96 || p[0] != 2 || p[1] > 4 || p[2] > 3 || p[68] > 3 {
+                s.live.self_test_note = "Unsupported self-test reply".into();
+                return bad("self-test");
+            }
+            s.live.self_test_note.clear();
+            s.live.self_test_summary = p.as_slice().try_into().ok();
+            s.live.self_test_poll = (p[1] == 1).then_some(s.t + 1.0);
+            (Level::Info, format!("Self-test {}", ["idle","running","passed","failed","incomplete"][p[1] as usize]))
+        }
         (1, 0) => match proto::dec_sys_info(p) {
             Some(i) => {
                 s.pdu.online = i[0].online;
@@ -2822,6 +2840,7 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
         }
         (4, 0) => match proto::dec_payload_telemetry(p) {
             Some(h) => {
+                s.obc.boot_count = Some(h.boot);
                 let celsius = |v: Option<i16>| v.map_or(f32::NAN, |n| n as f32 / 100.0);
                 s.exp.ntc = h.ntc_centi.map(celsius);
                 for i in 0..4 {
@@ -2864,7 +2883,6 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
         (4, 2) => match proto::dec_obc_hk(p) {
             Some(h) => {
                 let o = &mut s.obc;
-                o.boot_count = h.boot;
                 o.temp_onboard = h.onboard_c;
                 o.ntc = h.ntc_c;
                 o.bme_t = h.bme_c;
@@ -3127,6 +3145,21 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             Level::Warn,
             "PDU accepted bootloader request; Modbus may go offline".into(),
         ),
+        (1, 0x13) if cmd.payload.get(2)==Some(&1) && cmd.payload.first()==Some(&3) => {
+            if p.len()!=32 || p[..3]!=cmd.payload[..3] || !(1..=2).contains(&p[1]) ||
+                p[3]>4 || p[4]>1 || p[5]>=32 || p[6]>=24 {
+                return bad("IR profile sample");
+            }
+            let camera=&mut s.exp.camera[usize::from(p[1]-1)];
+            let active=matches!(p[3],1..=3);
+            camera.profile_sample=if active && p[4]==1 {
+                Some((p[5],p[6],i32::from_le_bytes(p[7..11].try_into().unwrap())))
+            } else {None};
+            if let Some(state)=camera.profile_state.as_mut() {
+                *state=(*state & !7) | p[3];
+            }
+            (Level::Info,format!("IR profile {} feedback sample",p[1]))
+        }
         (1, 0x13) if p.len() == 32 && matches!(p[0], 1 | 2) && p[1] == 0x3f => {
             for i in 0..4 {
                 let o = 2 + 4 * i;
@@ -3171,8 +3204,9 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             s.exp.ht_sec_temp[i] = s.exp.ntc.get(hp.sec_ntc).copied().unwrap_or(f32::NAN);
             (Level::Info, format!("heater {i} profile read from EXP"))
         }
-        (2, 3) if p.len()==32 && p[1]==1 && p[2]<2 && p[3]==p[2] => {
-            let state=s.exp.camera[p[2] as usize].pi_status.get_or_insert_with(Default::default);
+        (2, 3) | (1, 0x13) if p.len()==32 && ((cmd.ty==2 && p[1]==1 && p[2]<2 && p[3]==p[2])
+            || (cmd.ty==1 && p[0]==3 && (1..=2).contains(&p[1]) && p[3]==p[1]-1 && cmd.payload.get(1)==Some(&p[1]))) => {
+            let state=s.exp.camera[p[3] as usize].pi_status.get_or_insert_with(Default::default);
             state.configured=true;
             state.point_feedback=p[6]==1 && p[7]==1;
             state.x=i32::from(p[4]); state.y=i32::from(p[5]);
@@ -3182,7 +3216,7 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             state.timeout_ms=u16::from_le_bytes([p[16],p[17]]) as u32;
             state.kp=(f32::from_le_bytes(p[20..24].try_into().unwrap())*1000.0).round() as i32;
             state.ki=(f32::from_le_bytes(p[24..28].try_into().unwrap())*1000.0).round() as i32;
-            (Level::Ok,format!("IR {} point profile confirmed",p[2]))
+            (Level::Ok,format!("IR {} point profile confirmed",p[3]))
         }
         (2, 4) if p.len()==1 && cmd.payload.first().is_some_and(|b| b&4!=0) => {
             let i=(cmd.payload[0]&1) as usize;
@@ -3230,6 +3264,21 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                         }
                     }
                     s.exp.heater[i] = measured as i32;
+                }
+                for i in 0..2 {
+                    let camera=&mut s.exp.camera[i];
+                    let value=p[6+i];
+                    if value==0xff || !matches!(value&7,1..=3) || camera.profile_state.is_none_or(|old| !matches!(old&7,1..=3)) {
+                        camera.profile_sample=None;
+                    }
+                    camera.profile_state=(value!=0xff).then_some(value);
+                    if value != 0xff {
+                        let state = camera.pi_status.get_or_insert_with(Default::default);
+                        state.configured=value&0x80!=0;
+                        state.phase=value&7;
+                        state.reason = proto::ir_profile_reason(value).into();
+                        camera.pi_watch = matches!(state.phase, 1..=3);
+                    }
                 }
                 s.exp.ir_status_seen = [true; 2];
                 s.exp.ir = [t[4].0, t[5].0];
@@ -3603,6 +3652,18 @@ mod heater_reply_tests {
     use super::*;
 
     #[test]
+    fn ir_status_reads_both_profiles_and_preserves_monitor_off_fault() {
+        let mut sim = Sim::new();
+        let command = plan(&mut sim, "exp.cam_pi_status", &Act::Run).unwrap().remove(0);
+        assert_eq!(command.text, "thm_stat");
+        let reply = Reply { ack: 3, code: command.addr, text: String::new(), ok: true, tx: String::new(), rx: String::new(), ms: 1,
+            payload: vec![0, 0, 0, 0, 0, 0, 0xc4, 0x83] };
+        decode(&mut sim, &command, &reply);
+        assert_eq!(sim.exp.camera[0].pi_status.as_ref().unwrap().reason, "Monitor off");
+        assert_eq!(sim.exp.camera[1].pi_status.as_ref().unwrap().phase, 3);
+    }
+
+    #[test]
     fn profile_owner_blocks_manual_heater_commands() {
         let mut sim = Sim::new();
         sim.exp.ht_status_seen = [true; 4];
@@ -3627,9 +3688,7 @@ mod heater_reply_tests {
         for i in 0..4 {
             assert!(commands.iter().any(|cmd| cmd.text == format!("thp_en heater {i} status")));
         }
-        for i in 0..2 {
-            assert!(commands.iter().any(|cmd| cmd.text == format!("thp_en ir {i} status")));
-        }
+        assert!(commands.iter().any(|cmd| cmd.text == "thm_stat"));
     }
 
     #[test]
@@ -4203,6 +4262,34 @@ pub fn apply(s: &mut Sim, d: Done) {
         Some(c) => c,
         None => return,
     };
+    if matches!(&d.why, Why::Action(id) if id == "system.power_on") {
+        s.live.power_supply_pending = false;
+        s.live.power_supply_note = match &d.result {
+            Ok(r) if r.ok && !r.is_err() && r.payload.as_slice() == [0xff, 0xff] =>
+                "13/13 rails confirmed ON".into(),
+            _ => "Power unconfirmed; check OBC / EXP / PDU".into(),
+        };
+    }
+    if (cmd.ty,cmd.addr)==(1,0) && !cmd.payload.is_empty() &&
+        !d.result.as_ref().is_ok_and(|r| r.ok && !r.is_err()) {
+        s.live.self_test_note = "Reply unavailable; use Read status".into();
+        s.live.self_test_poll = None;
+    }
+    if (cmd.ty, cmd.addr) == (1, 0x15) {
+        let fresh = d.result.as_ref().is_ok_and(|r|
+            r.ok && !r.is_err() && proto::dec_thm_stat(&r.payload).is_some());
+        if !fresh {
+            for camera in &mut s.exp.camera {
+                camera.profile_state = None;
+                camera.profile_sample = None;
+            }
+        }
+    }
+    if (cmd.ty,cmd.addr)==(1,0x13) && cmd.payload.len()==32 &&
+        cmd.payload[0]==3 && cmd.payload[2]==1 && (1..=2).contains(&cmd.payload[1]) {
+        // An invalid or missing reply must clear the previous reading too.
+        s.exp.camera[usize::from(cmd.payload[1]-1)].profile_sample=None;
+    }
     let why = match &d.why {
         Why::Poll => "poll".to_string(),
         Why::Refresh => "refresh".to_string(),
@@ -4328,9 +4415,12 @@ pub fn apply(s: &mut Sim, d: Done) {
                 summary.push_str("; check U11 pump type (Pump U11 → Set type) and MCU [PC] log");
             }
             if r.is_err() && r.code == 1 && cmd.ty == 2 && cmd.addr == 4 {
-                summary.push_str(
-                    "; MCU refused thermal profile control: check EXP 12 V, NTC limits, profile configuration and MCU log",
-                );
+                let selector = cmd.payload.first().copied().unwrap_or(0);
+                summary.push_str(if selector >> 3 == 0 {
+                    "; profile status unavailable: invalid or missing EXP status reply"
+                } else {
+                    "; profile control unconfirmed: read status and check the EXP log"
+                });
             }
             if r.is_err() && r.code == 1 && cmd.ty == 1 && cmd.addr == 0x14 && cmd.payload.first() == Some(&1) {
                 summary.push_str(
@@ -4356,6 +4446,8 @@ pub fn apply(s: &mut Sim, d: Done) {
                         camera.monitor_running = false;
                         camera.monitor_period_ms = None;
                         camera.pi_status = None;
+                        camera.profile_sample = None;
+                        camera.profile_state = None;
                         camera.pi_watch = false;
                         camera.peak = None;
                         camera.temp_centi = None;
@@ -5225,20 +5317,46 @@ mod pdu_status_tests {
 mod heating_pi_tests {
     use super::*;
     #[test]
+    fn ir_temp_panel_routes_both_profile_indices() {
+        for mode in [Mode::Rs422, Mode::Console] {
+            let mut sim = Sim::new();
+            sim.live.mode = mode;
+            sim.enter_live();
+            for channel in 0..2 {
+                sim.exp.cam_sel = channel;
+                sim.exp.camera[channel].pi_draft.max_duty = 80;
+                for (id,object,addr) in [("exp.profile_read",3,0x13),("exp.profile_set",0xa3,0x13),
+                                          ("exp.profile_start",3,0x14),("exp.profile_stop",3,0x14)] {
+                    let cmds=plan(&mut sim,id,&Act::Run).unwrap();
+                    assert_eq!((cmds[0].ty,cmds[0].addr),(1,addr));
+                    assert_eq!(&cmds[0].payload[..2], &[object,channel as u8+1]);
+                    if object==0xa3 { assert_eq!(cmds[0].payload[18],80); }
+                    assert_eq!((cmds[1].ty,cmds[1].addr),(1,0x15));
+                    assert!(cmds[1].payload.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn heating_settings_and_commands_are_independent_per_camera_in_live_mode() {
         for mode in [Mode::Console, Mode::Rs422] {
             let mut s=Sim::new(); s.live.mode=mode; s.enter_live();
             for i in 0..2 {
                 s.exp.cam_sel=i; s.exp.camera[i].pi_draft.x=10+i as i32;
                 let config=plan(&mut s,"exp.cam_pi_set",&Act::Run).unwrap().remove(0);
-                assert_eq!((config.ty,config.addr,config.payload.len()),(2,3,32));
-                assert_eq!(&config.payload[2..8], &[i as u8,i as u8,10+i as u8,0,1,1]);
-                assert!(plan(&mut s,"exp.cam_pi_start",&Act::Run).is_err());
-                let reply=Reply { ack:2,code:3,payload:config.payload.clone(),text:String::new(),ok:true,tx:String::new(),rx:String::new(),ms:1 };
+                assert_eq!((config.ty,config.addr,config.payload.len()),(1,0x13,32));
+                assert_eq!(&config.payload[..8], &[0xa3,i as u8+1,0,i as u8,10+i as u8,12,1,1]);
+                assert!(plan(&mut s,"exp.cam_pi_start",&Act::Run).is_ok());
+                let mut applied=config.payload.clone(); applied[0]=3;
+                let reply=Reply { ack:2,code:0x13,payload:applied,text:String::new(),ok:true,tx:String::new(),rx:String::new(),ms:1 };
                 decode(&mut s,&config,&reply);
-                for (id, action) in [("exp.cam_pi_start",1),("exp.cam_pi_stop",2),("exp.cam_pi_status",0)] {
-                    let c=plan(&mut s,id,&Act::Run).unwrap().remove(0);
-                    assert_eq!((c.ty,c.addr,c.payload),(2,4,vec![4+i as u8+(action<<3)]));
+                for (id, action) in [("exp.cam_pi_start",1),("exp.cam_pi_stop",0)] {
+                    let commands=plan(&mut s,id,&Act::Run).unwrap();
+                    assert_eq!(commands.len(),2);
+                    assert_eq!((commands[0].ty,commands[0].addr),(1,0x14));
+                    assert_eq!(commands[0].payload,[3,i as u8+1,action,0,0,0,0,0]);
+                    assert_eq!((commands[1].ty,commands[1].addr),(1,0x15));
                 }
             }
         }
@@ -5325,6 +5443,22 @@ mod exp_native_telemetry_tests {
             assert_eq!(s.exp.ntc[2], 0.0);
         }
     }
+    #[test]
+    fn tm_get_updates_obc_boot_count_in_both_live_modes() {
+        for mode in [Mode::Rs422, Mode::Console] {
+            let mut s = Sim::new();
+            s.live.mode = mode;
+            s.enter_live();
+            assert_eq!(s.obc.boot_count, None);
+            for count in [0_u32, 21, 0x12345678] {
+                let mut tm = reply();
+                tm.payload[5..9].copy_from_slice(&count.to_le_bytes());
+                receive(&mut s, Ok(tm));
+                assert_eq!(s.obc.boot_count, Some(count));
+            }
+        }
+    }
+
     #[test]
     fn malformed_or_failed_tm_get_clears_old_exp_measurements() {
         let mut s = Sim::new();

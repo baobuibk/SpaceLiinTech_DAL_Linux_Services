@@ -46,7 +46,7 @@ The default capture mode is 1920×1080 at 30 fps. The 3264×2448 and
 2592×1944 modes use 15 fps. The 1920×1080, 1600×1200, 1280×720,
 800×600 and 640×480 modes use 30 fps. Setting a new resolution selects
 its corresponding frame rate. An explicit incompatible size/rate pair
-returns an error. The stored rate is the configured frame rate read back
+returns an error. For one-frame JPEG capture, a different reported rate produces a warning and capture continues. Configuration requests still verify the requested rate. The stored rate is the configured frame rate read back
 through V4L2, rather than a measurement of frame arrival times.
 
 ```sh

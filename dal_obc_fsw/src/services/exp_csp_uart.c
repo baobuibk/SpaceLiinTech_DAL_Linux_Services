@@ -76,7 +76,7 @@ static const Row icd_rows[] = {
     R("valid_mask","U8",15,1), R("group_tick_ms","U32",16,4),
     R("thm_stat","U8",32,6), R("fld_stat","U8",38,16),
     R("rba_stat","U8",54,16), R("pc_stat","U8",70,1),
-    R("build_id","STR",71,1)
+    R("build_id","STR",71,1), R("ir_pi0","U32",91,4), R("ir_pi1","U32",107,4)
 };
 #undef R
 
@@ -142,6 +142,7 @@ static int show_as_rows(unsigned table, const Row *rows, size_t count,
     output[0] = 0;
     size_t used = 0;
     for (size_t row = 0; row < count; row++) {
+        if (table == 12 && row >= 12 && !seen[row]) continue; /* Layout 1 */
         if (seen[row] != (uint16_t)((1U << rows[row].count) - 1U)) return -1;
         char prefix[80];
         snprintf(prefix, sizeof(prefix), "0x%04X %s %s", rows[row].addr,

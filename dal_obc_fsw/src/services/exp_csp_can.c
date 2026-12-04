@@ -464,7 +464,8 @@ int hk_can_parse_icd_status(const char *text, HkExpIcdStatus *out)
         {"group_tick_ms", "U32", 16, 4, 32},
         {"thm_stat", "U8", 32, 6, 8}, {"fld_stat", "U8", 38, 16, 8},
         {"rba_stat", "U8", 54, 16, 8}, {"pc_stat", "U8", 70, 1, 8},
-        {"build_id", "STR", 71, 1, 0}
+        {"build_id", "STR", 71, 1, 0},
+        {"ir_pi0", "U32", 91, 4, 32}, {"ir_pi1", "U32", 107, 4, 32}
     };
     if (!text || !out) return -1;
     memset(out, 0, sizeof(*out));
@@ -510,12 +511,30 @@ int hk_can_parse_icd_status(const char *text, HkExpIcdStatus *out)
             case 8: for (int j=0;j<16;j++) out->fld_stat[j]=(uint8_t)v[j]; break;
             case 9: for (int j=0;j<16;j++) out->rba_stat[j]=(uint8_t)v[j]; break;
             case 10: out->pc_stat=(uint8_t)v[0]; break;
+            case 12:
+            case 13: {
+                uint32_t flags = (uint32_t)v[0];
+                HkIrProfile *pi = &out->profile[i-12];
+                pi->state = (uint8_t)flags;
+                pi->valid = (uint8_t)(flags >> 8);
+                pi->x = (uint8_t)(flags >> 16);
+                pi->y = (uint8_t)(flags >> 24);
+                pi->centi_c = (int32_t)(uint32_t)v[1];
+                pi->sample_seq = (uint32_t)v[2];
+                pi->sample_ms = (uint32_t)v[3];
+                if (pi->state != 0xff && ((pi->state & 7) > 4 ||
+                    ((pi->state >> 3) & 15) > 13 || pi->valid > 1 ||
+                    pi->x >= 32 || pi->y >= 24)) goto fail_status;
+                break;
+            }
             }
         }
         seen |= (uint16_t)(1u << i);
     }
     free(copy);
-    if (seen != 0x0fff || out->schema != 6 || out->layout_ver != 1 ||
+    if (out->schema != 6 ||
+        !((out->layout_ver == 1 && seen == 0x0fff) ||
+          (out->layout_ver == 2 && seen == 0x3fff)) ||
         (out->valid_mask & ~0x1fU)) goto invalid_status;
     return 0;
 fail_status:

@@ -23,7 +23,7 @@ typedef struct {
 int gui_pdu_vout(bool set, uint16_t target_mv, gui_pdu_vout_t *result);
 
 /* PDU VOUT (bit 0) and TRANS (bit 1) Modbus coils; zero select reads the cache. */
-int gui_pdu_power(uint16_t select, uint16_t on, uint16_t *state,
+int gui_pdu_power(uint16_t select, uint16_t on, bool default_vout, uint16_t *state,
                   uint16_t *known, uint16_t *failed);
 /* Clear the PDU's latched eFuse faults via Modbus coil 00003. */
 int gui_pdu_fault_clear(void);

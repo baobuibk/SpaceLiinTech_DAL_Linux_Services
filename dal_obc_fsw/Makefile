@@ -5,7 +5,7 @@ COMMON_FLAGS = -std=c11 -D_GNU_SOURCE -Wall -Wextra -O2 -Iinclude \
                -Iinclude/services/obc_hk \
                -Ilib/bee_dal_proto/include -Ilib/bee_dal_files/include \
                -Ilib/libutils/include -pthread
-SOURCES = src/main.c src/services/flow_wire.c src/services/dose_wire.c src/services/ir_camera.c src/services/obc_reboot.c src/services/hk_service.c src/services/bee_dal_tmtc_service.c \
+SOURCES = src/main.c src/services/self_test.c src/services/flow_wire.c src/services/dose_wire.c src/services/ir_camera.c src/services/obc_reboot.c src/services/hk_service.c src/services/bee_dal_tmtc_service.c \
           src/services/exp_csp_can.c src/services/exp_csp_uart.c src/services/exp_csp_service.c \
           src/services/exp_data_service.c \
           src/services/obc_hk_collector.c \
@@ -40,7 +40,7 @@ build-host/dal_flight_console: src/flight_console_client.c $(HEADERS) Makefile
 
 build-host/dal_obc_fsw: $(SOURCES) $(HEADERS) Makefile
 	install -d build-host
-	$(HOSTCC) $(COMMON_FLAGS) -o $@ $(SOURCES) -lm
+	$(HOSTCC) $(COMMON_FLAGS) -o $@ $(SOURCES) -lm -lsqlite3
 
 build-host/test_obc_hk_wire: tests/test_obc_hk_wire.c src/services/obc_hk_wire.c \
                              lib/bee_dal_proto/src/bee_dal_proto.c \
@@ -87,12 +87,27 @@ build-host/test_obc_reboot: tests/test_obc_reboot.c src/services/obc_reboot.c $(
 	install -d build-host
 	$(HOSTCC) $(COMMON_FLAGS) -o $@ tests/test_obc_reboot.c
 
-check: build-host/test_mipi_job build-host/test_obc_reboot build-host/test_power_stat_v12 build-host/test_sensor_cfg build-host/dal_obc_fsw build-host/dal_flight_console build-host/test_obc_hk_wire build-host/test_tm_payload \
+build-host/test_mipi_probe: tests/test_mipi_probe.c src/services/gui_hw.c $(HEADERS)
+	install -d build-host
+	$(HOSTCC) $(COMMON_FLAGS) -o $@ tests/test_mipi_probe.c src/services/gui_hw.c -Wl,--wrap=open,--wrap=ioctl
+
+build-host/test_self_test_values: tests/test_self_test_values.c src/services/self_test.c $(HEADERS)
+	install -d build-host
+	$(HOSTCC) $(COMMON_FLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_self_test_values.c
+
+build-host/test_exp_object_name: tests/test_exp_object_name.c src/services/exp_data_service.c $(HEADERS)
+	install -d build-host
+	$(HOSTCC) $(COMMON_FLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_exp_object_name.c -lsqlite3
+
+check: build-host/test_exp_object_name build-host/test_self_test_values build-host/test_mipi_probe build-host/test_mipi_job build-host/test_obc_reboot build-host/test_power_stat_v12 build-host/test_sensor_cfg build-host/dal_obc_fsw build-host/dal_flight_console build-host/test_obc_hk_wire build-host/test_tm_payload \
        build-host/test_obc_snapshot build-host/test_hk_csv_files build-host/test_exp_uart_probe build-host/test_port_config
 	./build-host/dal_obc_fsw --help >/dev/null
 	./build-host/dal_flight_console --help >/dev/null
+	./build-host/test_exp_object_name
+	./build-host/test_self_test_values
 	./build-host/test_obc_reboot
 	./build-host/test_mipi_job
+	./build-host/test_mipi_probe
 	./build-host/test_obc_hk_wire
 	./build-host/test_obc_snapshot
 	./build-host/test_hk_csv_files
@@ -105,6 +120,7 @@ check: build-host/test_mipi_job build-host/test_obc_reboot build-host/test_power
 	python3 tests/test_exp_csp.py
 	python3 tests/test_exp_csp_failover.py
 	python3 tests/test_exp_uart_fallback.py
+	python3 tests/test_exp_clock_recovery.py
 	python3 tests/test_exp_data.py
 	python3 tests/test_obc_collector.py
 	python3 tests/test_rs422_socket.py
@@ -116,7 +132,7 @@ fsw-sim-test: build-host/dal_obc_fsw build-host/dal_flight_console
 
 sdk-build:
 	install -d build-target
-	$(CC) $(CFLAGS) $(COMMON_FLAGS) -o build-target/dal_obc_fsw $(SOURCES) $(LDFLAGS) -lm
+	$(CC) $(CFLAGS) $(COMMON_FLAGS) -o build-target/dal_obc_fsw $(SOURCES) $(LDFLAGS) -lm -lsqlite3
 	$(CC) $(CFLAGS) $(COMMON_FLAGS) -o build-target/dal_flight_console src/flight_console_client.c $(LDFLAGS)
 
 target:
