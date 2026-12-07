@@ -1,0 +1,12 @@
+[Unit]
+Wants=dal-publish-data@emmc.service
+Description=DAL emmc payload partition
+BindsTo=dev-mmcblk0p3.device
+After=dev-mmcblk0p3.device
+
+[Mount]
+What=/dev/mmcblk0p3
+Where=/home/bee/data/emmc
+Type=ext4
+Options=noatime,nodev,nosuid,errors=remount-ro
+TimeoutSec=10

@@ -99,10 +99,16 @@ build-host/test_exp_object_name: tests/test_exp_object_name.c src/services/exp_d
 	install -d build-host
 	$(HOSTCC) $(COMMON_FLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_exp_object_name.c -lsqlite3
 
-check: build-host/test_exp_object_name build-host/test_self_test_values build-host/test_mipi_probe build-host/test_mipi_job build-host/test_obc_reboot build-host/test_power_stat_v12 build-host/test_sensor_cfg build-host/dal_obc_fsw build-host/dal_flight_console build-host/test_obc_hk_wire build-host/test_tm_payload \
+build-host/test_storage: tests/test_storage.c src/services/obc_hk/hk_csv.c $(HEADERS)
+	install -d build-host
+	$(HOSTCC) $(COMMON_FLAGS) -DDAL_STORE_BASE='"data"' -o $@ \
+	    tests/test_storage.c src/services/obc_hk/hk_csv.c -Wl,--wrap=statvfs,--wrap=stat
+
+check: build-host/test_storage build-host/test_exp_object_name build-host/test_self_test_values build-host/test_mipi_probe build-host/test_mipi_job build-host/test_obc_reboot build-host/test_power_stat_v12 build-host/test_sensor_cfg build-host/dal_obc_fsw build-host/dal_flight_console build-host/test_obc_hk_wire build-host/test_tm_payload \
        build-host/test_obc_snapshot build-host/test_hk_csv_files build-host/test_exp_uart_probe build-host/test_port_config
 	./build-host/dal_obc_fsw --help >/dev/null
 	./build-host/dal_flight_console --help >/dev/null
+	./build-host/test_storage
 	./build-host/test_exp_object_name
 	./build-host/test_self_test_values
 	./build-host/test_obc_reboot

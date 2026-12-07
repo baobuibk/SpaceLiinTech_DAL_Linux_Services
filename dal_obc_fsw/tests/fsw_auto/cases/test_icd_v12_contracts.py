@@ -72,7 +72,7 @@ class IcdV12Contracts(FswTestCase):
         name = p[48:68].split(bytes(1))[0].decode()
         self.assertRegex(name, r"^ST_[0-9]{10}\.csv$")
         import csv
-        with (self.fsw.data_dir / "self_test" / name).open() as report:
+        with (self.fsw.data_dir / name).open() as report:
             rows = list(csv.DictReader(report))
         self.assertEqual(set(rows[0]), {"board", "device", "test", "value", "status"})
         for i, board in enumerate(("OBC", "EXP", "PDU")):
@@ -152,13 +152,13 @@ class IcdV12Contracts(FswTestCase):
             if image in images:
                 found.add(image)
                 data = self.link.txrx(3, 2, bytes(4)).expect_ack(3, 2)
-                self.assertEqual(data, (self.fsw.data_dir / "self_test" / image).read_bytes())
+                self.assertEqual(data, (self.fsw.data_dir / image).read_bytes())
         self.assertEqual(found, images)
         for index in range(hk):
             meta = self.link.txrx(3, 1, struct.pack("<BIH", 0, index, 4096)).expect_ack(3, 1, 41)
             if meta[9:29].split(bytes(1))[0] == name.encode():
                 data = self.link.txrx(3, 2, bytes(4)).expect_ack(3, 2)
-                self.assertEqual(data, (self.fsw.data_dir / "self_test" / name).read_bytes())
+                self.assertEqual(data, (self.fsw.data_dir / name).read_bytes())
                 break
         else:
             self.fail("report absent from HK catalog")
@@ -252,7 +252,7 @@ class IcdV12Contracts(FswTestCase):
             time.sleep(0.02)
         self.assertEqual(mipi, 0)
         self.assertEqual(ir, 0x8080)  # Both MCU buffer outputs are known low.
-        images = list((self.fsw.tmp / "uvc").glob("USB1_*.jpg"))
+        images = list((self.fsw.data_dir).glob("USB1_*.jpg"))
         assert len(images) == 1
         assert images[0].name in {time.strftime("USB1_%m%d%H%M%S.jpg", time.gmtime(t))
                                   for t in range(started, int(time.time()) + 1)}

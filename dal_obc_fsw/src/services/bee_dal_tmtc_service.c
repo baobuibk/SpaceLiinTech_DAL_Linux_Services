@@ -1,3 +1,4 @@
+#include "dal_storage.h"
 #include "services/dose_wire.h"
 #include "thermal_wire.h"
 /* src/services/bee_dal_tmtc_service.c */
@@ -266,7 +267,7 @@ static void sys_info_sd_usage(uint8_t *payload)
 {
     struct stat data, parent;
     struct statvfs fs;
-    int fd = open(BEEIF_DATA_DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int fd = open(dal_managed_storage() ? DAL_SD_ROOT : BEEIF_DATA_DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return;
     bool mounted = fstat(fd, &data) == 0 && fstatat(fd, "..", &parent, 0) == 0 &&
                    data.st_dev != parent.st_dev;
@@ -339,6 +340,7 @@ static void handle_sys_info(const bee_dal_tc_frame_t *f)
     obc[6] = DAL_OBC_VERSION_MINOR;
     obc[7] = DAL_OBC_VERSION_PATCH;
     payload[2] = (uint8_t)((pdu[1] ? 1U : 0U) | (exp[1] ? 2U : 0U) | 4U);
+    payload[2] |= (uint8_t)((dal_storage_status() << 3) | (dal_boot_medium() << 6));
     send_ack(f, payload, sizeof(payload));
 }
 
@@ -2062,8 +2064,7 @@ static void *socket_thread(void *arg)
 xerr_t bee_dal_tmtc_service_init(void)
 {
     /* DAL_DATA_DIR redirects the ICD file backend (used by the host test framework). */
-    const char *data_dir = getenv("DAL_DATA_DIR");
-    bee_dal_files_init(data_dir && *data_dir ? data_dir : BEEIF_DATA_DIR);
+    bee_dal_files_init(dal_data_root());
 
     g_fd = open_serial(serial_port(), DAL_OBC_RS422_BAUD);
     if (g_fd < 0) {

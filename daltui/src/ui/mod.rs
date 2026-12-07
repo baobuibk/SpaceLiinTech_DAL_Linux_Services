@@ -1319,7 +1319,7 @@ mod camera_layout_tests {
             assert_eq!(text.matches(label).count(), 2, "missing {label}\n{text}");
         }
         assert!(text.contains("IMAGE TRANSFER"));
-        assert!(text.contains("Folder: images/exp"));
+        assert!(text.contains("Folder: /home/bee/data"));
     }
 
     #[test]

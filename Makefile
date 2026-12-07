@@ -1,6 +1,6 @@
 # Build and stage OBC service tools under service/deploy/.
 
-DEPLOY_DIRS := samv71_xbld avr_xbld spi_flash_s25 spi_eeprom_cat93 rs422_service dal_pdu \
+DEPLOY_DIRS := storage samv71_xbld avr_xbld spi_flash_s25 spi_eeprom_cat93 rs422_service dal_pdu \
                fpga_program usb_cam hk_service temp_service bme_service \
                dal dal_obc_fsw daltui OBC_GUI EXP_GUI exp_test_gui lite-client gs-client
 
@@ -17,7 +17,7 @@ BUILD_DIRS := fpga_program/build-target \
 
 .PHONY: deploy clean_deploy clean deploy-samv71 deploy-avr deploy-fpga-program deploy-spi-flash-s25 deploy-spi-eeprom-cat93 deploy-pdu-gui deploy-usb-cam deploy-hk-service deploy-temp-service deploy-bme-service deploy-dal deploy-dal-obc-fsw deploy-daltui deploy-obc-gui deploy-exp-gui deploy-exp-test-gui deploy-lite-client deploy-gs-client package-sensor-sources package-dal-obc-fsw
 
-deploy: deploy-samv71 deploy-avr deploy-spi-flash-s25 deploy-spi-eeprom-cat93 deploy-fpga-program deploy-pdu-gui deploy-usb-cam deploy-hk-service deploy-temp-service deploy-bme-service deploy-dal deploy-dal-obc-fsw deploy-daltui deploy-obc-gui deploy-exp-gui deploy-exp-test-gui deploy-lite-client deploy-gs-client
+deploy: deploy-storage deploy-samv71 deploy-avr deploy-spi-flash-s25 deploy-spi-eeprom-cat93 deploy-fpga-program deploy-pdu-gui deploy-usb-cam deploy-hk-service deploy-temp-service deploy-bme-service deploy-dal deploy-dal-obc-fsw deploy-daltui deploy-obc-gui deploy-exp-gui deploy-exp-test-gui deploy-lite-client deploy-gs-client
 
 # Remove only artifacts staged by the deploy target. Keep deploy/Makefile,
 # deploy/README.md, and separately staged tools such as dal_pdu.
@@ -104,3 +104,9 @@ package-dal-obc-fsw:
 .PHONY: daltui-windows
 daltui-windows:
 	daltui/tools/build-windows.sh
+
+.PHONY: deploy-storage
+deploy-storage:
+	install -d deploy/storage
+	install -m 0644 storage/*.mount storage/*.service storage/*.rules storage/*.conf storage/*.py storage/*.md deploy/storage/
+	install -m 0755 storage/*.sh deploy/storage/

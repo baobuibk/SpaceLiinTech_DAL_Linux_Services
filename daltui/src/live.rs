@@ -8,7 +8,7 @@ use crate::controls::Sub;
 use crate::json::Json;
 use crate::link::{Done, Link, Mode, Reply, Why, DEFAULT_CONSOLE, DEFAULT_RS422};
 use crate::proto::{self, Board, Cmd};
-use crate::sim::{unix_now, Level, Shot, ShotState, Sim};
+use crate::sim::{unix_now, HkStorage, Level, Shot, ShotState, Sim};
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -302,6 +302,8 @@ impl Sim {
         o.boot_count = None;
         o.cpu_pct = f32::NAN;
         o.mem_pct = f32::NAN;
+        o.boot_medium = "unknown";
+        o.hk_storage = HkStorage { status: "unknown", folder: "unknown" };
         o.sd_usage = None;
         o.rx_frames = NA_U32;
         o.tx_frames = NA_U32;
@@ -2304,6 +2306,10 @@ mod ir_camera_tests {
             s.exp.camera[1].saved_file.as_deref(),
             Some("images/exp/EXP_C1_B00000009_O00000011_E2.bin")
         );
+        let flat = std::str::from_utf8(saved).unwrap()
+            .replace("images/exp/EXP_C1_B00000009_O00000011_E2.bin", "IR1_1207012345.bin");
+        apply_inventory_snapshot(&mut s, flat.as_bytes()).unwrap();
+        assert_eq!(s.exp.camera[1].saved_file.as_deref(), Some("IR1_1207012345.bin"));
         s.exp.camera[1].saved_file = None;
         let wrong_boot = br#"{"table":6,"fresh":true,"data":{"boot_id":10},"download":{"boot_id":9,"object_id":17,"type":3,"source":1,"file":"images/exp/old.bin"}}"#;
         apply_inventory_snapshot(&mut s, wrong_boot).unwrap();
@@ -2599,7 +2605,14 @@ fn apply_inventory_snapshot(s: &mut Sim, payload: &[u8]) -> Result<String, Strin
         || boot != saved_boot
         || saved.get("type").i64() != Some(3)
         || !matches!(source, Some(0 | 1))
-        || file.is_none_or(|f| !f.starts_with("images/exp/") || f.contains(".."))
+        || file.is_none_or(|f| {
+            let old_name = ["images/exp/", "sdcard/images/exp/", "emmc/images/exp/"]
+                .iter().find_map(|prefix| f.strip_prefix(prefix));
+            let name = old_name.unwrap_or(f);
+            name.is_empty() || name.contains(['/', '\\']) || name.contains("..")
+                || name.chars().any(char::is_control) || !name.ends_with(".bin")
+                || (old_name.is_none() && crate::data_transfer::download_folder(1, name) != Some("images/exp"))
+        })
     {
         return Ok("no new saved EXP image".into());
     }
@@ -2724,6 +2737,8 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
         }
         (1, 0) => match proto::dec_sys_info(p) {
             Some(i) => {
+                s.obc.boot_medium = match p[2] >> 6 { 1 => "eMMC", 2 => "SD", _ => "unknown" };
+                s.obc.hk_storage = HkStorage::from_sys_info(p[2]);
                 s.obc.sd_usage = proto::dec_sd_usage(p);
                 s.pdu.online = i[0].online;
                 s.exp.link = i[1].online;

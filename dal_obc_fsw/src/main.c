@@ -21,6 +21,7 @@
 #include <errno.h>
 
 #include "dal_obc_config.h"
+#include "bee_dal_files.h"
 #include "utils/error.h"
 #include "services/hk_service.h"
 #include "services/bee_dal_tmtc_service.h"
@@ -245,6 +246,8 @@ static bool run_main_loop(void)
  * ============================================================================ */
 int main(int argc, char *argv[])
 {
+    if (argc == 3 && !strcmp(argv[1], "--publish-data-files"))
+        return bee_dal_publish_volume(argv[2]) ? 1 : 0;
     if (argc > 1 && strcmp(argv[1], "--gui-hw") == 0)
         return gui_hw_main(argc, argv);
     const char *verbose_env = getenv("DAL_OBC_VERBOSE");

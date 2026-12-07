@@ -2,6 +2,7 @@
  * hk_fs.c - Filesystem publish interface for hk_service
  */
 
+#include "dal_storage.h"
 #include "hk_fs.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -175,6 +176,7 @@ int hk_fs_write_obc_json(HkFs *fs, time_t ts, const HkObcTemp *temp,
     else
         snprintf(boot_buf, sizeof(boot_buf), "%ld", boot_count);
 
+    unsigned boot = dal_boot_medium();
     snprintf(path, sizeof(path), "%s/obc_data.json", fs->run_dir);
 
     snprintf(buf, sizeof(buf),
@@ -182,6 +184,8 @@ int hk_fs_write_obc_json(HkFs *fs, time_t ts, const HkObcTemp *temp,
         "  \"board\": \"obc\",\n"
         "  \"schema_version\": 1,\n"
         "  \"online\": 1,\n"
+        "  \"boot_medium\": \"%s\",\n"
+        "  \"storage\": \"%s\",\n"
         "  \"boot_count\": %s,\n"
         "  \"obc_timestamp\": %ld,\n"
         "  \"temp_valid\": %d,\n"
@@ -204,7 +208,8 @@ int hk_fs_write_obc_json(HkFs *fs, time_t ts, const HkObcTemp *temp,
         "  \"pwr_volt_v\": [%.3f, %.3f, %.3f, %.3f, %.3f, %.3f, %.3f, %.3f],\n"
         "  \"pwr_curr_a\": [%.3f, %.3f, %.3f, %.3f, %.3f, %.3f, %.3f, %.3f]\n"
         "}\n",
-        boot_buf, (long)ts, temp->valid, temp->src_timestamp, temp->onboard_c,
+        boot == 1 ? "eMMC" : boot == 2 ? "SD" : "unknown",
+        dal_storage_text(dal_storage_status()), boot_buf, (long)ts, temp->valid, temp->src_timestamp, temp->onboard_c,
         ntc[0], ntc[1], ntc[2], ntc[3],
         bme->valid, (long)bme->src_timestamp, bme->temperature_c,
         bme->pressure_pa, bme->humidity_rh,

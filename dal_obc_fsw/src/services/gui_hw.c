@@ -1,3 +1,4 @@
+#include "dal_storage.h"
 #include "services/capture_stamp.h"
 #include "services/gui_hw.h"
 #include "dal_obc_config.h"
@@ -368,12 +369,8 @@ int gui_hw_capture_mipi(unsigned board,unsigned sensor,char *saved_path,
     printf("[MIPI] %s route: wall=%.3fs\n",result?"FAIL":"DONE",mipi_seconds()-stage);
     char path[PATH_MAX]={0},png[PATH_MAX]={0},high[PATH_MAX]={0},low[PATH_MAX]={0};
     if (!result) {
-        const char *directory=setting("DAL_GUI_MIPI_DATA_DIR",BEEIF_DATA_DIR "/images/mipi");
-        if (!getenv("DAL_GUI_MIPI_DATA_DIR")) {
-            if ((mkdir(BEEIF_DATA_DIR,0755)&&errno!=EEXIST) ||
-                (mkdir(BEEIF_DATA_DIR "/images",0755)&&errno!=EEXIST)) result=-1;
-        }
-        if (!result && mkdir(directory,0755)&&errno!=EEXIST) result=-1;
+        char directory[PATH_MAX];
+        result = dal_camera_directory(256 * DAL_MIB, directory, sizeof(directory));
         if (!result) {
             char stamp[11];
             unsigned slot = 0;
@@ -405,6 +402,7 @@ int gui_hw_capture_mipi(unsigned board,unsigned sensor,char *saved_path,
             if (result || stat(path,&st)!=0 || !S_ISREG(st.st_mode) || st.st_size!=MIPI_RAW_BYTES) {
                 unlink(path);fprintf(stderr,"MIPI capture failed or incomplete RAW frame\n");result=-1;
             } else {
+                if (dal_product_link(path, false)) result = -1;
                 printf("Saved %s (%ld bytes)\n",path,(long)st.st_size);
                 const char *converter=setting("DAL_GUI_MIPI_PNG","/home/root/tools/bin/raw_png");
                 char *const png_args[]={(char *)converter,"-H","3840","-W","5120",
@@ -419,6 +417,7 @@ int gui_hw_capture_mipi(unsigned board,unsigned sensor,char *saved_path,
                     result=-1;
                 } else {
                     unlink(low);
+                    if (dal_product_link(png, false)) result = -1;
                     if (saved_path && path_capacity) snprintf(saved_path,path_capacity,"%s",png);
                     if (saved_bytes) *saved_bytes=(uint64_t)st.st_size;
                     printf("Saved %s (%ld bytes)\n",png,(long)st.st_size);

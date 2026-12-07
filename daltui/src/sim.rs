@@ -189,6 +189,38 @@ pub fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
+pub struct HkStorage {
+    pub status: &'static str,
+    pub folder: &'static str,
+}
+
+impl HkStorage {
+    pub fn from_sys_info(flags: u8) -> Self {
+        let (status, folder) = match (flags >> 3) & 7 {
+            0 => ("Single folder", "/home/bee/data"),
+            1 => ("SD ready", "/home/bee/data"),
+            2 => ("eMMC (SD offline)", "/home/bee/data"),
+            3 => ("eMMC (SD read-only)", "/home/bee/data"),
+            4 => ("eMMC (SD low space)", "/home/bee/data"),
+            5 => ("no writable volume", "unavailable"),
+            _ => ("unknown", "unknown"),
+        };
+        Self { status, folder }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn hk_folder_follows_write_selection_independently_of_boot_medium() {
+    for boot in [0, 1, 2] {
+        for (code, folder) in [(0, "/home/bee/data"), (1, "/home/bee/data"),
+            (2, "/home/bee/data"), (3, "/home/bee/data"),
+            (4, "/home/bee/data"), (5, "unavailable"), (7, "unknown")] {
+            assert_eq!(HkStorage::from_sys_info(boot << 6 | code << 3 | 7).folder, folder);
+        }
+    }
+}
+
 pub struct Obc {
     pub fsw_up: bool,
     pub rs422_up: bool,
@@ -199,6 +231,8 @@ pub struct Obc {
     pub rtc_offset: i64,
     pub cpu_pct: f32,
     pub mem_pct: f32,
+    pub boot_medium: &'static str,
+    pub hk_storage: HkStorage,
     pub sd_usage: Option<(u64, u64)>,
     pub temp_onboard: f32,
     pub ntc: [f32; 4],
@@ -723,6 +757,8 @@ impl Sim {
             rtc_offset: 0,
             cpu_pct: 12.0,
             mem_pct: 31.0,
+            boot_medium: "eMMC",
+            hk_storage: HkStorage::from_sys_info(0),
             sd_usage: Some((13 << 30, 32 << 30)),
             temp_onboard: 34.0,
             ntc: [28.0, 29.0, 31.0, 30.0],
@@ -2602,7 +2638,7 @@ impl Sim {
                 self.obc.led_pwm = self.obc.usb_led_pwm[cam];
                 let utc = civil(unix_now() + self.obc.rtc_offset);
                 let stamp: String = utc[5..].chars().filter(char::is_ascii_digit).collect();
-                let path = format!("/home/bee/data/images/usb/USB{cam}_{stamp}.jpg");
+                let path = format!("/home/bee/data/USB{cam}_{stamp}.jpg");
                 let sh = &mut self.obc.usb_shot[cam];
                 *sh = Shot {
                     state: ShotState::Capturing,
@@ -2630,7 +2666,7 @@ impl Sim {
                 self.obc.mipi_route = Some((c, sn));
                 let utc = civil(unix_now() + self.obc.rtc_offset);
                 let stamp: String = utc[5..].chars().filter(char::is_ascii_digit).collect();
-                let path = format!("/home/bee/data/images/mipi/M{c}{sn}_{stamp}.png");
+                let path = format!("/home/bee/data/M{c}{sn}_{stamp}.png");
                 self.obc.mipi_shot = Shot {
                     state: ShotState::Capturing,
                     path: path.clone(),

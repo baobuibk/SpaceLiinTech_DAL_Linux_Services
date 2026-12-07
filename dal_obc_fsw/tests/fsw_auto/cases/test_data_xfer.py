@@ -88,6 +88,16 @@ class DataTransfer(FswTestCase):
             self.link.txrx(3, address).expect_err(0)
         self.link.txrx(3, DES).expect_ack(3, DES, 4)
 
+    def test_flat_products_and_internal_files(self):
+        root = self.fsw.data_dir
+        for name in ("ST_0101123456.csv", "IR0_0101123456.bin", "LWL_0101123456.bin",
+                     "PC_0101123456.bin", ".exp_objects.sqlite", "unrelated.bin"):
+            (root / name).write_bytes(name.encode())
+        self.assertEqual(self.lst(), (6, 1, 2))
+        self.assertEqual(self.sel(0, 64, type_=1)["name"], "IR0_0101123456.bin")
+        self.assertEqual(self.get(0).expect_ack(3, GET), b"IR0_0101123456.bin")
+        self.assertEqual(self.sel(1, 64, type_=2)["name"], "PC_0101123456.bin")
+
     def test_dat_02_mark_filter_and_strict_payload_length(self):
         i = self.index_of("HK0_20250101.csv")
         self.sel(i, 1024)

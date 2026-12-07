@@ -24,7 +24,7 @@ def main():
         data = json.loads(snapshot.read_text())
         assert data["board"] == "obc" and data["schema_version"] == 1
         assert (run_dir / "obc_status").read_text() == "online\n"
-        csvs = list((fsw.data_dir / "logs" / "hk").glob("HK0_*.csv"))
+        csvs = list(fsw.data_dir.glob("HK0_*.csv"))
         assert len(csvs) == 1 and "pac_valid" in csvs[0].read_text()
         print("OBC collector snapshot and HK0 CSV: OK")
     finally:

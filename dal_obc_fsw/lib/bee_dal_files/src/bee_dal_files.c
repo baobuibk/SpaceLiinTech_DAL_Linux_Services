@@ -2,6 +2,7 @@
 #define _FILE_OFFSET_BITS 64
 #endif
 /* bee_dal_files.c */
+#include "dal_storage.h"
 #include "bee_dal_files.h"
 #include "bee_dal_crc32.h"
 
@@ -11,6 +12,7 @@
 #include <string.h>
 #include <errno.h>
 #include <dirent.h>
+#include <fnmatch.h>
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -32,7 +34,7 @@ static bee_dal_files_state_t g_files;
 
 /* Mark store keys use relative paths so matching basenames in different
  * source folders remain independent. */
-typedef struct { char name[BEE_DAL_FILES_NAME_MAX]; uint8_t mark; } bee_dal_mark_entry_t;
+typedef struct { char name[BEE_DAL_FILES_REL_PATH_MAX]; uint8_t mark; } bee_dal_mark_entry_t;
 
 static bee_dal_mark_entry_t g_marks[BEE_DAL_FILES_MAX_HK];
 static uint32_t             g_marks_count = 0;
@@ -59,7 +61,7 @@ static void mark_set_inmem(const char *name, uint8_t mark)
         return;
     }
     memmove(&g_marks[idx + 1], &g_marks[idx], (size_t)(g_marks_count - idx) * sizeof(g_marks[0]));
-    snprintf(g_marks[idx].name, BEE_DAL_FILES_NAME_MAX, "%s", name);
+    snprintf(g_marks[idx].name, sizeof(g_marks[idx].name), "%s", name);
     g_marks[idx].mark = mark;
     g_marks_count++;
 }
@@ -75,7 +77,7 @@ static void mark_append_log(const char *name, uint8_t mark)
         fprintf(stderr, "[FILES] open marks log '%s': %s\n", path, strerror(errno));
         return;
     }
-    char line[BEE_DAL_FILES_NAME_MAX + 8];
+    char line[BEE_DAL_FILES_REL_PATH_MAX + 8];
     int ln = snprintf(line, sizeof(line), "%s %u\n", name, (unsigned)mark);
     if (ln > 0 && (size_t)ln < (int)sizeof(line)) {
         if (write(fd, line, (size_t)ln) != ln)
@@ -118,19 +120,19 @@ static void mark_compact(void)
 
 /* Defensive line parse -- bounded buffers, reject anything that doesn't
  * cleanly parse (torn write / bit flip on flash must not OOB-read). */
-static void mark_parse_line(char *line)
+static void mark_parse_line(char *line, const char *prefix)
 {
     size_t len = strlen(line);
     while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
         line[--len] = '\0';
-    if (len == 0 || len >= (BEE_DAL_FILES_NAME_MAX + 8)) return;
+    if (len == 0 || len >= (BEE_DAL_FILES_REL_PATH_MAX + 8)) return;
 
     char *sp = strrchr(line, ' ');
     if (!sp || sp == line) return;
     *sp = '\0';
 
     size_t nlen = (size_t)(sp - line);
-    if (nlen == 0 || nlen >= BEE_DAL_FILES_NAME_MAX) return;
+    if (nlen == 0 || nlen >= BEE_DAL_FILES_REL_PATH_MAX) return;
 
     const char *num = sp + 1;
     if (!*num) return;
@@ -138,33 +140,41 @@ static void mark_parse_line(char *line)
     long v = strtol(num, &endp, 10);
     if (endp == num || *endp != '\0' || v < 0 || v > 255) return;
 
-    mark_set_inmem(line, (uint8_t)v);
+    char key[BEE_DAL_FILES_REL_PATH_MAX];
+    if (snprintf(key, sizeof(key), "%s%s", prefix, line) < (int)sizeof(key))
+        mark_set_inmem(key, (uint8_t)v);
 }
 
-static void mark_load_file(const char *path)
+static void mark_load_file(const char *path, const char *prefix)
 {
     FILE *fp = fopen(path, "rb");
     if (!fp) return; /* absent on first boot -- not an error */
 
-    char line[BEE_DAL_FILES_NAME_MAX + 8];
+    char line[BEE_DAL_FILES_REL_PATH_MAX + 8];
     while (fgets(line, sizeof(line), fp))
-        mark_parse_line(line);
+        mark_parse_line(line, prefix);
     fclose(fp);
 }
 
 /* Baseline = last compacted snapshot, replay log on top (last write wins). */
+static void load_volume_marks(const char *prefix)
+{
+    char path[512];
+    const char *files[] = {BEE_DAL_MARKS_FILE, BEE_DAL_MARKS_LOG_FILE};
+    for (unsigned i = 0; i < 2; i++) {
+        int n = snprintf(path, sizeof(path), "%s/%s%s", g_files.data_dir, prefix, files[i]);
+        if (n > 0 && (size_t)n < sizeof(path)) mark_load_file(path, prefix);
+    }
+}
+
 static void marks_init(void)
 {
     g_marks_count = 0;
-
-    char path[512];
-    int n = snprintf(path, sizeof(path), "%s/%s", g_files.data_dir, BEE_DAL_MARKS_FILE);
-    if (n > 0 && (size_t)n < sizeof(path)) mark_load_file(path);
-
-    n = snprintf(path, sizeof(path), "%s/%s", g_files.data_dir, BEE_DAL_MARKS_LOG_FILE);
-    if (n > 0 && (size_t)n < sizeof(path)) mark_load_file(path);
-
-    printf("[FILES] marks loaded: %u entries\n", g_marks_count);
+    if (dal_managed_storage()) {
+        load_volume_marks("sdcard/");
+        load_volume_marks("emmc/");
+    }
+    load_volume_marks("");
 }
 
 static void marks_merge_prune_filter(uint8_t mark_filt)
@@ -230,10 +240,11 @@ xerr_t bee_dal_files_init(const char *data_dir)
 
 static bool daily_csv_name(const char *name, const char *day)
 {
-    size_t len = strlen(name);
-    return len == 16 &&
-           (!memcmp(name, "HK0_", 4) || !memcmp(name, "HK1_", 4) || !memcmp(name, "HK2_", 4)) &&
-           !memcmp(name + 4, day, 8) && !memcmp(name + 12, ".csv", 4);
+    if (strncmp(name, "HK", 2) || name[2] < '0' || name[2] > '2') return false;
+    const char *suffix = name + 3;
+    if (*suffix == 'E') suffix++;
+    return strlen(suffix) == 13 && *suffix == '_' &&
+           !memcmp(suffix + 1, day, 8) && !strcmp(suffix + 9, ".csv");
 }
 
 static bool active_daily_csv(const char *name)
@@ -271,22 +282,62 @@ static const char *const source_dirs[3][5] = {
     {"logs/lwl", "logs/pc", NULL}
 };
 
-static void scan_source(uint8_t type, const char *folder, uint32_t *seen)
+/* Only published mission products belong in the flat downlink catalog. */
+static bool flat_product(uint8_t type, const char *name)
+{
+    static const char *const patterns[3][7] = {
+        {"HK[0-2]_*.csv", "HK[0-2]E_*.csv", "ST_*.csv", NULL},
+        {"USB[0-3]_*.jpg", "ST_*U[1-4].jpg", "M[01][0-3]_*.raw",
+         "M[01][0-3]_*.png", "IR[01]_*.bin", "[AB]??????????????.bin", NULL},
+        {"LWL_*.bin", "PC_*.bin", "[LP]??????????????.bin", NULL}
+    };
+    for (unsigned i = 0; patterns[type][i]; i++)
+        if (fnmatch(patterns[type][i], name, 0) == 0) return true;
+    return false;
+}
+
+/* Rebuild this boot filesystem's public links after installing or mounting
+ * a card containing products written during a previous Linux session. */
+int bee_dal_publish_volume(const char *volume)
+{
+    const char *device = !strcmp(volume, DAL_SD_ROOT) ? "/dev/mmcblk1p3" :
+                         !strcmp(volume, DAL_EMMC_ROOT) ? "/dev/mmcblk0p3" : NULL;
+    if (!device || !dal_managed_storage()) return -1;
+    if (!dal_volume_matches(volume, device)) return 0;
+    DIR *dir = opendir(volume);
+    if (!dir) return -1;
+    int result = 0;
+    struct dirent *item;
+    while ((item = readdir(dir)) != NULL) {
+        const char *name = item->d_name;
+        if (!flat_product(0, name) && !flat_product(1, name) && !flat_product(2, name)) continue;
+        struct stat st;
+        if (fstatat(dirfd(dir), name, &st, AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode)) continue;
+        char path[512];
+        if (snprintf(path, sizeof(path), "%s/%s", volume, name) >= (int)sizeof(path) ||
+            dal_product_link(path, false)) result = -1;
+    }
+    closedir(dir);
+    return result;
+}
+
+static void scan_source(uint8_t type, const char *volume, const char *folder, uint32_t *seen)
 {
     char directory[512];
-    if (snprintf(directory, sizeof(directory), "%s/%s", g_files.data_dir, folder) >=
+    if (snprintf(directory, sizeof(directory), "%s/%s%s", g_files.data_dir, volume, folder) >=
         (int)sizeof(directory)) return;
     DIR *dir = opendir(directory);
     if (!dir) return; /* An unused source need not have a folder yet. */
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL) {
         if (ent->d_name[0] == '.' || strlen(ent->d_name) >= BEE_DAL_FILES_NAME_MAX) continue;
+        if (!*folder && !flat_product(type, ent->d_name)) continue;
         if (strcmp(folder, "self_test") == 0) {
             const char *ext = strrchr(ent->d_name, '.');
             if (!ext || strcmp(ext, type == 0 ? ".csv" : ".jpg") != 0) continue;
         }
         char relative[BEE_DAL_FILES_REL_PATH_MAX];
-        if (snprintf(relative, sizeof(relative), "%s/%s", folder, ent->d_name) >=
+        if (snprintf(relative, sizeof(relative), "%s%s%s%s", volume, folder, *folder ? "/" : "", ent->d_name) >=
             (int)sizeof(relative)) continue;
         scan_add_file(type, relative, ent->d_name, &g_files.count[type], seen);
     }
@@ -298,11 +349,22 @@ xerr_t bee_dal_files_scan(uint8_t mark_filt, uint32_t *out_snap_id, uint32_t *ou
 {
     struct stat root;
     if (stat(g_files.data_dir, &root) != 0 || !S_ISDIR(root.st_mode)) return XERR_IO;
+    if (dal_managed_storage()) marks_init(); /* Include legacy marks after card insertion. */
     memset(g_files.count, 0, sizeof(g_files.count));
     for (uint8_t type = 0; type < 3; type++) {
         uint32_t seen = 0;
-        for (unsigned source = 0; source_dirs[type][source]; source++)
-            scan_source(type, source_dirs[type][source], &seen);
+        scan_source(type, "", "", &seen);
+        if (dal_managed_storage()) {
+            scan_source(type, "sdcard/", "", &seen);
+            scan_source(type, "emmc/", "", &seen);
+        }
+        for (unsigned source = 0; source_dirs[type][source]; source++) {
+            const char *folder = source_dirs[type][source];
+            if (dal_managed_storage()) {
+                scan_source(type, "sdcard/", folder, &seen);
+                scan_source(type, "emmc/", folder, &seen);
+            } else scan_source(type, "", folder, &seen);
+        }
         if (seen > g_files.count[type])
             fprintf(stderr, "[FILES] category %u truncated at %u entries\n",
                     type, g_files.count[type]);
@@ -400,6 +462,7 @@ xerr_t bee_dal_files_delete(uint32_t snap_id, uint8_t data_type, uint32_t idx,
     bee_dal_file_entry_t *entry = &g_files.files[data_type][idx];
     if (data_type == 0 && active_daily_csv(entry->name)) return XERR_STATE;
     if (remove(path) != 0) return XERR_IO;
+    if (dal_managed_storage()) (void)dal_product_link(path, true);
     for (uint32_t i = idx; i + 1 < g_files.count[data_type]; i++)
         g_files.files[data_type][i] = g_files.files[data_type][i + 1];
     g_files.count[data_type]--;

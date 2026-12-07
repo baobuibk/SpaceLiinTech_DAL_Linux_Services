@@ -65,3 +65,4 @@ CTestTestfile.cmake
 !/deploy/.gitignore
 !/deploy/Makefile
 !/deploy/README.md
+!/deploy/Huong_dan_deploy_DAL.html

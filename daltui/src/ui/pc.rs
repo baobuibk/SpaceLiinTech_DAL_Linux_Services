@@ -109,7 +109,7 @@ pub fn draw(f: &mut Frame, st: &State, area: Rect) {
             },
         ),
         kv1("Origin", 10, "MCU PSRAM · PCLG v3", Color::Gray),
-        kv1("OBC folder", 10, "/home/bee/data/logs/pc/", Color::Cyan),
+        kv1("OBC folder", 10, "/home/bee/data", Color::Cyan),
         kv1("Downloaded", 10, "not confirmed by FSW", Color::Yellow),
     ];
     panel(f, left[0], "PC SYSTEM STATUS", Color::LightGreen, lines);

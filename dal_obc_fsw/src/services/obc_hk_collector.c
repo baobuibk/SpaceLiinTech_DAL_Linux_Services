@@ -1,3 +1,4 @@
+#include "dal_storage.h"
 #include "services/obc_hk_collector.h"
 
 #include "hk_bme_src.h"
@@ -62,12 +63,9 @@ static void *collect(void *unused)
     HkCsv csv;
     HkPac1934 pac[2];
     int available[2] = {0, 0};
-    char csv_dir[512];
+    const char *csv_dir = dal_data_root();
     const char *run_dir = setting("DAL_OBC_HK_RUN_DIR", "/run/dal/dal_obc_fsw");
-    const char *data_dir = setting("DAL_DATA_DIR", "/home/bee/data");
     if (hk_fs_init(&fs, run_dir) < 0) return NULL;
-    if (snprintf(csv_dir, sizeof(csv_dir), "%s/logs/hk", data_dir) >= (int)sizeof(csv_dir))
-        return NULL;
     hk_csv_init(&csv, csv_dir, "HK0", 60);
     const long count = boot_count();
     while (true) {

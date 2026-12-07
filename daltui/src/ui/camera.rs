@@ -120,7 +120,7 @@ fn usb_status(st: &State) -> Vec<Line<'static>> {
     );
     rows.push(Line::from(txt(format!(" USB {} exposure / focus: {params}", o.usb_sel + 1), Color::White)));
     rows.push(Line::from(txt(
-        " JPEG storage: /home/bee/data/images/usb",
+        " JPEG storage: /home/bee/data",
         Color::DarkGray,
     )));
     let shot = &o.usb_shot[o.usb_sel];
@@ -185,7 +185,7 @@ fn mipi_status(st: &State) -> Vec<Line<'static>> {
     }
     rows.push(Line::raw(""));
     rows.push(Line::from(txt(
-        " RAW + PNG: /home/bee/data/images/mipi",
+        " RAW + PNG: /home/bee/data",
         Color::DarkGray,
     )));
     let (state, color) = shot_status(&o.mipi_shot);

@@ -1,0 +1,9 @@
+[Unit]
+Description=Expose DAL products from %i in /home/bee/data
+After=home-bee-data-%i.mount
+ConditionPathIsMountPoint=/home/bee/data/%i
+
+[Service]
+Type=oneshot
+Environment=DAL_MANAGED_STORAGE=1
+ExecStart=/home/root/tools/bin/dal_obc_fsw --publish-data-files /home/bee/data/%i

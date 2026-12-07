@@ -1,3 +1,4 @@
+#include "dal_storage.h"
 #include "services/dose_wire.h"
 #include "thermal_wire.h"
 #include "services/flight_console_service.h"
@@ -1046,6 +1047,10 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
                 if (build[0]) append(info, sizeof(info), &used, " build=%s", build);
             }
         }
+        unsigned flags = reply->payload[2];
+        append(info, sizeof(info), &used, "\nstorage=%s boot=%s",
+               dal_storage_text((flags >> 3) & 7),
+               flags >> 6 == 1 ? "eMMC" : flags >> 6 == 2 ? "SD" : "unknown");
     }
     else if (type == 1 && addr == 1 && reply->length >= 4) {
         size_t off = 0;

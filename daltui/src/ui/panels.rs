@@ -154,6 +154,8 @@ fn obc(s: &Sim, rail_line: RailFn) -> (Vec<Panel>, Vec<Panel>) {
         }
     };
     let system = vec![
+        kv1("HK writes", 13, o.hk_storage.status, Color::White),
+        Line::raw(o.hk_storage.folder),
         kv(
             "RS-422",
             10,
@@ -700,7 +702,7 @@ fn exp_camera(s: &Sim, content_width: usize) -> (Vec<Panel>, Vec<Panel>) {
             lines,
         ));
     }
-    let mut transfer = vec![Line::from(txt("Folder: images/exp", Color::White))];
+    let mut transfer = vec![Line::from(txt("Folder: /home/bee/data", Color::White))];
     for i in 0..2 {
         if let Some(path) = &s.exp.camera[i].saved_file {
             let name = path.rsplit('/').next().unwrap_or(path);

@@ -1,0 +1,12 @@
+[Unit]
+Wants=dal-publish-data@sdcard.service
+Description=DAL sdcard payload partition
+BindsTo=dev-mmcblk1p3.device
+After=dev-mmcblk1p3.device
+
+[Mount]
+What=/dev/mmcblk1p3
+Where=/home/bee/data/sdcard
+Type=ext4
+Options=noatime,nodev,nosuid,errors=remount-ro
+TimeoutSec=10

@@ -94,7 +94,7 @@ class ExpDataCollection(unittest.TestCase):
         fsw.exp_responder = DataExp(ack, corrupt, noisy)
         fsw.extra_env = {"DAL_EXP_CSP_ENABLE": "1", "DAL_EXP_CSP_CLIENT": str(client),
                          "DAL_EXP_DATA_ENABLE": "1", "DAL_EXP_DATA_DIR": str(fsw.data_dir)}
-        folder = fsw.data_dir / "images/exp"
+        folder = fsw.data_dir
         try:
             fsw.start()
             deadline = time.monotonic() + 14
@@ -155,7 +155,7 @@ class ExpDataCollection(unittest.TestCase):
             while not ack.exists() and time.monotonic()<deadline:
                 time.sleep(.05)
             self.assertTrue(ack.exists())
-            image, = (fsw.data_dir / "images/exp").glob("IR1_*.bin")
+            image, = fsw.data_dir.glob("IR1_*.bin")
             self.assertEqual(image.read_bytes(), PAYLOAD)
             # The fake publisher repeats the same table sequence. It must expire even
             # though the CAN transport still succeeds.

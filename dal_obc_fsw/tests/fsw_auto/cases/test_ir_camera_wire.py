@@ -77,4 +77,4 @@ class IrCameraWire(unittest.TestCase):
             while phase()!=3:
                 self.assertLess(time.monotonic(),deadline,fsw.log_tail())
                 time.sleep(.1)
-            self.assertEqual(next((fsw.data_dir/"images/exp").glob("*.bin")).read_bytes(),PAYLOAD)
+            self.assertEqual(next(fsw.data_dir.glob("*.bin")).read_bytes(),PAYLOAD)

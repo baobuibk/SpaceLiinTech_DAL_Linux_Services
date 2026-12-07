@@ -15,19 +15,18 @@ Trên terminal OBC, dùng tài khoản root:
 
 ```sh
 systemctl start dal_obc_fsw
-ls -l /home/bee/data/logs/hk/
-ls -l /home/bee/data/images/exp/
+ls -lt /home/bee/data/
 ```
 
-Đường dẫn mặc định là `/home/bee/data`; thay bằng `DAL_DATA_DIR` nếu đã cấu hình root khác. Một thư mục có thể chưa tồn tại nếu chưa có file được tạo.
+Đường dẫn mặc định là `/home/bee/data`; thay bằng `DAL_DATA_DIR` nếu đã cấu hình root khác.
 
-| Data type | Tên trong DALTUI | Các folder dưới root dữ liệu OBC |
+| Data type | Tên trong DALTUI | File mới trong thư mục gốc |
 | --- | --- | --- |
-| `0` | `HK (housekeeping)` | `logs/hk/` |
-| `1` | `SCI1 (images)` | `images/usb/`, `images/mipi/`, `images/exp/` |
-| `2` | `SCI2 (LWL/PC logs)` | `logs/lwl/`, `logs/pc/` |
+| `0` | HK | CSV housekeeping và báo cáo self-test |
+| `1` | SCI1 | Ảnh USB, MIPI, IR và JPEG self-test |
+| `2` | SCI2 | Log `LWL_*.bin` và `PC_*.bin` |
 
-Ảnh nhiệt EXP dạng `.bin` vẫn thuộc **type 1**, còn log LWL và PC dạng `.bin` thuộc **type 2**. File được phân loại theo folder, không theo phần mở rộng. Các folder `data/lev/` và `data/other/` không còn được đưa vào danh sách TYPE `03`; file gốc không bị di chuyển hay xóa. Sau khi cập nhật FSW, chạy List lại vì type/index của log đã thay đổi. Xem [tên file và folder chi tiết](flight-command-register.md#file-types-and-storage-folders-on-the-obc).
+FSW phân loại file mới theo tên. Các file trong thư mục phân loại cũ vẫn có thể tải qua ICD.
 
 ### Nếu ảnh EXP chưa xuất hiện trên OBC
 
@@ -46,7 +45,7 @@ Nếu process đang có `DAL_EXP_DATA_ENABLE=0`, sửa giá trị thành `1` tro
 systemctl restart dal_obc_fsw
 ```
 
-Chờ log `saved .../images/exp/...` rồi mới lập danh sách file trên OBC. `pending` trên EXP hoặc `waiting for fsw` không có nghĩa file đã nằm trên OBC. `DAL_EXP_DATA_DIR`, nếu đặt riêng, cần trỏ cùng root với `DAL_DATA_DIR` để các file collector lưu xuất hiện trong danh sách TYPE `03`.
+Khi collector ghi log `saved /home/bee/data/IR0_...` hoặc `IR1_...`, chạy List để tìm ảnh theo tên. Collector và danh sách TYPE 03 dùng chung thư mục gốc.
 
 ## 2. Tải bằng DALTUI trên Pi
 
@@ -63,7 +62,7 @@ TERM=xterm-256color "$HOME/daltui-pi-arm64/daltui" \
 
 Thay đường dẫn chương trình và cổng adapter theo Pi thực tế. User chạy DALTUI cần quyền đọc/ghi serial và ghi folder nhận.
 
-Nếu không đặt `DAL_TUI_DOWNLOAD_DIR`, DALTUI lưu dưới `./data/` tính từ thư mục làm việc khi mở chương trình và giữ nguyên cấu trúc thư mục OBC: `logs/hk/`, `images/exp/`, `images/usb/`, `images/mipi/`, `logs/lwl/`, `logs/pc/`. Nếu đặt biến này, nó thay thế thư mục gốc `./data/`, các thư mục con vẫn giữ nguyên. `--poll` đọc housekeeping định kỳ; các nút tải file vẫn hoạt động trong control-only hoặc `--manual`.
+Nếu không đặt `DAL_TUI_DOWNLOAD_DIR`, DALTUI lưu dưới `./data/` tính từ thư mục làm việc khi mở chương trình và chia theo loại file: `logs/hk/`, `images/exp/`, `images/usb/`, `images/mipi/`, `logs/lwl/`, `logs/pc/`. Nếu đặt biến này, nó thay thế thư mục gốc `./data/`, các thư mục con vẫn giữ nguyên. `--poll` đọc housekeeping định kỳ; các nút tải file vẫn hoạt động trong control-only hoặc `--manual`.
 
 ### Thao tác OBC → Data transfer
 

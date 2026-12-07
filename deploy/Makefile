@@ -8,7 +8,10 @@ ACTIVE_UNITS := bme.service temp.service dal_obc_fsw.service
 STOP_UNITS := dal_obc_fsw.service hk_service.service temp.service bme.service rs422.service
 CONSOLE_SOCKET ?= /run/dal/dal_obc_fsw/console.sock
 
-STAGED_FILES := bme_service/bme_service bme_service/bme.service bme_service/LICENSE-BOSCH \
+STAGED_FILES := storage/boot-media.sh storage/boot_env.py storage/setup.sh storage/storage.conf \
+                storage/90-dal-storage.rules storage/dal-publish-data@.service storage/dal-boot-confirm.service \
+                storage/home-bee-data-emmc.mount storage/home-bee-data-sdcard.mount \
+                bme_service/bme_service bme_service/bme.service bme_service/LICENSE-BOSCH \
                 temp_service/temp_service temp_service/temp.service \
                 hk_service/hk_service hk_service/hk_service.service \
                 dal/dal dal_obc_fsw/dal_obc_fsw dal_obc_fsw/dal_flight_console dal_obc_fsw/dal_obc_fsw.service dal_obc_fsw/dal-obc-fsw.env daltui/daltui \
@@ -158,4 +161,14 @@ install: preflight
 	            fi; \
 	        done; \
 	    fi
-	@if [ -z "$(DESTDIR)" ]; then $(MAKE) start; fi
+	install -d "$(DESTDIR)/usr/lib/dal-storage" "$(DESTDIR)/etc/udev/rules.d" \
+	    "$(DESTDIR)/etc/systemd/system/dal_obc_fsw.service.d"
+	install -m 0755 storage/*.sh "$(DESTDIR)/usr/lib/dal-storage/"
+	install -m 0644 storage/boot_env.py "$(DESTDIR)/usr/lib/dal-storage/"
+	install -m 0644 storage/*.mount storage/*.service "$(DESTDIR)$(UNIT_DIR)/"
+	install -m 0644 storage/*.rules "$(DESTDIR)/etc/udev/rules.d/"
+	install -m 0644 storage/storage.conf "$(DESTDIR)/etc/systemd/system/dal_obc_fsw.service.d/"
+	@if [ -z "$(DESTDIR)" ]; then \
+	    /usr/lib/dal-storage/setup.sh && $(MAKE) start && \
+	    systemctl enable dal-boot-confirm.service && /usr/lib/dal-storage/boot-media.sh install; \
+	fi

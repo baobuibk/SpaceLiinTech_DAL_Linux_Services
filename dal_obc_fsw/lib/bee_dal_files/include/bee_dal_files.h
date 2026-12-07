@@ -23,6 +23,8 @@ typedef struct {
     uint32_t size;
 } bee_dal_file_entry_t;
 
+int bee_dal_publish_volume(const char *volume);
+
 xerr_t bee_dal_files_init(const char *data_dir);
 
 xerr_t bee_dal_files_scan(uint8_t mark_filt,

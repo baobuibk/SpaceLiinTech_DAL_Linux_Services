@@ -1,0 +1,13 @@
+[Unit]
+Description=Confirm successful DAL eMMC boot
+After=dal_obc_fsw.service
+Requires=dal_obc_fsw.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=30
+ExecStartPre=/bin/sh -c 'until test -S /run/dal/dal_obc_fsw/console.sock; do sleep 1; done'
+ExecStart=/usr/lib/dal-storage/boot-media.sh confirm
+
+[Install]
+WantedBy=multi-user.target

@@ -1,3 +1,4 @@
+#include "dal_storage.h"
 #include "services/exp_csp_service.h"
 #include "services/exp_data_service.h"
 #include "services/exp_csp_can.h"
@@ -658,10 +659,7 @@ static void *thread_main(void *unused)
 {
     (void)unused;
     HkCsv csv, flow_csv;
-    char csv_dir[512];
-    if (snprintf(csv_dir, sizeof(csv_dir), "%s/logs/hk",
-                 setting("DAL_DATA_DIR", "/home/bee/data")) >= (int)sizeof(csv_dir))
-        return NULL;
+    const char *csv_dir = dal_data_root();
     hk_csv_init(&csv, csv_dir, "HK1", 60);
     hk_csv_init(&flow_csv, csv_dir, "HK2", 5);
     printf("[EXP-FLOW] collecting cached flow samples to %s/HK2_YYYYMMDD.csv every 5 s\n", csv_dir);

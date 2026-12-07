@@ -10,7 +10,7 @@ from fsw_auto.fixtures import Fsw
 class UvcPwm(unittest.TestCase):
     def test_timestamp_collision_preserves_existing_jpegs(self):
         with Fsw() as fsw:
-            folder = fsw.tmp / "uvc"
+            folder = fsw.data_dir
             folder.mkdir(exist_ok=True)
             now = int(time.time())
             for t in range(now, now + 15):
@@ -89,7 +89,7 @@ class UvcPwm(unittest.TestCase):
             self.assertEqual((status[0] >> 4), 3, fsw.log_tail())
             self.assertEqual(observed.read_text(), "1,400000")
             self.assertEqual((pwm / "enable").read_text(), "0")
-            images = list((fsw.tmp / "uvc").glob("USB1_*.jpg"))
+            images = list((fsw.data_dir).glob("USB1_*.jpg"))
             assert len(images) == 1
             assert images[0].name in {time.strftime("USB1_%m%d%H%M%S.jpg", time.gmtime(t))
                                       for t in range(started, int(time.time()) + 1)}

@@ -1,0 +1,2 @@
+ACTION=="add", SUBSYSTEM=="block", KERNEL=="mmcblk0p3", ATTRS{type}=="MMC", ENV{ID_FS_TYPE}=="ext4", TAG+="systemd", ENV{SYSTEMD_WANTS}+="home-bee-data-emmc.mount"
+ACTION=="add", SUBSYSTEM=="block", KERNEL=="mmcblk1p3", ATTRS{type}=="SD", ENV{ID_FS_TYPE}=="ext4", TAG+="systemd", ENV{SYSTEMD_WANTS}+="home-bee-data-sdcard.mount"

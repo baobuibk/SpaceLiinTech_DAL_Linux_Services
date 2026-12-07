@@ -53,7 +53,7 @@ pub struct Transfer {
     pub automatic: bool,
     pub status: String,
     pub path: String,
-    pub source_path: Option<String>,
+    download_path: Option<String>,
     pub verified: bool,
     crc: u32,
     output: Option<File>,
@@ -78,7 +78,7 @@ impl Default for Transfer {
             automatic: false,
             status: "List files to begin".into(),
             path: String::new(),
-            source_path: None,
+            download_path: None,
             verified: false,
             crc: !0,
             output: None,
@@ -100,7 +100,7 @@ fn self_test_run(run: &str) -> bool {
 }
 
 // The native dat_sel reply supplies the category and the producer's basename.
-fn source_folder(kind: u8, name: &str) -> Option<&'static str> {
+pub(crate) fn download_folder(kind: u8, name: &str) -> Option<&'static str> {
     if kind == 0 {
         let report = name.strip_prefix("ST").and_then(|n| n.strip_suffix(".csv"))
             .is_some_and(self_test_run);
@@ -168,7 +168,7 @@ impl Transfer {
         self.automatic = false;
         self.broken = true;
         self.selected = None;
-        self.source_path = None;
+        self.download_path = None;
         self.counts = None;
         self.output = None;
         self.status = format!("Error: {e}; select file again");
@@ -181,7 +181,7 @@ impl Transfer {
         self.verified = false;
         self.broken = false;
         self.path.clear();
-        self.source_path = None;
+        self.download_path = None;
         self.automatic = false;
     }
     pub fn plan(&mut self, id: &str) -> Result<Vec<Cmd>, String> {
@@ -288,10 +288,10 @@ impl Transfer {
             return Err("Invalid source file name".into());
         }
         let relative = self
-            .source_path
+            .download_path
             .as_deref()
-            .ok_or("Source path unavailable; update OBC FSW and select the file again")?;
-        let (folder, basename) = relative.rsplit_once('/').ok_or("Invalid source path")?;
+            .ok_or("Download path unavailable; select the file again")?;
+        let (folder, basename) = relative.rsplit_once('/').ok_or("Invalid download path")?;
         let kind = self.selected.as_ref().ok_or("No selection")?.kind;
         if basename != name
             || !matches!(
@@ -301,7 +301,7 @@ impl Transfer {
                     | (2, "logs/lwl" | "logs/pc")
             )
         {
-            return Err("Source path does not match selected file/category".into());
+            return Err("Download path does not match selected file/category".into());
         }
         fs::create_dir_all(root.join(folder)).map_err(|e| e.to_string())?;
         self.final_path = root.join(relative);
@@ -402,9 +402,9 @@ impl Transfer {
                     return Err("Selection metadata does not match request/size".into());
                 }
                 self.reset_download();
-                let folder = source_folder(m.kind, &m.name)
-                    .ok_or("Source folder unknown for this OBC filename")?;
-                self.source_path = Some(format!("{folder}/{}", m.name));
+                let folder = download_folder(m.kind, &m.name)
+                    .ok_or("Unknown local folder for this file category")?;
+                self.download_path = Some(format!("{folder}/{}", m.name));
                 self.selected = Some(m);
                 self.status = "OK: selected; ready to download".into();
             }
@@ -478,8 +478,8 @@ impl Transfer {
                 format!("Expected CRC32: {:08X}", m.crc),
             ]);
         }
-        if let Some(path) = &self.source_path {
-            v.push(format!("Source: {path}"));
+        if let Some(path) = &self.download_path {
+            v.push(format!("Local relative path: {path}"));
         }
         v.extend([
             format!("Received: {} bytes / {} chunks", self.received, self.next),
@@ -500,7 +500,7 @@ impl Transfer {
                     &self.path
                 }
             ),
-            "Destination: ./data/<OBC relative path> (or DAL_TUI_DOWNLOAD_DIR)".into(),
+            "OBC data folder (default): /home/bee/data".into(),
             "Files are saved on the machine running DALTUI.".into(),
             "Use one file-transfer client at a time.".into(),
         ]);
@@ -548,7 +548,7 @@ mod tests {
         tm[5] = 64;
         tm[9..16].copy_from_slice(b"HK0.csv");
         assert!(transfer.reply(&cmd, &tm).unwrap().is_none());
-        assert_eq!(transfer.source_path.as_deref(), Some("logs/hk/HK0.csv"));
+        assert_eq!(transfer.download_path.as_deref(), Some("logs/hk/HK0.csv"));
         assert!(!transfer.busy);
     }
 
@@ -560,7 +560,7 @@ mod tests {
         tm[9..29].fill(b'A');
         let c = command(1, String::new(), vec![1, 0, 0, 0, 0, 64, 0]);
         assert!(t.reply(&c, &tm).unwrap_err().contains("19-byte"));
-        assert!(t.source_path.is_none());
+        assert!(t.download_path.is_none());
     }
 }
 
@@ -621,7 +621,7 @@ mod download_tests {
         fs::remove_file(&t.part).unwrap();
         let name = "EXP_C1_B00000078_O00000028_E2.bin";
         t.selected.as_mut().unwrap().name = name.into();
-        t.source_path = Some(format!("logs/hk/{name}"));
+        t.download_path = Some(format!("logs/hk/{name}"));
         t.open_output_in(&root).unwrap();
         let c = t.plan("obc.dat_download").unwrap().remove(0);
         t.reply(&c, b"abc").unwrap();
@@ -653,7 +653,7 @@ mod download_tests {
             assert!(t.open_output_in(&root).is_err(), "{name:?}");
         }
         t.selected.as_mut().unwrap().name = "image sample-01.bin".into();
-        t.source_path = Some("logs/hk/image sample-01.bin".into());
+        t.download_path = Some("logs/hk/image sample-01.bin".into());
         t.open_output_in(&root).unwrap();
         let c = t.plan("obc.dat_download").unwrap().remove(0);
         t.reply(&c, b"abc").unwrap();
@@ -702,14 +702,14 @@ mod download_tests {
         }
     }
     #[test]
-    fn download_requires_verified_source_path() {
+    fn download_requires_verified_download_path() {
         let (mut t, root) = transfer(b"abc", 3);
         t.output = None;
         fs::remove_file(&t.part).unwrap();
         assert!(t
             .open_output_in(&root)
             .unwrap_err()
-            .contains("Source path unavailable"));
+            .contains("Download path unavailable"));
         let cmd = command(1, String::new(), vec![1, 0, 0, 0, 0, 3, 0]);
         for invalid in [
             "../test.bin",

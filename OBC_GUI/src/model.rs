@@ -158,8 +158,21 @@ fn flight_state() -> Result<Value,String> {
     Ok(state)
 }
 
+fn storage_summary() -> String {
+    let snapshot = std::fs::read("/run/dal/dal_obc_fsw/obc_data.json")
+        .ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let Some(v) = snapshot else { return "Storage status unavailable".into() };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |t| t.as_secs() as i64);
+    let age = now.saturating_sub(v["obc_timestamp"].as_i64().unwrap_or(0));
+    format!("Boot: {}  HK: {}{}", v["boot_medium"].as_str().unwrap_or("unknown"),
+            v["storage"].as_str().unwrap_or("unknown"),
+            if (0..=15).contains(&age) { "" } else { " (stale)" })
+}
+
 pub struct Snapshots {
     pub obc: Result<Value, String>,
+    storage: String,
     pub exp: Result<Value, String>,
     pub exp_uart: Result<Value, String>,
     pub pdu: Result<Value, String>,
@@ -170,6 +183,7 @@ pub struct Snapshots {
 impl Default for Snapshots {
     fn default() -> Self {
         Self {
+            storage: "Waiting for storage status".into(),
             obc: Err("Waiting for OBC data".into()),
             exp: Err("Waiting for EXP data".into()),
             exp_uart: Err("Waiting for EXP UART data".into()),
@@ -201,6 +215,7 @@ impl Snapshots {
             return;
         }
         self.last_read = Some(Instant::now());
+        self.storage = storage_summary();
         match flight_state() {
             Ok(mut state) => {
                 let mut obc=state["obc"].take();
@@ -233,6 +248,7 @@ impl Snapshots {
     }
     pub fn set_simulated(&mut self, obc: Value, exp: Value, pdu: Value) {
         self.simulated = true;
+        self.storage = "Boot: eMMC  HK: SD ready".into();
         self.obc = Ok(obc);
         self.exp = Ok(exp);
         self.exp_uart = Ok(serde_json::json!({
@@ -317,7 +333,7 @@ impl Snapshots {
         v
     }
     pub fn home_cards(&self) -> [Vec<String>; 3] {
-        let mut obc = vec![self.status(false).replace("LIVE", "ONLINE")];
+        let mut obc = vec![self.status(false).replace("LIVE", "ONLINE"), self.storage.clone()];
         match &self.obc {
             Ok(v) => {
                 obc.push(format!(
@@ -522,6 +538,7 @@ impl Snapshots {
         let mut lines=vec![if self.simulated {"SIMULATED FLIGHT TELEMETRY".into()}
             else {"FLIGHT SOFTWARE TELEMETRY".into()}];
         lines.push(String::new());
+        lines.push(self.storage.clone());
         lines.push(self.status(false).replace("LIVE", "ONLINE"));
         match &self.obc {
             Ok(v) => {

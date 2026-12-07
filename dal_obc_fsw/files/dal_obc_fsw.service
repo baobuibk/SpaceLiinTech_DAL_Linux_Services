@@ -1,6 +1,7 @@
 [Unit]
 Description=BEE-DAL OBC flight software
 After=systemd-timesyncd.service temp.service bme.service startup.service
+RequiresMountsFor=/home/bee/data
 Wants=network.target temp.service bme.service
 
 [Service]

@@ -179,7 +179,7 @@ pub static OBC_CAM: &[Control] = &[
     c("UVC params", "obc.usb_exposure", "Exposure absolute", step(1, 5000, 1, "×100 µs"), "Manual exposure time. 157 equals 15.7 ms."),
     c("UVC params", "obc.usb_focus", "Focus absolute", step(1, 1023, 1, ""), "Manual lens position in camera units."),
     c("UVC params", "obc.usb_params_set", "Set UVC params", Kind::Action, "Apply manual exposure and focus to the selected camera and read both values back."),
-    c("USB cameras", "obc.capture", "Capture JPEG", Kind::Action, "usb_cam: MJPG frame saved in /home/bee/data/images/usb. Camera must be powered."),
+    c("USB cameras", "obc.capture", "Capture JPEG", Kind::Action, "usb_cam: MJPG frame saved in /home/bee/data. Camera must be powered."),
     c("MIPI cameras", "obc.mipi_sel", "MIPI camera", Kind::Choice(&["Camera 1", "Camera 2"]), "Selects the camera board (sel_mipicam_on2_off1 low = 1, high = 2)."),
     c("MIPI cameras", "obc.mipi_sensor", "Sensor", Kind::Choice(&["Sensor 0", "Sensor 1", "Sensor 2", "Sensor 3"]), "AR2020 sensor slot on the selected camera. Remembered per camera."),
     c("MIPI cameras", "obc.mipi_power", "Power (selected)", Kind::Toggle, "pow_mipicam_N and en_i2c_mipicam_N of the selected camera."),

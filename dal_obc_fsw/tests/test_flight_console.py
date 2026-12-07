@@ -471,7 +471,7 @@ def main():
                 time.sleep(0.02)
             else:
                 raise AssertionError(state)
-            images = list((pathlib.Path(tmp) / "uvc").glob("USB1_*.jpg"))
+            images = list((pathlib.Path(tmp) / "data").glob("USB1_*.jpg"))
             assert len(images) == 1
             assert images[0].name in {time.strftime("USB1_%m%d%H%M%S.jpg", time.gmtime(t))
                                       for t in range(started, int(time.time()) + 1)}

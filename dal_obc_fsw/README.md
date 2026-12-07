@@ -107,7 +107,7 @@ and `port_cfg restart` for the flight serial settings. It saves validated
 values atomically in `/etc/default/dal-obc-fsw`; restart the service to use
 them. DALTUI exposes these controls under **CFG → Flight software serial ports**.
 Its ICD file-list command includes the `HK0_YYYYMMDD.csv` and
-`HK1_YYYYMMDD.csv` files in `/home/bee/data/logs/hk/` as log files. The daily CSV that is still being appended can
+`HK1_YYYYMMDD.csv` files in `/home/bee/data/` as log files. The daily CSV that is still being appended can
 change during a chunk transfer; the host should verify the returned CRC and
 retry if it changes. Deletion of the current UTC day's CSV files is rejected
 because flight software may still be writing them.
@@ -119,14 +119,15 @@ appears, it verifies its descriptor with `data_ready_collect <id>`, downloads
 32-byte chunks with `data_read <boot> <id> <offset> <length>` over the EXP UART,
 checks length and CRC-32, and saves the file before sending
 `data_ready_done <boot> <id> <length> <crc32>`. Failed transfers remain on the
-MCU and retry; the worker never discards an object. Camera frames go to
-`images/exp/EXP_Cn_Bxxxxxxxx_Oxxxxxxxx_En.bin`, PC logs to `logs/pc/`, and
-LWL data to `logs/lwl/` under the data root. `dat_lst` and `dat_get` expose
-the saved EXP camera files over RS-422.
-
-The board default root is `/home/bee/data`. Set `DAL_EXP_DATA_DIR` in
-`/etc/default/dal-obc-fsw` to change it; set `DAL_DATA_DIR` to the same
-absolute path so the ICD file service can list the downloads. Use
+MCU and retry; the worker never discards an object.
+New files share one directory, `/home/bee/data`. It contains OBC and EXP
+housekeeping, USB and MIPI captures, self-test CSVs and JPEGs, EXP camera
+frames (`IR0_*.bin`, `IR1_*.bin`) and EXP logs (`PC_*.bin`, `LWL_*.bin`).
+The ICD file service classifies these products by name. Older category
+directories are still scanned. A single `DAL_DATA_DIR` setting redirects
+all writers and the catalog together for tests. On split-mount installations
+each writer selects SD first and falls back to eMMC when necessary. Relative
+links expose both partitions’ new products directly in the shared directory. Use
 `DAL_EXP_DATA_ENABLE=0` to disable collection. Table 6 must be available over
 CAN, RS-485, or the UART `param_show` fallback. The data commands use
 `DAL_EXP_UART_PORT` (default `/dev/ttyS4`).

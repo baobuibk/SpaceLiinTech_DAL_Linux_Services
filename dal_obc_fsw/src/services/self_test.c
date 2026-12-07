@@ -1,3 +1,4 @@
+#include "dal_storage.h"
 #include "services/capture_stamp.h"
 #include "services/self_test.h"
 #include "services/exp_csp_service.h"
@@ -398,18 +399,18 @@ static enum result capture_usb(unsigned camera, const char *dir, const char *ima
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return FAIL;
     /* usb_cam validates the JPEG frame before publishing the file. */
     struct stat st;
-    return lstat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 ? OK : FAIL;
+    return lstat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
+           !dal_product_link(path, false) ? OK : FAIL;
 }
 
 static void *run(void *unused)
 {
     (void)unused;
-    const char *root=getenv("DAL_DATA_DIR");
-    if(!root || !*root) root=BEEIF_DATA_DIR;
-    char dir[512], temp[560]="", path[560]="", name[20]="";
+    const char *dir;
+    dal_select_volume(32 * DAL_MIB, &dir);
+    char temp[560]="", path[560]="", name[20]="";
     FILE *file=NULL;
-    if(snprintf(dir,sizeof(dir),"%s/self_test",root)<(int)sizeof(dir) &&
-       (!mkdir(root,0755) || errno==EEXIST) && (!mkdir(dir,0755) || errno==EEXIST)) {
+    if(dir && strlen(dir) < 512 && (!mkdir(dir,0755) || errno==EEXIST)) {
         for (unsigned attempt = 0; attempt < 2; ++attempt) {
             char stamp[11];
             if (!capture_stamp(time(NULL), stamp)) break;
@@ -509,7 +510,7 @@ static void *run(void *unused)
     if(file) {
         if(fflush(file) || fsync(fileno(file))) written=false;
         if(fclose(file)) written=false;
-        if(written) written=rename(temp,path)==0;
+        if(written) written=rename(temp,path)==0 && !dal_product_link(path, false);
         if(!written) unlink(temp);
     }
     pthread_mutex_lock(&lock);

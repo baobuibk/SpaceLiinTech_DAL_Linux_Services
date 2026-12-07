@@ -7,7 +7,7 @@ pub fn draw(f: &mut Frame, st: &State, area: Rect) {
     let live = &st.sim.live;
     let extra_note = live.self_test_summary.is_some() && !live.self_test_note.is_empty();
     let split = Layout::vertical([
-        Constraint::Length(4),
+        Constraint::Length(6),
         Constraint::Length(3),
         Constraint::Length(if live.self_test_summary.is_some() { 8 + u16::from(extra_note) } else { 4 }),
         Constraint::Min(0),
@@ -131,7 +131,8 @@ fn housekeeping(f: &mut Frame, st: &State, area: Rect) {
         txt("no update yet".to_string(), Color::DarkGray)
     };
     panel(f, status_area, "Housekeeping Status", STATUS_COLOR,
-        vec![Line::raw(mode), Line::from(status)]);
+        vec![Line::raw(mode), Line::from(status), Line::raw(format!("Boot: {}   HK writes: {}", st.sim.obc.boot_medium, st.sim.obc.hk_storage.status)),
+             Line::raw(format!("HK folder: {}", st.sim.obc.hk_storage.folder))]);
     let mode_control = if l.control_only {
         Line::styled(if st.home_sel == 0 { "▶ AUTO / MANUAL" } else { "  AUTO / MANUAL" }, dim())
     } else {

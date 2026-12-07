@@ -302,7 +302,7 @@ def main():
         assert second["valid"] and second["temp_c"] == 20.0, second
         wire_data = json.loads(fsw.link.txrx(2, 15, b"\x02").expect_ack(2, 15))
         assert wire_data["data"]["flow_channels"] == sensor_data["flow_channels"]
-        flow_csvs = list((fsw.data_dir / "logs" / "hk").glob("HK2_*.csv"))
+        flow_csvs = list(fsw.data_dir.glob("HK2_*.csv"))
         assert len(flow_csvs) == 1
         with flow_csvs[0].open() as stream:
             rows = list(csv.DictReader(stream))
@@ -333,7 +333,7 @@ def main():
         assert rows[-1]["flow0_valid"] == "0" and rows[-1]["flow0_ul_min"] == "" and rows[-1]["flow0_temp_c"] == "", rows
         assert None not in rows[-1], rows
         sensor_file.write_text(ROWS)
-        csvs = list((fsw.data_dir / "logs" / "hk").glob("HK1_*.csv"))
+        csvs = list(fsw.data_dir.glob("HK1_*.csv"))
         assert len(csvs) == 1 and "sensor_seq" in csvs[0].read_text()
 
         submitted = json.loads(fsw.console.run("--json", "exp_csp_set", "5",

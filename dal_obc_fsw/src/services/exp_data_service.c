@@ -1,3 +1,4 @@
+#include "dal_storage.h"
 #include "services/capture_stamp.h"
 #include "services/exp_data_service.h"
 #include "services/exp_csp_service.h"
@@ -199,9 +200,18 @@ static int crc_file(const char *path, uint32_t length, uint32_t expected)
     return bee_dal_crc32_finalize(crc) == expected ? 0 : -1;
 }
 
-static int save_object(const descriptor_t *d, const char *path)
+static int sync_folder(const char *folder)
 {
-    if (access(path, F_OK) == 0) return crc_file(path, d->length, d->crc32);
+    int fd = open(folder, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    int rc = fsync(fd);
+    close(fd);
+    return rc;
+}
+
+static int save_object(const descriptor_t *d, const char *folder, const char *path)
+{
+    if (access(path, F_OK) == 0) return crc_file(path, d->length, d->crc32) || sync_folder(folder) ? -1 : 0;
     char temp[640];
     const char *basename = strrchr(path, '/');
     if (!basename || snprintf(temp, sizeof(temp), "%.*s/.%s.part.XXXXXX",
@@ -237,15 +247,7 @@ static int save_object(const descriptor_t *d, const char *path)
     if (ok && (link(temp, path) == 0 ||
                (errno == EEXIST && crc_file(path, d->length, d->crc32) == 0))) {
         unlink(temp);
-        char parent[640];
-        snprintf(parent, sizeof(parent), "%s", path);
-        char *slash = strrchr(parent, '/');
-        if (slash) {
-            *slash = '\0';
-            int dir = open(parent, O_RDONLY | O_DIRECTORY);
-            if (dir >= 0) { fsync(dir); close(dir); }
-        }
-        return 0;
+        return sync_folder(folder);
     }
     unlink(temp);
     return -1;
@@ -343,7 +345,7 @@ done:
 
 static int collect(const HkExpInventory *inventory)
 {
-    char line[96], reply[1024], folder[640], path[640], name[20];
+    char line[96], reply[1024], path[640], name[20];
     snprintf(line, sizeof(line), "data_ready_collect %u", inventory->object_id);
     if (command(line, reply, sizeof(reply))) return -1;
     descriptor_t d;
@@ -359,16 +361,24 @@ static int collect(const HkExpInventory *inventory)
                 inventory->type, inventory->source, inventory->encoding, inventory->width, inventory->height, reply);
         return -1;
     }
-    const char *subdir = d.type == 3 ? "images/exp" :
-                         d.type == 2 ? "logs/pc" : "logs/lwl";
-    if (snprintf(folder, sizeof(folder), "%s/%s", data_root, subdir) >= (int)sizeof(folder) ||
-        mkdirs(folder)) {
-        fprintf(stderr, "[EXP-DATA] cannot create destination %s: %s\n", folder, strerror(errno));
-        return -1;
+    const char *directory;
+    dal_select_volume(d.length, &directory);
+    /* A lost ACK may be retried after the preferred volume changes. Use
+       the same reservation on this boot filesystem, and verify the bytes
+       on either medium before acknowledging the descriptor. */
+    if (object_name(&d, data_root, name)) return -1;
+    bool saved = false;
+    if (dal_managed_storage()) {
+        const char *volumes[] = {DAL_SD_ROOT, DAL_EMMC_ROOT};
+        for (unsigned i = 0; i < 2 && !saved; ++i) {
+            snprintf(path, sizeof(path), "%s/%s", volumes[i], name);
+            saved = crc_file(path, d.length, d.crc32) == 0 &&
+                    !sync_folder(volumes[i]) && !dal_product_link(path, false);
+        }
     }
-    if (object_name(&d, folder, name)) return -1;
-    if (snprintf(path, sizeof(path), "%s/%s", folder, name) >= (int)sizeof(path) ||
-        save_object(&d, path)) return -1;
+    if (!saved && (!directory ||
+        snprintf(path, sizeof(path), "%s/%s", directory, name) >= (int)sizeof(path) ||
+        save_object(&d, directory, path) || dal_product_link(path, false))) return -1;
     pthread_mutex_lock(&saved_lock);
     if (d.type == 3) {
         image_saved[d.source].boot = d.boot;
@@ -378,7 +388,7 @@ static int collect(const HkExpInventory *inventory)
     saved_object = d.object;
     saved_type = d.type;
     saved_source = d.source;
-    snprintf(saved_file, sizeof(saved_file), "%s/%s", subdir, name);
+    snprintf(saved_file, sizeof(saved_file), "%s", name);
     saved_valid = true;
     pthread_mutex_unlock(&saved_lock);
     snprintf(line, sizeof(line), "data_ready_done %u %u %u %u",
@@ -430,9 +440,7 @@ int exp_data_service_start(void)
     pthread_mutex_unlock(&saved_lock);
     const char *enable = getenv("DAL_EXP_DATA_ENABLE");
     if (enable && !strcmp(enable, "0")) return 0;
-    const char *root = getenv("DAL_EXP_DATA_DIR");
-    if (!root || !*root) root = getenv("DAL_DATA_DIR");
-    if (!root || !*root) root = BEEIF_DATA_DIR;
+    const char *root = dal_data_root();
     if (root[0] != '/' || strlen(root) >= sizeof(data_root)) return -1;
     strcpy(data_root, root);
     if (mkdirs(data_root)) return -1;

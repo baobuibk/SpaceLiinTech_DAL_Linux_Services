@@ -2,6 +2,7 @@
  * hk_csv.c - Daily-rotating CSV logger
  */
 
+#include "dal_storage.h"
 #include "hk_csv.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,38 +72,57 @@ static int rotate_if_needed(HkCsv *csv, time_t ts, const char *header_line)
     if (ensure_dir(csv->base_dir) < 0)
         return -1;
 
-    snprintf(path, sizeof(path), "%s/%s_%s.csv", csv->base_dir, csv->prefix, date_str);
+    snprintf(path, sizeof(path), "%s/%s%s_%s.csv", csv->base_dir, csv->prefix,
+             !strcmp(csv->base_dir, DAL_EMMC_ROOT) ? "E" : "", date_str);
 
-    int need_header = (access(path, F_OK) != 0);
+    struct stat existing;
+    bool need_header = stat(path, &existing) || !existing.st_size;
 
     csv->fp = fopen(path, "a");
     if (!csv->fp)
         return -1;
 
+    if (dal_product_link(path, false)) { hk_csv_close(csv); return -1; }
     setvbuf(csv->fp, NULL, _IOLBF, 0);
 
-    if (need_header) {
-        fprintf(csv->fp, "%s\n", header_line);
-        fflush(csv->fp);
+    if (need_header && (fprintf(csv->fp, "%s\n", header_line) < 0 || fflush(csv->fp))) {
+        hk_csv_close(csv);
+        return -1;
     }
 
     snprintf(csv->cur_date, sizeof(csv->cur_date), "%s", date_str);
     return 0;
 }
 
-int hk_csv_append(HkCsv *csv, const char *header_line, time_t ts, const char *row_fields)
+static int append_row(HkCsv *csv, const char *header_line, time_t ts, const char *row_fields)
 {
-    if (csv->last_sample_ts && ts >= csv->last_sample_ts &&
-        (uint64_t)(ts - csv->last_sample_ts) < csv->min_interval_s)
-        return 0;
     if (rotate_if_needed(csv, ts, header_line) < 0)
         return -1;
 
-    fprintf(csv->fp, "%ld,%s\n", (long)ts, row_fields);
-    if (fflush(csv->fp) != 0)
+    if (fprintf(csv->fp, "%ld,%s\n", (long)ts, row_fields) < 0 || fflush(csv->fp) != 0)
         return -1;
     csv->last_sample_ts = ts;
     return 0;
+}
+
+int hk_csv_append(HkCsv *csv, const char *header_line, time_t ts, const char *row_fields)
+{
+    if (csv->last_sample_ts && ts >= csv->last_sample_ts &&
+        (uint64_t)(ts - csv->last_sample_ts) < csv->min_interval_s) return 0;
+    if (dal_managed_storage()) {
+        const char *directory;
+        dal_select_volume(65536, &directory);
+        if (!directory) { hk_csv_close(csv); return -1; }
+        if (strcmp(csv->base_dir, directory)) {
+            hk_csv_close(csv);
+            snprintf(csv->base_dir, sizeof(csv->base_dir), "%s", directory);
+        }
+    }
+    int result = append_row(csv, header_line, ts, row_fields);
+    if (dal_managed_storage() && csv->fp && !result)
+        result = fsync(fileno(csv->fp));
+    if (result) hk_csv_close(csv);
+    return result;
 }
 
 void hk_csv_close(HkCsv *csv)

@@ -73,6 +73,41 @@ int main(void)
         }
     }
     assert(found);
+    /* Both p3 roots may contain the same pre-migration basename. A selected
+       snapshot must read and mark the particular volume it enumerated. */
+    const char *volumes[] = {"emmc", "sdcard"};
+    for (unsigned v = 0; v < 2; v++) {
+        snprintf(path, sizeof(path), "%s/%s", root, volumes[v]);
+        assert(!mkdir(path, 0700));
+        snprintf(path, sizeof(path), "%s/%s/logs", root, volumes[v]);
+        assert(!mkdir(path, 0700));
+        snprintf(path, sizeof(path), "%s/%s/logs/hk", root, volumes[v]);
+        assert(!mkdir(path, 0700));
+        snprintf(path, sizeof(path), "%s/%s/logs/hk/sample.csv", root, volumes[v]);
+        file(path, volumes[v]);
+    }
+    snprintf(path, sizeof(path), "%s/sdcard/.dat_marks", root);
+    file(path, "logs/hk/sample.csv 12\n");
+    setenv("DAL_MANAGED_STORAGE", "1", 1);
+    unsetenv("DAL_DATA_DIR");
+    assert(bee_dal_files_init(root) == XERR_OK);
+    assert(bee_dal_files_scan(0xff, &snap, &logs, &images, &data) == XERR_OK && logs == 2);
+    for (unsigned v = 0; v < 2; v++) {
+        assert(bee_dal_files_read_chunk(snap, 0, v, 0, sizeof(chunk), chunk, &length) == XERR_OK);
+        assert(length == strlen(volumes[v]) && !memcmp(chunk, volumes[v], length));
+    }
+    assert(bee_dal_files_scan(12, &snap, &logs, &images, &data) == XERR_OK && logs == 1);
+    assert(bee_dal_files_get_entry(snap, 0, 0, &entry) == XERR_OK);
+    assert(!strcmp(entry.relpath, "sdcard/logs/hk/sample.csv"));
+    snprintf(path, sizeof(path), "%s/emmc/HK2E_20010101.csv", root);
+    file(path, "fallback");
+    snprintf(path, sizeof(path), "%s/HK2E_20010101.csv", root);
+    assert(!symlink("emmc/HK2E_20010101.csv", path));
+    assert(bee_dal_files_scan(0xff, &snap, &logs, &images, &data) == XERR_OK && logs == 3);
+    assert(bee_dal_files_get_entry(snap, 0, 0, &entry) == XERR_OK);
+    assert(!strcmp(entry.relpath, "emmc/HK2E_20010101.csv"));
+    assert(bee_dal_files_read_chunk(snap, 0, 0, 0, sizeof(chunk), chunk, &length) == XERR_OK);
+    assert(length == 8 && !memcmp(chunk, "fallback", 8));
     snprintf(path, sizeof(path), "rm -rf %s", root);
     assert(system(path) == 0);
     puts("Three-category file listing and chunk read: OK");
