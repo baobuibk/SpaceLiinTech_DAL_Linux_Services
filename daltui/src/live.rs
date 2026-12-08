@@ -287,6 +287,7 @@ fn poll_set() -> Vec<Cmd> {
 impl Sim {
     /// Called when leaving the simulator: values the real system does not report become n/a.
     pub fn enter_live(&mut self) {
+        self.lev = crate::lev::Lev::default();
         self.exp.flows = crate::flow::Flow::default();
         self.exp.dose.actual = None;
         self.exp.dose.status = None;
@@ -299,6 +300,7 @@ impl Sim {
             "Read EXP status to verify configuration after connection change".into();
         self.exp.power_off_request = None;
         let o = &mut self.obc;
+        o.fpga_power_known = false;
         o.boot_count = None;
         o.cpu_pct = f32::NAN;
         o.mem_pct = f32::NAN;
@@ -674,6 +676,10 @@ impl Sim {
                 if id == "exp.pc_profile_apply" {
                     self.exp.pc_apply_pending = cmds.len();
                 }
+                if id == "obc.lev_cal_get" && self.live.link.is_some() {
+                    self.lev.reading_offsets = true;
+                    self.lev.offset_status = "Reading".into();
+                }
                 for c in cmds {
                     self.log(sub, Level::Info, format!("send: {}", c.text));
                     self.live.send(c, Why::Action(id.to_string()));
@@ -1020,6 +1026,7 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
 }
 
 fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
+    if let Some(action) = id.strip_prefix("obc.lev_") { return Ok(vec![s.lev.command(action)?]); }
     if id.starts_with("exp.flow_") { return s.exp.flows.plan(id); }
     if id.starts_with("obc.dat_") {
         return s.transfer.plan(id);
@@ -1065,7 +1072,8 @@ fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
         "exp.cam_pi_stop" => Ok(vec![proto::thermal_profile_control(e.cam_sel, false), proto::thm_stat()]),
         "exp.cam_pi_status" => one(proto::thm_stat()),
         "obc.ai_efuse" => one(proto::pwr_en(Board::Obc, 0, on, false)),
-        "obc.fpga_efuse" => one(proto::pwr_en(Board::Obc, 1, on, false)),
+        "obc.fpga_power" if !s.obc.fpga_power_known => one(proto::pwr_stat()),
+        "obc.fpga_power" | "obc.fpga_efuse" => one(proto::pwr_en(Board::Obc, 1, on, false)),
         "obc.usb0" | "obc.usb1" | "obc.usb2" | "obc.usb3" => {
             one(proto::pwr_en(Board::Obc, 2 + idx(id), on, false))
         }
@@ -2652,6 +2660,10 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             format!("{what}: unexpected payload ({} bytes)", p.len()),
         )
     };
+    if cmd.ty == 1 && (0x20..=0x23).contains(&cmd.addr) {
+        if !r.ok || r.ack != 1 || r.code != cmd.addr {return (Level::Err, "Unexpected LEV reply".into());}
+        return match s.lev.reply(cmd,p,s.t) { Ok(msg) => (Level::Ok,msg), Err(msg) => (Level::Err,msg) };
+    }
     match (cmd.ty, cmd.addr) {
         (2, 0x0f) if cmd.payload == [2] => {
             match std::str::from_utf8(p)
@@ -2869,6 +2881,7 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             None => bad("sen_stat"),
         },
         (1, 4) => {
+            s.obc.fpga_power_known = false;
             s.pdu.status = None;
             s.pdu.power_valid = [[false; 2]; 4];
             s.pdu.online = false;
@@ -2915,7 +2928,10 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                             }
                             match x.bit {
                                 8 => s.obc.ai_efuse = x.on,
-                                9 => s.obc.fpga_efuse = x.on,
+                                9 => {
+                                    s.obc.fpga_efuse = x.on;
+                                    s.obc.fpga_power_known = true;
+                                }
                                 10..=13 => s.obc.usb[(x.bit - 10) as usize] = x.on,
                                 14..=15 => s.obc.mipi[(x.bit - 14) as usize] = x.on,
                                 _ => {}
@@ -3007,10 +3023,12 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             }
         }
         (1, 3) => {
+            s.obc.fpga_power_known = false;
             let Ok(bytes) = p.as_slice().try_into() else { return bad("pwr_en"); };
             let word = u16::from_le_bytes(bytes);
             if word & 0x2000 != 0 {
                 s.obc.ai_efuse = word & 1 != 0;
+                s.obc.fpga_power_known = true;
                 s.obc.fpga_efuse = word & 2 != 0;
                 s.obc.usb = std::array::from_fn(|i| word & (1 << (2 + i)) != 0);
                 s.obc.mipi = [word & 0x40 != 0, word & 0x80 != 0];
@@ -3565,6 +3583,31 @@ mod heater_reply_tests {
     }
 
     #[test]
+    fn lev_power_reads_unknown_then_switches_the_confirmed_rail() {
+        let id = Sub::Obc.controls(3)[0].id;
+        assert_eq!(id, "obc.fpga_power");
+        for mode in [Mode::Console, Mode::Rs422] {
+            let mut s = Sim::new();
+            s.live.mode = mode;
+            s.enter_live();
+            assert_eq!(plan(&mut s, id, &Act::Run).unwrap()[0].addr, 4);
+            let mut ack = Reply { ack:1, code:3, payload:vec![0, 0x20], text:String::new(),
+                ok:true, tx:String::new(), rx:String::new(), ms:1 };
+            let cmd = proto::pwr_en(Board::Obc, 1, false, false);
+            for on in [true, false] {
+                decode(&mut s, &cmd, &ack);
+                assert!(matches!(s.value(id), crate::sim::Val::Bool(v) if v != on));
+                let next = plan(&mut s, id, &Act::Bool(on)).unwrap();
+                assert_eq!(next[0].payload, [2, if on { 0x20 } else { 0 }]);
+                ack.payload[0] = 2;
+            }
+            ack.payload = vec![2,0];
+            decode(&mut s, &cmd, &ack);
+            assert!(matches!(s.value(id), crate::sim::Val::None));
+        }
+    }
+
+    #[test]
     fn mipi_power_uses_native_mask_on_both_transports() {
         for mode in [Mode::Console, Mode::Rs422] {
             let mut s = Sim::new();
@@ -4105,6 +4148,10 @@ pub fn apply(s: &mut Sim, d: Done) {
         Some(c) => c,
         None => return,
     };
+    if cmd.ty == 1 && cmd.addr == 0x20 && cmd.payload == [0] {
+        s.lev.reading_offsets = false;
+        s.lev.offset_status = "Read failed".into(); // replaced only after a valid readback
+    }
     if matches!(&d.why, Why::Action(id) if id == "system.power_on") {
         s.live.power_supply_pending = false;
         s.live.power_supply_note = match &d.result {
@@ -4850,6 +4897,7 @@ fn note_link_error(s: &mut Sim, what: &str, e: &str) {
     s.live.power_intent = None;
     s.live.power_generation = s.live.power_generation.wrapping_add(1);
     let first = s.live.connected || s.live.last_err.is_empty();
+    s.obc.fpga_power_known = false;
     s.live.connected = false;
     if s.live.last_err != e {
         s.live.last_err = e.to_string();

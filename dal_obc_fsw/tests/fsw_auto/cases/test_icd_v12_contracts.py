@@ -82,7 +82,7 @@ class IcdV12Contracts(FswTestCase):
             self.assertEqual(list(p[12+8*i:19+8*i]), [len(items), len(items), *counts])
         obc = {(r["device"], r["test"]): (r["value"], r["status"])
                for r in rows if r["board"] == "OBC"}
-        self.assertTrue({"Storage", "CAT93", "S25"}.isdisjoint(device for device, _ in obc))
+        self.assertTrue({"Storage", "CAT93", "S25", "FPGA"}.isdisjoint(device for device, _ in obc))
         self.assertEqual(obc["BoardTemp", "sample"], ("25.25", "OK"))
         self.assertEqual(obc["BME688", "sample"], ("T_C=24.00 P_Pa=101325 RH_pct=48.50 gas_ohm=123456", "OK"))
         expected_rails = [

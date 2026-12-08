@@ -237,7 +237,7 @@ pub struct State {
     /// Selected control per subsystem and page (index into `Sub::controls`).
     pub sel: [[usize; 13]; 3],
     /// Last selected control in each of the two visible control panels.
-    pub panel_sel: [[[usize; 2]; 13]; 3],
+    pub panel_sel: [[[usize; 3]; 13]; 3],
     pub burn_request: Option<BurnRequest>,
     pub action_request: Option<ActionRequest>,
     pub log: Vec<LogLine>,
@@ -251,6 +251,7 @@ pub struct State {
     pub pc_name_edit: Option<String>,
     pub pwm_edit: Option<String>,
     pub point_edit: Option<(usize, String, bool)>,
+    pub offset_edit: Option<crate::offset_editor::Editor>,
     pub num_edit: Option<(&'static str, String)>,
     pub num_edit_replace: bool,
     pub choice_edit: Option<(&'static str, usize)>,
@@ -600,6 +601,9 @@ pub(crate) fn control_by_id(id: &str) -> Option<&'static crate::controls::Contro
 }
 
 fn panel_count(sub: Sub, page: usize) -> usize {
+    if (sub, page) == (Sub::Obc, 3) {
+        return 3;
+    }
     if matches!(
         (sub, page),
         (Sub::Obc, 1) | (Sub::Exp, 6) | (Sub::Exp, 7)
@@ -612,6 +616,7 @@ fn panel_count(sub: Sub, page: usize) -> usize {
 
 fn panel_of(sub: Sub, page: usize, index: usize) -> usize {
     match (sub, page) {
+        (Sub::Obc, 3) => crate::controls::lev_panel(&sub.controls(page)[index]),
         (Sub::Obc, 1) => usize::from(index >= crate::controls::mipi_controls_start()),
         (Sub::Exp, 6) => usize::from(matches!(
             sub.controls(page)[index].group,
@@ -636,7 +641,7 @@ impl State {
             sim: Sim::new(),
             page: [0; 3],
             sel: [[0; 13]; 3],
-            panel_sel: [[[0; 2]; 13]; 3],
+            panel_sel: [[[0; 3]; 13]; 3],
             burn_request: None,
             action_request: None,
             log: Vec::new(),
@@ -649,6 +654,7 @@ impl State {
             pc_name_edit: None,
             pwm_edit: None,
             point_edit: None,
+            offset_edit: None,
             num_edit: None,
             num_edit_replace: false,
             choice_edit: None,
@@ -1088,6 +1094,18 @@ impl State {
     }
 
     pub fn on_key(&mut self, k: KeyEvent) {
+        if let Some(editor) = self.offset_edit.as_mut() {
+            match editor.key(k.code) {
+                crate::offset_editor::Outcome::Save => {
+                    self.sim.lev.offsets = editor.values.map(Some);
+                    self.offset_edit = None;
+                    self.push_local(Sub::Obc, Level::Info, "Draft saved. Select Config offset to write it to the OBC.");
+                }
+                crate::offset_editor::Outcome::Cancel => self.offset_edit = None,
+                crate::offset_editor::Outcome::Editing => {}
+            }
+            return;
+        }
         if self.power_off_confirmation_visible() {
             self.power_off_request_key(k);
             return;
@@ -1178,7 +1196,9 @@ impl State {
                         Some(Kind::Unsigned) => (0, u32::MAX as i64),
                         _ => return,
                     };
-                    let parsed = if id == "exp.msteps" {
+                    let parsed = if crate::lev::experiment_axis(id).is_some() {
+                        crate::lev::parse_mm(buf)
+                    } else if id == "exp.msteps" {
                         crate::controls::motor_distance_steps(buf).map(i64::from)
                     } else {
                         buf.parse::<i64>().ok()
@@ -1186,7 +1206,9 @@ impl State {
                     match parsed {
                         Some(value) if (min..=max).contains(&value) => {
                             self.num_edit = None;
-                            if id == "obc.dat_index" {
+                            if self.sim.lev.edit(id, value) {
+                                // The LEV draft retains the full unsigned wire value.
+                            } else if id == "obc.dat_index" {
                                 self.sim.transfer.index = value as u32;
                             } else {
                                 self.sim.set_num(id, value as i32);
@@ -1196,7 +1218,7 @@ impl State {
                         _ => self.push_local(
                             self.tab.sub().unwrap_or(Sub::Exp),
                             Level::Err,
-                            &if id == "exp.msteps" { "Enter a distance up to 16.15 mm that rounds to at least one step".into() } else { format!("enter a value from {min} to {max}") },
+                            &if crate::lev::experiment_axis(id).is_some() { "Enter millimetres with up to one decimal place (-3276.8 to 3276.7)".into() } else if id == "exp.msteps" { "Enter a distance up to 16.15 mm that rounds to at least one step".into() } else { format!("enter a value from {min} to {max}") },
                         ),
                     }
                 }
@@ -1219,7 +1241,7 @@ impl State {
                     }
                     buf.push('-');
                 }
-                KeyCode::Char(mut c) if c.is_ascii_digit() || (id == "exp.msteps" && matches!(c, '.' | ',')) => {
+                KeyCode::Char(mut c) if c.is_ascii_digit() || ((id == "exp.msteps" || crate::lev::experiment_axis(id).is_some()) && matches!(c, '.' | ',')) => {
                     if c == ',' { c = '.'; }
                     if self.num_edit_replace {
                         buf.clear();
@@ -1499,6 +1521,14 @@ impl State {
             self.push_local(Sub::Exp, Level::Warn, reason);
             return;
         }
+        if self.sim.lev.reading_offsets && matches!(c.id, "obc.lev_cal_edit" | "obc.lev_cal_get" | "obc.lev_cal_set") {
+            self.push_local(sub, Level::Info, "Waiting for offset readback");
+            return;
+        }
+        if c.id == "obc.lev_cal_edit" {
+            self.offset_edit = Some(crate::offset_editor::Editor::new(self.sim.lev.offsets));
+            return;
+        }
         match &c.kind {
             Kind::Unsigned => {
                 if let Val::Unsigned(v) = self.sim.value(c.id) {
@@ -1509,11 +1539,13 @@ impl State {
             Kind::Toggle => {
                 if let Val::Bool(b) = self.sim.value(c.id) {
                     self.sim.set_bool(c.id, !b);
+                } else if c.id == "obc.fpga_power" {
+                    self.sim.run(c.id);
                 }
             }
             Kind::Step { .. } => {
                 if let Val::Num(v) = self.sim.value(c.id) {
-                    let text = if c.id == "exp.msteps" { crate::controls::motor_mm(v) } else { v.to_string() };
+                    let text = if crate::lev::experiment_axis(c.id).is_some() { crate::lev::millimetres(v) } else if c.id == "exp.msteps" { crate::controls::motor_mm(v) } else { v.to_string() };
                     self.num_edit = Some((c.id, text));
                     self.num_edit_replace = true;
                 }
@@ -1909,5 +1941,56 @@ mod flow_visibility_tests {
                 "exp.flow_disable"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod lev_navigation_tests {
+    use super::*;
+
+    #[test]
+    fn offset_draft_and_simulated_obc_are_independent() {
+        let mut st = State::new();
+        st.tab = Tab::Obc;
+        st.page[Sub::Obc.idx()] = 3;
+        let edit = Sub::Obc.controls(3).iter().position(|c| c.id == "obc.lev_cal_edit").unwrap();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        st.activate(Sub::Obc, edit, 0, false);
+        st.on_key(key(KeyCode::Char('7')));
+        st.on_key(key(KeyCode::Esc));
+        assert_eq!(st.sim.lev.offsets[0], None);
+        st.activate(Sub::Obc, edit, 0, false);
+        st.on_key(key(KeyCode::Char('7')));
+        st.on_key(key(KeyCode::Tab));
+        st.on_key(key(KeyCode::Enter));
+        st.sim.run("obc.lev_cal_get");
+        assert_eq!(st.sim.lev.offset_status, "NULL");
+        assert_eq!(st.sim.lev.offsets[0], Some(7));
+        st.sim.run("obc.lev_cal_set");
+        st.sim.lev.offsets[0] = Some(3);
+        st.sim.run("obc.lev_cal_get");
+        assert_eq!(st.sim.lev.offsets[0], Some(7));
+    }
+
+    #[test]
+    fn lev_visits_settings_trap_and_move_and_restores_each_selection() {
+        let mut st = State::new();
+        st.tab = Tab::Obc;
+        let sub = Sub::Obc;
+        let si = sub.idx();
+        st.page[si] = 3;
+        for (key, expected) in [
+            (KeyCode::Down, "obc.lev_stat"),
+            (KeyCode::Right, "obc.lev_trap_x"),
+            (KeyCode::End, "obc.lev_trap_start"),
+            (KeyCode::Right, "obc.lev_move_x"),
+            (KeyCode::End, "obc.lev_move_start"),
+            (KeyCode::Left, "obc.lev_trap_start"),
+            (KeyCode::Left, "obc.lev_stat"),
+        ] {
+            st.control_key(key, false);
+            assert_eq!(sub.controls(3)[st.sel[si][3]].id, expected);
+        }
+        assert_eq!(sub.adjacent_page(3, 1), 0);
     }
 }

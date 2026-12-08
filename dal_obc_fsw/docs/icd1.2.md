@@ -228,10 +228,10 @@ Select a command name for payload fields and frame tables; select Response for i
 | 0x01 | 0x19 | [rba_cfg](#cmd-01-19) | RBA configuration | [Motor settings](#cmd-01-19-payload) | 0 / 32 | 32 | Implemented |
 | 0x01 | 0x1A | [rba_ctl](#cmd-01-1a) | RBA control | [ACK](#cmd-01-1a-tm) | 8 | 4 | Implemented |
 | 0x01 | 0x1B | [rba_stat](#cmd-01-1b) | RBA status | [RBA status](#cmd-01-1b-tm) | 0 | 16 | Implemented |
-| 0x01 | 0x20 | lev_calib | LEV calibration | LEV calib data | 0 / 130 | 130 | Not implemented — ERR 03 |
-| 0x01 | 0x21 | lev_cfg | LEV configuration | LEV config | 0 / 32 | 32 | Not implemented — ERR 03 |
-| 0x01 | 0x22 | lev_ctl | LEV control | ACK | 8 | 4 | Not implemented — ERR 03 |
-| 0x01 | 0x23 | lev_stat | LEV status | LEV status | 0 | 16 | Not implemented — ERR 03 |
+| 0x01 | 0x20 | lev_calib | LEV calibration | LEV calib data | 0 / 130 | 130 | [LEV wire format](LEV_ICD.md) |
+| 0x01 | 0x21 | lev_cfg | LEV configuration | LEV config | 0 / 32 | 32 | [LEV wire format](LEV_ICD.md) |
+| 0x01 | 0x22 | lev_ctl | LEV control | ACK | 8 / 12 | 4 | [LEV wire format](LEV_ICD.md) |
+| 0x01 | 0x23 | lev_stat | LEV status | LEV status | 0 | 16 | [LEV wire format](LEV_ICD.md) |
 | 0x02 | 0x00 | [exp_stat](#cmd-02-00) | EXPeriment status | [EXP status](#cmd-02-00-tm) | 0 | 1 | Implemented |
 | 0x02 | 0x01 | [exp_cfg](#cmd-02-01) | EXP configuration | [EXP config](#cmd-02-01-tm) | 0 / 32 | 32 | Implemented |
 | 0x02 | 0x02 | [exp_ctl](#cmd-02-02) | EXP control | [ACK](#cmd-02-02-tm) | 8 | 4 | Implemented |
@@ -370,13 +370,13 @@ The self-test TM has 96 bytes, schema 2. All multi-byte integers are little-endi
 | 0–3 | Schema 2, state (0 idle, 1 running, 2 pass, 3 fail, 4 incomplete), current board (1 OBC, 2 EXP, 3 PDU), current inventory ID (one-based) |
 | 4–11 | Run ID and start UTC epoch, U32 each |
 | 12–35 | Three 8-byte records in OBC, EXP, PDU order. Each contains total, done, OK, fail, missing, blocked, unsupported and first issue ID (zero if none). |
-| 36–47 | Per-board U32 issue masks. Bits 0–16 correspond to board link, sensor sample, RTC, reserved, USB, MIPI, EXP device ACK, EXP RTC, PSRAM ID, DRV8910 model ID, limit input, PDU temperature, PDU PAC, TPS, unavailable readback, reserved and FPGA ID. |
+| 36–47 | Per-board U32 issue masks. Bits 0–16 correspond to board link, sensor sample, RTC, reserved, USB, MIPI, EXP device ACK, EXP RTC, PSRAM ID, DRV8910 model ID, limit input, PDU temperature, PDU PAC, TPS, unavailable readback, reserved and retired FPGA ID. |
 | 48–67 | CSV basename, ASCII, zero padded |
 | 68 | CSV state (0 none, 1 writing, 2 saved, 3 error) |
 | 69–88 | Current device name, ASCII, zero padded |
 | 89–95 | Reserved, zero |
 
-To supply power first, select **SYSTEM → Power Supply → Power Supply [ON]**. This sends `pwr_en on 0x1fff` (01/03, payload `FF 3F`). A full readback of `FF FF` confirms all 13 rail enables. After enabling TRANS, FSW reads the PDU target from holding register 40001. If it is unset (0xFFFF), FSW writes and verifies 12000 mV before enabling VOUT. An existing target is used as configured. Some rails can already be on if the request reports an error. Start the inventory separately with **SYSTEM → Self-test → Run self-test**. **Read status** retrieves the latest run from the current FSW process. Reports persist under `/home/bee/data/` (or `$DAL_DATA_DIR/`) and appear as HK in `dat_lst`. One English CSV row per physical device or input gives `board,device,test,value,status`. For MIPI1 and MIPI2, the test isolates each powered board in turn and reads the TCA6416 configuration (0x20) and the selected AR2020 chip ID (0x36, expected 0x0653). If AR2020 does not acknowledge and both TCA6416 ports are still inputs (0xFF), FSW temporarily selects sensor 0 and PCA9544 lane 0, retries the ID read and restores the previous hardware register values. A failed lane-register read yields `lane70`; a failed sensor selection yields `select0`. FSW restores the initial board selector and buffers after both probes. CSV values include `20+36` for OK, `nack20` or `nack36` for MISS, `id36`, `io20`, `io36` or `restore` for FAIL, and `power_off`, `lock`, `gpio`, `route` or `bus` for BLOCK. For USB1–USB4 the test selects each camera, captures one JPEG and restores its previous route and power. The capture waits up to 60 seconds for the USB lock. An OK capture records its JPEG basename in the value column; a failed capture records FAIL and the test continues. Samples are stored beside the report as `ST_MMDDHHMMSSU1.jpg` through `ST_MMDDHHMMSSU4.jpg` and appear as SCI1. The shared UTC timestamp matches the report (ST_MMDDHHMMSS.csv). The OBC RTC row contains UTC read from /dev/rtc2 (YYYY-MM-DDTHH:MM:SSZ). The OBC FPGA chip_id row contains the 57-bit Device DNA from GET_ID, as 0x followed by 15 hexadecimal digits. Both values are empty if the check is blocked or fails. OBC BoardTemp is in degrees Celsius. The OBC BME688 row gives temperature (°C), pressure (Pa), humidity (% RH) and gas resistance (ohms, NA if unavailable). PAC-U6 and PAC-U2 each have four channel rows with the rail name, voltage (V) and signed current (A). EXP records hardware RTC time (UTC), the eight PSRAM ID bytes, and the FRAM manufacturer byte verified by its presence probe. EXP BoardTemp is in °C. EXP BME688 uses the OBC units. The EXP IMU records temperature, XYZ acceleration (mg) and XYZ angular rate (°/s). Each EXP PAC1934 rail has its own voltage (V), signed current (A) and measured power (mW). For NTC rows on OBC, EXP and PDU, a valid sample records the temperature in degrees Celsius with two decimal places in the value column. An unavailable or invalid reading leaves the value empty. For presence checks, value 1 records positive evidence and 0 an address NACK or missing enumeration. An inaccessible rail, route or stale sample yields BLOCK. Outputs without independent readback yield UNSUP. For the MAX22200 (U35), the EXP valve worker initializes the driver if needed and verifies the STATUS and channel configuration registers. The CSV records CFG_CH0. For the DRV8910, EXP briefly wakes a sleeping driver, reads its model ID and restores sleep. Both probes follow the EXP request ID to completion without commanding valve pulses or motor movement. FPGA is checked with GET_ID on its idle UART. A failed read or missing device yields FAIL for the run. Blocked or unsupported checks alone yield INCOMPLETE. A CSV error is visible independently at byte 68.
+To supply power first, select **SYSTEM → Power Supply → Power Supply [ON]**. This sends `pwr_en on 0x1fff` (01/03, payload `FF 3F`). A full readback of `FF FF` confirms all 13 rail enables. After enabling TRANS, FSW reads the PDU target from holding register 40001. If it is unset (0xFFFF), FSW writes and verifies 12000 mV before enabling VOUT. An existing target is used as configured. Some rails can already be on if the request reports an error. Start the inventory separately with **SYSTEM → Self-test → Run self-test**. **Read status** retrieves the latest run from the current FSW process. Reports persist under `/home/bee/data/` (or `$DAL_DATA_DIR/`) and appear as HK in `dat_lst`. One English CSV row per physical device or input gives `board,device,test,value,status`. For MIPI1 and MIPI2, the test isolates each powered board in turn and reads the TCA6416 configuration (0x20) and the selected AR2020 chip ID (0x36, expected 0x0653). If AR2020 does not acknowledge and both TCA6416 ports are still inputs (0xFF), FSW temporarily selects sensor 0 and PCA9544 lane 0, retries the ID read and restores the previous hardware register values. A failed lane-register read yields `lane70`; a failed sensor selection yields `select0`. FSW restores the initial board selector and buffers after both probes. CSV values include `20+36` for OK, `nack20` or `nack36` for MISS, `id36`, `io20`, `io36` or `restore` for FAIL, and `power_off`, `lock`, `gpio`, `route` or `bus` for BLOCK. For USB1–USB4 the test selects each camera, captures one JPEG and restores its previous route and power. The capture waits up to 60 seconds for the USB lock. An OK capture records its JPEG basename in the value column; a failed capture records FAIL and the test continues. Samples are stored beside the report as `ST_MMDDHHMMSSU1.jpg` through `ST_MMDDHHMMSSU4.jpg` and appear as SCI1. The shared UTC timestamp matches the report (ST_MMDDHHMMSS.csv). The OBC RTC row contains UTC read from /dev/rtc2 (YYYY-MM-DDTHH:MM:SSZ). Self-test omits the FPGA and leaves its UART to the LEV service. OBC BoardTemp is in degrees Celsius. The OBC BME688 row gives temperature (°C), pressure (Pa), humidity (% RH) and gas resistance (ohms, NA if unavailable). PAC-U6 and PAC-U2 each have four channel rows with the rail name, voltage (V) and signed current (A). EXP records hardware RTC time (UTC), the eight PSRAM ID bytes, and the FRAM manufacturer byte verified by its presence probe. EXP BoardTemp is in °C. EXP BME688 uses the OBC units. The EXP IMU records temperature, XYZ acceleration (mg) and XYZ angular rate (°/s). Each EXP PAC1934 rail has its own voltage (V), signed current (A) and measured power (mW). For NTC rows on OBC, EXP and PDU, a valid sample records the temperature in degrees Celsius with two decimal places in the value column. An unavailable or invalid reading leaves the value empty. For presence checks, value 1 records positive evidence and 0 an address NACK or missing enumeration. An inaccessible rail, route or stale sample yields BLOCK. Outputs without independent readback yield UNSUP. For the MAX22200 (U35), the EXP valve worker initializes the driver if needed and verifies the STATUS and channel configuration registers. The CSV records CFG_CH0. For the DRV8910, EXP briefly wakes a sleeping driver, reads its model ID and restores sleep. Both probes follow the EXP request ID to completion without commanding valve pulses or motor movement. A failed read or missing device yields FAIL for the run. Blocked or unsupported checks alone yield INCOMPLETE. A CSV error is visible independently at byte 68.
 
 **Identity GET (schema 1)**
 
@@ -2039,7 +2039,7 @@ A limit is meaningful only when its valid bit is set. Absolute motor position re
 
 <a id="cmd-01-20"></a>
 
-**Not implemented:** current FSW returns `ERR 03`; the tables below are the PDF reference only.
+**Implemented.** [Operations and payload fields](LEV_ICD.md).
 
 #### lev_calib (0x20)
 
@@ -2099,7 +2099,7 @@ GET has no payload because the TC table allows LENGTH = 0. SET carries exactly t
 
 <a id="cmd-01-21"></a>
 
-**Not implemented:** current FSW returns `ERR 03`; the tables below are the PDF reference only.
+**Implemented.** [Operations and payload fields](LEV_ICD.md).
 
 #### lev_cfg (0x21)
 
@@ -2159,7 +2159,7 @@ GET has no payload because the TC table allows LENGTH = 0. SET carries exactly t
 
 <a id="cmd-01-22"></a>
 
-**Not implemented:** current FSW returns `ERR 03`; the tables below are the PDF reference only.
+**Implemented.** [Operations and payload fields](LEV_ICD.md).
 
 #### lev_ctl (0x22)
 
@@ -2216,7 +2216,7 @@ LEV subsystem manual control
 
 <a id="cmd-01-23"></a>
 
-**Not implemented:** current FSW returns `ERR 03`; the tables below are the PDF reference only.
+**Implemented.** [Operations and payload fields](LEV_ICD.md).
 
 #### lev_stat (0x23)
 

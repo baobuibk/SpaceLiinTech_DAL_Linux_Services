@@ -48,13 +48,8 @@ int main(void)
     rtc_result = -2;
     assert(rtc_clock(value, sizeof(value)) == BLOCK && !*value);
 
-    uint8_t id[18] = {'D','A','L','1',1,128,3,0,0,0,0xef,0xcd,0xab,0x89,0x67,0x45,0x23,1};
-    assert(fpga_identity_value(id,value,sizeof(value)) == OK && !strcmp(value,"0x123456789ABCDEF"));
-    id[17] = 0; id[16] = 0;
-    assert(fpga_identity_value(id,value,sizeof(value)) == OK && !strcmp(value,"0x000456789ABCDEF"));
-    value[0] = 0;
-    id[17] = 2;
-    assert(fpga_identity_value(id,value,sizeof(value)) == FAIL && !*value);
+    for (size_t i=0; i<sizeof(devices)/sizeof(devices[0]); i++)
+        assert(strcmp(devices[i].name,"FPGA"));
     submit_reply = "ACCEPTED request=9 position=0";
     result_reply = "ERROR WRONG_DEVICE request=9 position=0\nDRV8910 config_ctrl=0x20 ic_id=2 expected_id=1 match=0";
     assert(exp_driver_probe(true,value,sizeof(value)) == FAIL && !strcmp(value,"ic_id=2"));
@@ -67,5 +62,5 @@ int main(void)
     assert(exp_driver_probe(false,value,sizeof(value)) == FAIL && !strcmp(value,"SPI_ERROR"));
     submit_reply = "ERROR: INTERLOCKED";
     assert(exp_driver_probe(false,value,sizeof(value)) == BLOCK && !strcmp(value,"INTERLOCKED"));
-    puts("Self-test RTC UTC and FPGA Device DNA: PASS");
+    puts("Self-test RTC UTC, inventory and EXP probes: PASS");
 }

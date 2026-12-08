@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DALTUI · Điều khiển LEV trên OBC</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef4f4;color:#17373c;font:1rem/1.65 system-ui,sans-serif}main{max-width:54rem;margin:auto;background:white;padding:clamp(1rem,4vw,3rem)}h1,h2{line-height:1.25}h2{margin-top:2rem;border-top:1px solid #bad1cf;padding-top:1rem}nav{display:flex;flex-wrap:wrap;gap:1rem}a{color:#065c63}pre{padding:1rem;background:#183b40;color:white;overflow:auto}li{margin:.45rem 0}.result{padding:.6rem 1rem;background:#edf7ef;border-left:4px solid #298059}kbd,code{font-family:ui-monospace,monospace}@media print{body,main{background:white}nav{display:none}h2{break-after:avoid}}
+</style></head>
+<body><main><h1>Điều khiển LEV trên DALTUI</h1>
+<nav aria-label="Mục lục"><a href="#connect">Kết nối</a><a href="#cal">Ghi bảng bù</a><a href="#static">Giữ giọt</a><a href="#move">Di chuyển giọt</a></nav>
+<h2 id="connect">Kết nối và kiểm tra FPGA</h2>
+<p>Trên PC Windows, kết nối bộ chuyển USB–RS-422 với OBC. Mở PowerShell trong thư mục chứa DALTUI và thay COM3 bằng cổng thực tế.</p>
+<pre><code>.\daltui.exe --rs422 COM3 --baud 921600</code></pre>
+<ol><li>Chọn <b>OBC</b>, nhấn phím <kbd>.</kbd> đến trang <b>LEV</b>. Ô <b>Status</b> hiển thị kết quả đọc gần nhất. Dùng phím mũi tên để chọn ô và dòng điều khiển, nhấn <kbd>Enter</kbd> để thao tác.</li>
+<li>Trong <b>LEV settings → Power FPGA</b>, nếu thấy <b>[?]</b>, nhấn Enter để đọc nguồn. Nếu thấy <b>[OFF]</b>, nhấn Enter để bật. Khi thấy <b>[ON]</b>, để nguyên và chờ FPGA khởi động.</li>
+<li>Chọn <b>Read status</b>. Nếu vừa bật nguồn mà vẫn thấy FAULT, chờ vài giây rồi đọc lại. Nếu lỗi kéo dài, kiểm tra nguồn FPGA và chạy <code>systemctl is-active dal_obc_fsw.service dal-lev.service</code> trên OBC. Cả hai dịch vụ cần báo <code>active</code>.</li></ol>
+<p class="result"><b>Sẵn sàng để bắt đầu</b> · Khi đầu ra đang tắt, Status hiển thị <b>IDLE · Online 1 · Valid 1 · Channels 0</b>.</p>
+<h2 id="cal">1. Ghi bảng bù pha vào OBC</h2>
+<ol><li>Thực hiện khi đầu ra đã dừng. Vào <b>LEV settings → Calibration → Read offset</b> để nạp bảng đang lưu trên OBC vào bản nháp. <b>NULL</b> nghĩa là OBC chưa có bảng. Một bảng đã ghi với 128 giá trị bằng 0 vẫn là bảng hợp lệ.</li>
+<li>Chọn <b>Edit offset</b>. Hai khối <b>A-L1…A-L64</b> và <b>B-L1…B-L64</b> tương ứng với hai mảng. Dùng phím mũi tên chọn kênh rồi nhập giá trị bù đã đo từ <b>0 đến 31</b>. Số 0 hiện màu trắng, số khác 0 hiện màu xanh lá.</li>
+<li>Dùng <kbd>Tab</kbd> chọn <b>Save</b>, nhấn Enter để giữ bản nháp trên PC. <b>Clear</b> đặt cả 128 ô về 0 trong cửa sổ chỉnh sửa. <b>Cancel</b> hủy lần sửa.</li>
+<li>Chọn <b>Config offset</b> và xác nhận để gửi cả bảng xuống OBC. Sau phản hồi thành công, chọn <b>Read offset</b> rồi mở <b>Edit offset</b> để đối chiếu các kênh vừa nhập.</li></ol>
+<p class="result"><b>Đạt</b> · Bảng đọc lại khớp với bảng đã ghi. Để dùng bảng này khi phát, chọn <b>Phase correction → Use calibration</b>. Nếu thử bằng pha cơ sở, chọn <b>Base phases</b> và có thể bắt đầu từ bước 2.</p>
+<h2 id="static">2. Static trap · Giữ giọt tại một điểm</h2>
+<ol><li>Trong <b>Static trap → Trap position</b>, nhập <b>X, Y, Z</b> theo mm, tối đa một chữ số thập phân. Ví dụ <b>(0, 0, 0)</b> là điểm giữa hai mảng cách nhau 60 mm.</li>
+<li>Chọn <b>Start trap</b>, sau đó chọn <b>Read status</b>. Bẫy tiếp tục phát tại điểm đã chọn trong lúc bạn nhập điểm đích tiếp theo.</li></ol>
+<p class="result"><b>Đạt</b> · <b>ACTIVE · Valid 1 · Channels 128</b>. Nếu dùng bảng bù, kiểm tra cờ hiệu chuẩn đã bật. Quan sát giọt để xác nhận vị trí giữ thực tế.</p>
+<h2 id="move">3. Move trap · Di chuyển và giữ ở đích</h2>
+<ol><li>Bắt đầu khi bẫy đang <b>ACTIVE</b>. Trong <b>Move trap</b>, dòng <b>Trap position (from Static trap)</b> hiển thị tọa độ từ ô Static trap và chỉ cho phép đọc. Với lần di chuyển tiếp theo, OBC xuất phát từ điểm đang giữ đã được xác nhận.</li>
+<li>Nhập tọa độ đích ở <b>Destination</b>. Để đi từ tâm đến Z = 19 mm, nhập <b>X = 0, Y = 0, Z = 19</b>.</li>
+<li>Nhập <b>Points per segment</b> từ 2 đến 500, tính cả hai đầu. Nhập <b>Time between frames (ms)</b> từ 10 đến 5000. Ví dụ 401 điểm và 40 ms cho thời gian di chuyển danh định (401 − 1) × 40 ms = <b>16 giây</b>, sau khi OBC tính xong quỹ đạo.</li>
+<li>Chọn <b>Start move</b>. Dùng <b>Read status</b> trong lúc di chuyển và sau khi tới đích. Có thể nhập đích mới rồi nhấn <b>Start move</b> lần nữa để di chuyển tiếp.</li></ol>
+<p class="result"><b>Đạt</b> · Trong khi di chuyển, trạng thái là <b>PLAYING</b>. Khi tới đích, OBC quay về <b>ACTIVE · Valid 1</b> và giữ bẫy tại đó. Kiểm tra giọt bằng quan sát.</p>
+<p>Khi đã thu hồi giọt và muốn kết thúc phát, chọn <b>LEV settings → Stop all outputs</b>, sau đó <b>Read status</b> để xác nhận <b>Valid 1 · Channels 0</b>.</p>
+</main></body></html>

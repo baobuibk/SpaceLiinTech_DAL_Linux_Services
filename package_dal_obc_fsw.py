@@ -10,7 +10,9 @@ PROJECT = ROOT / "dal_obc_fsw"
 ARCHIVE = (ROOT.parent / "sources/meta-src-dalobcv110/recipes-app/"
            "dal-obc-fsw/files/dal_obc_fsw.zip")
 
-paths = [PROJECT / "Makefile"]
+paths = [PROJECT / "Makefile", PROJECT / "files/dal-lev.service", PROJECT / "files/obc-web-simulation.conf"]
+paths += sorted((PROJECT / "lev").glob("*.py"))
+paths += [PROJECT / "lev/LICENSE", PROJECT / "lev/start.sh"]
 paths += sorted((PROJECT / "include").rglob("*.h"))
 paths += sorted((PROJECT / "src").rglob("*.c"))
 paths += sorted((PROJECT / "lib").rglob("*.h"))

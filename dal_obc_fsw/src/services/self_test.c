@@ -23,11 +23,6 @@ extern char **environ;
 #include <sys/stat.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
-#include <sys/file.h>
-#include <termios.h>
-#include <glob.h>
-#include <poll.h>
-#include "bee_dal_crc16.h"
 #include "bee_dal_proto.h"
 #include <time.h>
 
@@ -35,7 +30,7 @@ enum board { OBC=1, EXP, PDU };
 enum state { IDLE, RUN, PASS, FAILED, INCOMPLETE };
 enum result { OK, FAIL, MISS, BLOCK, UNSUP };
 enum probe { BOARD, SENSOR, RTC, RESERVED_3, USB, MIPI, PRESENCE, EXP_RTC, PSRAM,
-             DRIVER, LIMIT, PDU_TEMP, PDU_PAC, TPS, NO_READBACK, RESERVED_15, FPGA_ID };
+             DRIVER, LIMIT, PDU_TEMP, PDU_PAC, TPS, NO_READBACK, RESERVED_15 };
 typedef struct { uint8_t board, probe, source, channel; const char *name; } device_t;
 #define D(b,p,n) {b,p,0,0,n}
 #define S(b,s,c,n) {b,SENSOR,s,c,n}
@@ -46,7 +41,7 @@ static const device_t devices[] = {
     S(OBC,3,1,"BME688"),S(OBC,4,1,"PAC-U6"),S(OBC,4,2,"PAC-U6"),S(OBC,4,3,"PAC-U6"),S(OBC,4,4,"PAC-U6"),
     S(OBC,5,1,"PAC-U2"),S(OBC,5,2,"PAC-U2"),S(OBC,5,3,"PAC-U2"),S(OBC,5,4,"PAC-U2"),
     C(OBC,USB,1,"USB1"),C(OBC,USB,2,"USB2"),C(OBC,USB,3,"USB3"),C(OBC,USB,4,"USB4"),
-    C(OBC,MIPI,1,"MIPI1"),C(OBC,MIPI,2,"MIPI2"),D(OBC,FPGA_ID,"FPGA"),D(OBC,NO_READBACK,"AI"),
+    C(OBC,MIPI,1,"MIPI1"),C(OBC,MIPI,2,"MIPI2"),D(OBC,NO_READBACK,"AI"),
     D(EXP,BOARD,"MCU"),D(EXP,EXP_RTC,"RTC"),D(EXP,PSRAM,"PSRAM"),D(EXP,PRESENCE,"FRAM"),
     S(EXP,1,0,"BoardTemp"),S(EXP,2,1,"NTC1"),S(EXP,2,2,"NTC2"),S(EXP,2,3,"NTC3"),S(EXP,2,4,"NTC4"),
     S(EXP,3,1,"BME688"),S(EXP,4,1,"IMU"),S(EXP,5,1,"Flow0"),S(EXP,6,1,"Flow1"),S(EXP,7,1,"PAC1934"),S(EXP,7,2,"PAC1934"),S(EXP,7,3,"PAC1934"),S(EXP,7,4,"PAC1934"),
@@ -85,96 +80,6 @@ static enum result sensor(const device_t *d, int32_t *temp_centi_c)
         return (p[i+2]&16)?FAIL:BLOCK;
     }
     return BLOCK;
-}
-
-static int read_bit(const char *name)
-{
-    char path[160];
-    const char *root=getenv("DAL_GUI_LED_ROOT");
-    if (snprintf(path,sizeof(path),"%s/%s/brightness",root && *root ? root : "/sys/class/leds",name)>=(int)sizeof(path)) return -1;
-    FILE *fp=fopen(path,"r");
-    if (!fp) return -1;
-    int value;
-    int valid=fscanf(fp,"%d",&value)==1 && (value==0 || value==1);
-    fclose(fp);
-    return valid?value:-1;
-}
-
-/* GET_ID on the DAL FPGA console. Respect existing serial users, including
- * processes that have already opened the port without a flock. */
-static bool uart_in_use(int fd, dev_t dev)
-{
-    glob_t entries={0};
-    if(glob("/proc/[0-9]*/fd/[0-9]*",GLOB_NOSORT,NULL,&entries)!=0) return true;
-    char own[80];
-    snprintf(own,sizeof(own),"/proc/%ld/fd/%d",(long)getpid(),fd);
-    bool used=false;
-    for(size_t i=0;i<entries.gl_pathc && !used;i++) {
-        struct stat st;
-        const char *name=entries.gl_pathv[i];
-        used=strcmp(name,own) && stat(name,&st)==0 && S_ISCHR(st.st_mode) && st.st_rdev==dev;
-    }
-    globfree(&entries);
-    return used;
-}
-
-static enum result fpga_identity_value(const uint8_t *identity, char *value, size_t capacity)
-{
-    if (memcmp(identity, "DAL1", 4) || (identity[17] & 0xfe)) return FAIL;
-    uint64_t dna = 0;
-    for (int i = 17; i >= 10; --i) dna = (dna << 8) | identity[i];
-    snprintf(value, capacity, "0x%015" PRIX64, dna);
-    return OK;
-}
-
-static enum result fpga_id(char *value, size_t capacity)
-{
-    if(read_bit("pow_onoff_fpga")!=1) return BLOCK;
-    const char *path="/dev/ttyS5";
-    struct stat target, other;
-    if(stat(path,&target) || !S_ISCHR(target.st_mode)) return BLOCK;
-    const char *reserved[]={"DAL_OBC_RS422_PORT","DAL_EXP_UART_PORT","DAL_GUI_PDU_PORT",
-                           "DAL_EXP_CSP_RS485_PORT","DAL_FLIGHT_CONSOLE_UART"};
-    for(size_t i=0;i<sizeof(reserved)/sizeof(*reserved);i++) {
-        const char *port=getenv(reserved[i]);
-        if(port && stat(port,&other)==0 && other.st_rdev==target.st_rdev) return BLOCK;
-    }
-    int fd=open(path,O_RDWR|O_NOCTTY|O_NONBLOCK|O_CLOEXEC);
-    if(fd<0) return BLOCK;
-    enum result r=BLOCK;
-    struct termios saved, tty;
-    int exclusive=0;
-    if(ioctl(fd,TIOCGEXCL,&exclusive)<0 || exclusive ||
-       flock(fd,LOCK_EX|LOCK_NB) || ioctl(fd,TIOCEXCL)<0) goto done;
-    if(uart_in_use(fd,target.st_rdev) || tcgetattr(fd,&saved)) goto release;
-    tty=saved;
-    cfmakeraw(&tty); tty.c_cflag&=~(CRTSCTS|CSTOPB);
-    tty.c_cflag|=CLOCAL|CREAD;
-    cfsetispeed(&tty,B230400); cfsetospeed(&tty,B230400);
-    if(tcsetattr(fd,TCSANOW,&tty)) goto release;
-    uint8_t cmd[]={0xf0,1,(uint8_t)serial,0,0,0}, response[25];
-    uint16_t crc=bee_dal_crc16(cmd+1,3);
-    cmd[4]=crc; cmd[5]=crc>>8;
-    size_t n=0;
-    if(write(fd,cmd,sizeof(cmd))==(ssize_t)sizeof(cmd)) {
-        while(n<sizeof(response)) {
-            struct pollfd wait={.fd=fd,.events=POLLIN};
-            if(poll(&wait,1,100)!=1) break;
-            ssize_t count=read(fd,response+n,sizeof(response)-n);
-            if(count<=0) break;
-            n+=(size_t)count;
-        }
-        if(n==sizeof(response) && response[0]==0xf1 && response[1]==1 &&
-           response[2]==cmd[2] && response[3]==0 && response[4]==18 &&
-           bee_dal_crc16(response+1,22)==(uint16_t)(response[23]|response[24]<<8))
-            r=fpga_identity_value(response+5, value, capacity);
-    }
-    tcsetattr(fd,TCSANOW,&saved);
-release:
-    ioctl(fd,TIOCNXCL);
-done:
-    close(fd);
-    return r;
 }
 
 static enum result exp_read(const device_t *d, char *value, size_t size)
@@ -366,7 +271,7 @@ static enum result obc_measurement(const device_t *d, const bee_dal_telemetry_t 
 static const char *method(const device_t *d)
 {
     static const char *const names[]={"link","sample","clock","reserved","capture","i2c","ack",
-        "ack","id","chip_id","input","sample","sample","status","presence","reserved","chip_id"};
+        "ack","id","chip_id","input","sample","sample","status","presence","reserved"};
     if (d->board == OBC && d->probe == SENSOR) {
         static const char *const rails[2][4] = {
             {"CH1_5V_SAMA7", "CH2_5V_FPGA", "CH3_3V3", "CH4_5V_AI"},
@@ -456,9 +361,8 @@ static void *run(void *unused)
         char image[20], measurement[256] = "";
         enum result r;
         const char *value;
-        if (d->probe == RTC || d->probe == FPGA_ID) {
-            r = d->probe == RTC ? rtc_clock(measurement, sizeof(measurement))
-                                : fpga_id(measurement, sizeof(measurement));
+        if (d->probe == RTC) {
+            r = rtc_clock(measurement, sizeof(measurement));
             value = measurement;
         } else if (d->probe == DRIVER || (d->probe == PRESENCE && !strcmp(d->name, "MAX22200"))) {
             r = exp_driver_probe(d->probe == DRIVER, measurement, sizeof(measurement));

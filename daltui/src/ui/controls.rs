@@ -99,7 +99,7 @@ pub fn draw_pc_operations(f: &mut Frame, st: &State, area: Rect) {
     );
 }
 
-fn draw_filtered(
+pub(super) fn draw_filtered(
     f: &mut Frame,
     st: &State,
     sub: Sub,
@@ -178,7 +178,9 @@ fn draw_filtered_channel(
     if inner.height < 4 {
         return;
     }
-    let hint_h = if title.starts_with("IR ") {
+    let hint_h = if sub == Sub::Obc && page == 3 {
+        2
+    } else if title.starts_with("IR ") {
         1
     } else if title == "PC SETTINGS" {
         2
@@ -189,6 +191,11 @@ fn draw_filtered_channel(
     let w = parts[0].width as usize;
 
     let mut lines: Vec<Line> = Vec::new();
+    if sub == Sub::Obc && page == 3 && title == "Move trap" {
+        let [x,y,z] = st.sim.lev.static_position_mm();
+        lines.push(Line::styled("─ Trap position (from Static trap)", dim()));
+        lines.push(Line::raw(format!("  X {x}   Y {y}   Z {z} mm")));
+    }
     let mut sel_line = None;
     let mut group = "";
     for (i, c) in ctrls.iter().enumerate() {
@@ -367,6 +374,9 @@ fn row_value(
                 txt("[ RUN ]", Color::Green),
             ]
         }
+        (Kind::Toggle, Val::None) if c.id == "obc.fpga_power" => vec![txt("[?]", Color::Yellow)],
+        (Kind::Toggle, Val::Bool(on)) if c.id == "obc.fpga_power" =>
+            vec![txt(if on { "[ON]" } else { "[OFF]" }, Color::Green)],
         (Kind::Toggle, Val::Bool(b)) => {
             vec![if b {
                 txt("[ ON  ]", Color::Green)
@@ -423,6 +433,8 @@ fn row_value(
         (Kind::Step { .. }, Val::Num(v)) if c.id == "exp.msteps" => {
             vec![txt(format!("{} [ EDIT ]", crate::controls::motor_mm(v)), Color::Green)]
         }
+        (Kind::Step { .. }, Val::Num(v)) if crate::lev::experiment_axis(c.id).is_some() =>
+            vec![txt(format!("{} mm [ EDIT ]", crate::lev::millimetres(v)), Color::Green)],
         (Kind::Step { unit, .. }, Val::Num(v)) => {
             vec![txt(format!("{v} {unit} [ EDIT ]"), Color::Green)]
         }

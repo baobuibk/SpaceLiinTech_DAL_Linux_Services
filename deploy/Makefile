@@ -8,7 +8,8 @@ ACTIVE_UNITS := bme.service temp.service dal_obc_fsw.service
 STOP_UNITS := dal_obc_fsw.service hk_service.service temp.service bme.service rs422.service
 CONSOLE_SOCKET ?= /run/dal/dal_obc_fsw/console.sock
 
-STAGED_FILES := storage/boot-media.sh storage/boot_env.py storage/setup.sh storage/storage.conf \
+STAGED_FILES := dal_obc_fsw/lev/dal_lev.py dal_obc_fsw/lev/start.sh dal_obc_fsw/lev/dal-lev.service \
+                storage/boot-media.sh storage/boot_env.py storage/setup.sh storage/storage.conf \
                 storage/90-dal-storage.rules storage/dal-publish-data@.service storage/dal-boot-confirm.service \
                 storage/home-bee-data-emmc.mount storage/home-bee-data-sdcard.mount \
                 bme_service/bme_service bme_service/bme.service bme_service/LICENSE-BOSCH \
@@ -95,6 +96,7 @@ start: board_preflight
 	@if $(SYSTEMCTL) cat hk_service.service >/dev/null 2>&1; then \
 	    $(SYSTEMCTL) disable --now hk_service.service; \
 	fi
+	@if $(SYSTEMCTL) is-active --quiet obc-web.service; then $(SYSTEMCTL) restart obc-web.service; fi
 	$(SYSTEMCTL) enable $(ACTIVE_UNITS)
 	$(SYSTEMCTL) restart $(ACTIVE_UNITS)
 	@set -eu; \
@@ -105,12 +107,12 @@ start: board_preflight
 	    }; \
 	done; \
 	ready=0; \
-	for attempt in 1 2 3 4 5; do \
-	    if [ -S "$(CONSOLE_SOCKET)" ]; then ready=1; break; fi; \
+	for attempt in $$(seq 1 20); do \
+	    if [ -S "$(CONSOLE_SOCKET)" ] && [ -S /run/dal-lev/control.sock ] && $(SYSTEMCTL) is-active --quiet dal-lev.service; then ready=1; break; fi; \
 	    sleep 1; \
 	done; \
 	if [ "$$ready" -ne 1 ]; then \
-	    echo "Flight console socket did not appear: $(CONSOLE_SOCKET)" >&2; exit 1; \
+	    echo "Check dal-lev.service and flight console socket: $(CONSOLE_SOCKET)" >&2; exit 1; \
 	fi
 
 status: board_preflight
@@ -147,6 +149,12 @@ install: preflight
 	install -m 0644 temp_service/temp.service "$(DESTDIR)$(UNIT_DIR)/temp.service"
 	install -m 0644 hk_service/hk_service.service "$(DESTDIR)$(UNIT_DIR)/hk_service.service"
 	install -m 0644 dal_obc_fsw/dal_obc_fsw.service "$(DESTDIR)$(UNIT_DIR)/dal_obc_fsw.service"
+	install -d "$(DESTDIR)/usr/lib/dal-lev" "$(DESTDIR)/etc/systemd/system/dal_obc_fsw.service.wants" "$(DESTDIR)/etc/systemd/system/obc-web.service.d"
+	install -m 0644 dal_obc_fsw/lev/obc-web-simulation.conf "$(DESTDIR)/etc/systemd/system/obc-web.service.d/50-lev-simulation.conf"
+	install -m 0644 dal_obc_fsw/lev/*.py dal_obc_fsw/lev/LICENSE "$(DESTDIR)/usr/lib/dal-lev/"
+	install -m 0755 dal_obc_fsw/lev/start.sh "$(DESTDIR)/usr/lib/dal-lev/"
+	install -m 0644 dal_obc_fsw/lev/dal-lev.service "$(DESTDIR)$(UNIT_DIR)/"
+	ln -sfn "$(UNIT_DIR)/dal-lev.service" "$(DESTDIR)/etc/systemd/system/dal_obc_fsw.service.wants/dal-lev.service"
 	install -d "$(DESTDIR)/etc/default"
 	@set -eu; \
 	    conf="$(DESTDIR)/etc/default/dal-obc-fsw"; \

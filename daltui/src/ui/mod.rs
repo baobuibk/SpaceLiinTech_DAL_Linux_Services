@@ -394,6 +394,10 @@ pub fn draw(f: &mut Frame, st: &mut State) {
     if let Some(value) = &st.pwm_edit {
         draw_pwm_editor(f, area, value);
     }
+    if let Some(editor) = &mut st.offset_edit {
+        crate::offset_editor::draw(f, area, editor);
+        return;
+    }
     if let Some((id, value)) = &st.num_edit {
         draw_number_editor(f, area, id, value, st.num_edit_replace);
     }
@@ -734,6 +738,19 @@ fn draw_subsystem(f: &mut Frame, st: &State, sub: Sub, area: Rect) {
     };
     if sub.pages().len() > 1 {
         draw_pages(f, st, sub, rows[0]);
+    }
+    if sub == Sub::Obc && st.page[sub.idx()] == 3 {
+        let halves = [Constraint::Percentage(50), Constraint::Percentage(50)];
+        let bands = Layout::vertical(halves).split(rows[1]);
+        let top = Layout::horizontal(halves).split(bands[0]);
+        let bottom = Layout::horizontal(halves).split(bands[1]);
+        let status: Vec<_> = st.sim.lev.lines(st.sim.t).into_iter().map(Line::from).collect();
+        f.render_widget(Paragraph::new(status).wrap(Wrap { trim: false })
+            .block(Block::bordered().title(" Status ").border_style(Style::default().fg(sub_color(sub)))), top[0]);
+        for (index, (area, title)) in [(top[1], "LEV settings"), (bottom[0], "Static trap"), (bottom[1], "Move trap")].into_iter().enumerate() {
+            controls::draw_filtered(f, st, sub, area, title, |c| crate::controls::lev_panel(c) == index);
+        }
+        return;
     }
     if sub == Sub::Obc && st.page[sub.idx()] == 1 {
         camera::draw(f, st, rows[1]);

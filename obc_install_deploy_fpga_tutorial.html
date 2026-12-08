@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cài deploy_fpga lên OBC</title>
+<style>
+:root{--bg:#fff;--fg:#1b1f24;--code:#f2f4f7;--line:#d5d9df;--warn:#fff4d6}
+@media (prefers-color-scheme:dark){:root{--bg:#14171b;--fg:#e4e7eb;--code:#1f242b;--line:#343b44;--warn:#3a3017}}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,"Segoe UI",sans-serif}
+main{max-width:760px;margin:auto;padding:24px 16px}
+h1{font-size:1.6rem}h2{font-size:1.2rem;margin-top:2rem;border-bottom:1px solid var(--line)}
+pre{background:var(--code);border:1px solid var(--line);border-radius:6px;padding:12px;overflow-x:auto}
+code{font-family:Consolas,ui-monospace,monospace;font-size:.92em;background:var(--code)}
+.warn{background:var(--warn);border-radius:6px;padding:10px 14px}
+table{border-collapse:collapse;width:100%}td,th{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+</style>
+</head>
+<body>
+<main>
+<h1>Cài gói FPGA lên OBC</h1>
+<p>Làm bước 1–3 nếu điều khiển bằng <b>DALTUI</b>. Chỉ làm thêm bước 4–5 nếu muốn điều khiển FPGA bằng <b>trình duyệt web</b>.</p>
+<p><b>Chuẩn bị</b> · PC Windows đã giải nén thư mục <code>deploy_fpga</code>, cùng mạng với OBC tại <code>192.168.6.7</code>. FPGA đã nạp firmware DAL1. Để dùng DALTUI, phiên Linux đang chạy trên OBC cần có gói deploy DAL với hai dịch vụ <code>dal_obc_fsw</code> và <code>dal-lev</code>. <a href="releases/obc_install_deploy_tutorial.html">Hướng dẫn cài gói DAL</a>.</p>
+
+<h2>1. Chép gói từ PC sang OBC</h2>
+<p>Mở PowerShell trong thư mục <b>chứa</b> thư mục <code>deploy_fpga</code>, rồi chạy</p>
+<pre><code>scp -r .&#92;deploy_fpga root@192.168.6.7:/home/root/</code></pre>
+
+<h2>2. Đăng nhập OBC</h2>
+<pre><code>ssh root@192.168.6.7</code></pre>
+<p>Nhập mật khẩu root. Từ bước 3, chạy lệnh trong cửa sổ SSH này.</p>
+
+<h2>3. Cài thư viện và kiểm tra gói</h2>
+<pre><code>cd /home/root/deploy_fpga &amp;&amp;
+    sha256sum -c MANIFEST.sha256 &amp;&amp;
+    chmod +x install.sh selftest.sh run_web.sh &amp;&amp;
+    ./install.sh &amp;&amp; ./selftest.sh</code></pre>
+<p><b>Đạt</b> · Các file báo <code>OK</code>. Self-test báo <code>PASS send: commit 0-&gt;1, 128 codes match readback</code>. Phép thử này dùng FPGA mô phỏng.</p>
+
+<h3>Chọn cách điều khiển</h3>
+<ul><li><b>DALTUI → ĐÃ XONG phần cài gói FPGA.</b> Kết nối RS-422, mở <b>OBC → LEV</b>, bật <b>Power FPGA</b>, chờ FPGA khởi động rồi chọn <b>Read status</b>. Mong đợi <b>Online 1 · Valid 1</b>. <a href="daltui_lev_tutorial.html">Hướng dẫn ghi calibration, Static trap và Move trap</a>.</li>
+<li><b>Web → Tiếp tục bước 4 và 5.</b> Web sẽ dùng cùng cổng FPGA <code>/dev/ttyS5</code> mà DALTUI sử dụng qua dịch vụ LEV.</li></ul>
+<details><summary>DALTUI chưa đọc được trạng thái sau khi cài?</summary>
+<p>Trên OBC, chạy <code>systemctl is-active dal_obc_fsw.service dal-lev.service</code>. Cả hai cần báo <code>active</code>. Nếu thiếu dịch vụ, cài gói DAL trên phiên Linux hiện tại theo hướng dẫn ở đầu trang.</p>
+<p>Nếu <code>journalctl -u dal-lev.service -n 30</code> báo thiếu <code>numpy</code> hoặc <code>serial</code> và bước 3 đã tạo môi trường Python riêng, chạy các lệnh sau khi đầu ra đã dừng. Chúng chỉ cập nhật đường dẫn Python của dịch vụ LEV.</p>
+<pre><code>cd /home/root/deploy_fpga &amp;&amp;
+    .venv/bin/python -c 'import numpy, serial' &amp;&amp;
+    touch /etc/default/dal-lev &amp;&amp;
+    sed -i '/^LEV_PYTHON=/d' /etc/default/dal-lev &amp;&amp;
+    echo 'LEV_PYTHON=/home/root/deploy_fpga/.venv/bin/python' &gt;&gt; /etc/default/dal-lev &amp;&amp;
+    systemctl restart dal-lev.service</code></pre>
+<p>Đọc lại bằng <code>dal_flight_console lev_stat</code> sau khi bật nguồn FPGA.</p></details>
+
+<h2>4. Chỉ dành cho web · Chuyển cổng FPGA sang web server</h2>
+<p>Thực hiện khi đã kết thúc thí nghiệm. Giữ nguồn logic FPGA bật. Nếu đang dùng DALTUI, chọn <b>Stop all outputs</b> và đọc lại <b>Valid 1 · Channels 0</b>. Trong lần thử kết nối đầu tiên, tắt nguồn cấp cho hai mảng đầu phát siêu âm.</p>
+<p>Nếu OBC có dịch vụ LEV, chạy <code>systemctl stop dal-lev.service</code> để nhường cổng UART. Sau đó chạy lệnh bên dưới. Thay <code>MA_RIENG</code> bằng mã truy cập của bạn. Dùng cổng web 8081 để có thể giữ trang mô phỏng ở cổng 8080.</p>
+<pre><code>cd /home/root/deploy_fpga &amp;&amp;
+    UART=/dev/ttyS5 PORT=8081 TOKEN=MA_RIENG CHECK_FPGA=1 ./run_web.sh</code></pre>
+<p><b>Đạt</b> · Thấy cả <code>SUCCESS</code> và <code>the FPGA answered GET_ID</code>. Giữ cửa sổ SSH mở.</p>
+
+<h2>5. Chỉ dành cho web · Điều khiển và kết thúc</h2>
+<p>Trên PC, mở địa chỉ do chương trình in ra, ví dụ <code>http://192.168.6.7:8081/?token=MA_RIENG</code>, dùng đúng mã ở bước 4.</p>
+<ol><li>Trong <b>FPGA connection</b>, chọn <code>/dev/ttyS5</code> rồi nhấn <b>Detect FPGA</b>.</li>
+<li>Trong <b>Simulation scene</b>, chọn mẫu rồi nhấn <b>Simulate</b>. Khi sẵn sàng phát, cấp nguồn cho hai mảng và chọn <b>Result → Send to FPGA</b>.</li>
+<li>Khi kết thúc, chọn <b>All off</b> trước khi đóng trang. Nhấn <b>Ctrl+C</b> trong cửa sổ SSH để dừng web server.</li></ol>
+<p><b>Quay lại DALTUI</b> · Nếu đã dừng dịch vụ LEV ở bước 4, chạy <code>systemctl start dal-lev.service</code>. Vào <b>OBC → LEV → Read status</b> và xác nhận <b>Online 1 · Valid 1 · Channels 0</b>.</p>
+</main></body></html>

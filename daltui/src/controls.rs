@@ -23,7 +23,7 @@ impl Sub {
     }
     pub fn pages(self) -> &'static [&'static str] {
         match self {
-            Sub::Obc => &["Overview", "Camera", "Data transfer"],
+            Sub::Obc => &["Overview", "Camera", "Data transfer", "LEV"],
             Sub::Exp => &[
                 "Overview",
                 "Pump U11",
@@ -45,7 +45,7 @@ impl Sub {
     pub fn page_order(self) -> &'static [usize] {
         match self {
             Sub::Exp => &[0,12,1,2,3,4,5,6,7,8,9,10,11],
-            Sub::Obc => &[0,1,2],
+            Sub::Obc => &[0,1,2,3],
             Sub::Pdu => &[0],
         }
     }
@@ -60,6 +60,7 @@ impl Sub {
         match (self, page) {
             (Sub::Obc, 0) => OBC_MAIN,
             (Sub::Obc, 1) => OBC_CAM,
+            (Sub::Obc, 3) => OBC_LEV,
             (Sub::Obc, _) => OBC_DATA,
             (Sub::Exp, 0) => EXP_MAIN,
             (Sub::Exp, 1) => EXP_U11,
@@ -1752,6 +1753,34 @@ pub static EXP_SENSORS: &[Control] = &[
         Kind::Action,
         "Native ICD 01/06, report 3.",
     ),
+];
+
+pub fn lev_panel(control: &Control) -> usize {
+    match control.group {
+        "Trap position" => 1,
+        "Destination" | "Motion" => 2,
+        _ => 0,
+    }
+}
+
+pub static OBC_LEV: &[Control] = &[
+    c("FPGA", "obc.fpga_power", "Power FPGA", Kind::Toggle, "Enter switches 5V_FPGA. If unknown, Enter reads power status first."),
+    c("FPGA", "obc.lev_stat", "Read status", Kind::Action, "Read the latest FPGA status from FSW."),
+    c("FPGA", "obc.lev_stop_off", "Stop all outputs", Kind::Action, "Stop all outputs via FSW."),
+    c("Setup", "obc.lev_use_cal", "Phase correction", Kind::Choice(&["Base phases","Use calibration"]), "Use the measured phase corrections."),
+    c("Calibration", "obc.lev_cal_edit", "Edit offset", Kind::Action, "Edit the local 128-channel offset table."),
+    c("Calibration", "obc.lev_cal_get", "Read offset", Kind::Action, "Load the saved OBC table into the draft."),
+    c("Calibration", "obc.lev_cal_set", "Config offset", Kind::Danger, "Write the saved draft to the OBC."),
+    c("Trap position", "obc.lev_trap_x", "X", step(-32768,32767,1,"mm"), "Millimetres from the center between the arrays."),
+    c("Trap position", "obc.lev_trap_y", "Y", step(-32768,32767,1,"mm"), "Millimetres from the center between the arrays."),
+    c("Trap position", "obc.lev_trap_z", "Z", step(-32768,32767,1,"mm"), "Millimetres from the center between the arrays."),
+    c("Trap position", "obc.lev_trap_start", "Start trap", Kind::Action, "Hold at this position until the next command."),
+    c("Destination", "obc.lev_move_x", "X", step(-32768,32767,1,"mm"), "Millimetres from the center between the arrays."),
+    c("Destination", "obc.lev_move_y", "Y", step(-32768,32767,1,"mm"), "Millimetres from the center between the arrays."),
+    c("Destination", "obc.lev_move_z", "Z", step(-32768,32767,1,"mm"), "Millimetres from the center between the arrays."),
+    c("Motion", "obc.lev_points", "Points per segment", step(2,500,1,""), "2-500 points, including the held start and the destination."),
+    c("Motion", "obc.lev_interval", "Time between frames (ms)", step(10,5000,1,"ms"), "Frame interval from 10 to 5000 ms."),
+    c("Motion", "obc.lev_move_start", "Start move", Kind::Action, "Move from the held position and keep holding at the destination."),
 ];
 
 pub static OBC_DATA: &[Control] = &[

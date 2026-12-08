@@ -4,14 +4,10 @@ DALTUI live mode, the flight console and the RS-422 dispatcher use the same nati
 
 ## PDF commands awaiting implementation
 
-Of the 42 named commands in PDF Table 8, 32 have FSW handlers. The ten entries below return `ERR 03` for requests with the lengths defined in the PDF. The seven functional entries and three reserved entries are listed separately so reserved addresses are not assigned to unrelated operations.
+The LEV commands are implemented in the [LEV service](LEV_ICD.md). The entries below still await implementation.
 
 | TYPE/ADDR (hex) | Command | Missing function |
 | --- | --- | --- |
-| 01/20 | lev_calib | Read or set LEV calibration |
-| 01/21 | lev_cfg | Read or set LEV configuration |
-| 01/22 | lev_ctl | Control LEV |
-| 01/23 | lev_stat | Read LEV status |
 | 02/05 | mon_cfg | Read or set monitoring configuration |
 | 02/06 | mon_en | Read or set monitoring enable |
 | 04/01 | tm_cfg | Read or set payload telemetry configuration |

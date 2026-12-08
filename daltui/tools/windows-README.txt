@@ -1,5 +1,10 @@
 DALTUI for Windows x64 (terminal application)
 
+OBC > LEV: Start trap holds at the entered coordinates in mm from the array
+center. Start move moves the held trap to its destination and keeps holding.
+Install matching DAL deploy on the OBC. Read status verifies FPGA output.
+Move trap defaults to 401 points, 40 ms between frames. LEV uses 60 mm array spacing. See deploy/LEV_ICD.md.
+
 EXP > Flow sensors: two real EXP Flow Service channels (0/1, I2C 0x0A/0x0B).
 Enable/initialize, select water/IPA then Set calibration, read cached status/data,
 or Acquire sample. Requests are followed to completion; QUEUED is not DONE.

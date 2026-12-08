@@ -490,6 +490,90 @@ class BeeDalRepl(cmd.Cmd):
         else:
             print("    mipi state=idle")
 
+    def _lev_config(self, addr, size, arg):
+        fields = arg.split()
+        try:
+            if not fields or fields == ["get"]:
+                data = b""
+            elif addr == 0x20 and fields == ["read"]:
+                data = bytes(1)
+            elif len(fields) == 2 and fields[0] == "set":
+                data = bytes.fromhex(fields[1])
+                if len(data) != size:
+                    raise ValueError
+            else:
+                raise ValueError
+        except ValueError:
+            print(f"Use get or set followed by {size} hex bytes")
+            return
+        reply = self.link.txrx(1, addr, data, timeout_s=self.timeout)
+        if reply is not None:
+            if data == bytes(1) and reply == bytes(size):
+                print("NULL")
+            else:
+                print(reply.hex() if len(reply) == size else "[!] Invalid LEV reply length")
+
+    def do_lev_calib(self, arg):
+        "lev_calib get | read | set HEX -- Read or install the 128-channel calibration"
+        self._lev_config(0x20, 130, arg)
+
+    def do_lev_cfg(self, arg):
+        "lev_cfg get | set HEX -- Read or stage the 32-byte experiment configuration"
+        self._lev_config(0x21, 32, arg)
+
+    def do_lev_ctl(self, arg):
+        "lev_ctl apply_static|hold_start|play|step_next|step_back ID | stop_off | drive_one CH PHASE MS | ref_set 0|1 | trap_at FLAGS X Y Z | move_to X Y Z [POINTS MS] (0.1 mm from center)"
+        fields = arg.split()
+        ops = ("apply_static", "hold_start", "play", "step_next", "step_back", "stop_off", "drive_one", "ref_set", "trap_at", "move_to")
+        try:
+            op = ops.index(fields[0]) + 1
+            args = [int(v, 0) for v in fields[1:]]
+            channel = value = argument = 0
+            if op <= 5:
+                argument, = args
+            elif op == 7:
+                channel, value, argument = args
+            elif op == 8:
+                value, = args
+            elif op >= 9:
+                flags = args.pop(0) if op == 9 else 0
+                if flags not in range(4):
+                    raise ValueError
+                if op == 10 and len(args) == 5:
+                    points, interval = args[3:]
+                    if not 2 <= points <= 500 or not 10 <= interval <= 5000:
+                        raise ValueError
+                    data = struct.pack("<BB3hHH", op, flags, *args)
+                else:
+                    data = struct.pack("<BB3h", op, flags, *args)
+            elif args:
+                raise ValueError
+            if op <= 8:
+                data = struct.pack("<4BI", op, channel, value, 0, argument)
+        except (IndexError, ValueError, struct.error):
+            print(self.do_lev_ctl.__doc__)
+            return
+        reply = self.link.txrx(1, 0x22, data, timeout_s=self.timeout)
+        if reply is not None:
+            print(f"uptime={int.from_bytes(reply, 'little')} s" if len(reply) == 4 else "[!] Invalid ACK")
+
+    def do_lev_stat(self, arg):
+        "lev_stat -- Read the cached FPGA status"
+        if arg.strip() not in ("", "get"):
+            print(self.do_lev_stat.__doc__)
+            return
+        reply = self.link.txrx(1, 0x23, timeout_s=self.timeout)
+        if reply is None:
+            return
+        if len(reply) != 16:
+            print("[!] Invalid LEV status length")
+            return
+        state, flags, error, count, frame, age, commits, config = struct.unpack("<4B2H2I", reply)
+        names = ("IDLE", "READY", "APPLYING", "ACTIVE", "HOLDING", "PLAYING", "STOPPING", "FAULT")
+        print(f"{names[state] if state < len(names) else 'UNKNOWN'} online={flags&1} valid={(flags>>1)&1} "
+              f"calibrated={(flags>>2)&1} M1={(flags>>3)&1} error={error} channels={count} "
+              f"frame={frame} age_ms={age} commits={commits} config={config}")
+
     def do_dat_lst(self, arg):
         "dat_lst <mark> -- Get HK/SCI1/SCI2 file counts. TYPE=0x03 ADDR=0x00"
         try:
@@ -710,6 +794,7 @@ class BeeDalRepl(cmd.Cmd):
         ("TELEMETRY", ["ping", "tm_get"]),
         ("SYSTEM", ["sys_info", "sys_rtc_cfg", "pwr_adj_cfg", "pwr_en", "pwr_stat", "sen_cfg", "sen_stat", "uvc_cfg", "uvc_ctl", "uvc_stat"]),
         ("DATA TRANSFER", ["dat_lst", "dat_sel", "dat_get", "dat_download", "dat_des", "dat_del", "dat_mrk"]),
+        ("LEV", ["lev_calib", "lev_cfg", "lev_ctl", "lev_stat"]),
         ("SESSION", ["raw", "verbose", "timeout", "help", "quit"]),
     ]
 

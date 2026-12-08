@@ -1,0 +1,17 @@
+[Unit]
+Description=DAL flight software FPGA levitation controller
+After=startup.service
+PartOf=dal_obc_fsw.service
+
+[Service]
+Type=simple
+RuntimeDirectory=dal-lev
+RuntimeDirectoryMode=0700
+Environment=OPENBLAS_NUM_THREADS=1
+EnvironmentFile=-/etc/default/dal-lev
+ExecStart=/usr/lib/dal-lev/start.sh
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=dal_obc_fsw.service

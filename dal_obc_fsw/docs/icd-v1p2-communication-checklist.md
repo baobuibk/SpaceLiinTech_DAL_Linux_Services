@@ -81,7 +81,7 @@ and `src/services/bee_dal_tmtc_service.c` (`open_serial`, `rx_thread`,
 
 The 32768-byte parser limit does **not** invalidate the specified `dat_get`
 maximum chunk size of 32768. All currently specified native TCs are much smaller
-(largest: 130-byte `lev_calib`, itself unimplemented). It does prevent claiming
+(largest: 130-byte `lev_calib`). It does prevent claiming
 support for the full generic frame range in the PDF.
 
 ## All 42 native commands
@@ -118,10 +118,10 @@ opaque payload semantics remain subject to the findings elsewhere on this page.
 | `01/19` | [rba_cfg](icd1.2.md#cmd-01-19-payload) | 0/32 | 32 | 21 | PASS envelope; GET both motors, SET all three field types, console parity, refusal and readback mismatch tested on host. |
 | `01/1A` | [rba_ctl](icd1.2.md#cmd-01-1a) | 8 | ACK4 | 21 | PASS envelope; native ACK carries uptime |
 | `01/1B` | [rba_stat](icd1.2.md#cmd-01-1b) | 0 | 16 | 22 | PASS envelope; `handle_rba_stat` |
-| `01/20` | lev_calib | 0/130 | 130 | 22–23 | **MISSING**; `ERR 03` |
-| `01/21` | lev_cfg | 0/32 | 32 | 23 | **MISSING**; `ERR 03` |
-| `01/22` | lev_ctl | 8 | ACK4 | 23–24 | **MISSING**; `ERR 03` |
-| `01/23` | lev_stat | 0 | 16 | 24 | **MISSING**; `ERR 03` |
+| `01/20` | lev_calib | 0/1/130 | 130 | 22–23 | [LEV service](LEV_ICD.md) |
+| `01/21` | lev_cfg | 0/32 | 32 | 23 | [LEV service](LEV_ICD.md) |
+| `01/22` | lev_ctl | 8 / 12 | ACK4 | 23–24 | [LEV service](LEV_ICD.md) |
+| `01/23` | lev_stat | 0 | 16 | 24 | [LEV service](LEV_ICD.md) |
 | `02/00` | [exp_stat](icd1.2.md#cmd-02-00) | 0 | 1 | 24–25 | PASS envelope; bound to EXP PC status via `handle_pc_stat` |
 | `02/01` | [exp_cfg](icd1.2.md#cmd-02-01) | 0/32 | 32 | 25 | PASS envelope; `handle_pc_cfg`; native empty GET, DAL first-page config response |
 | `02/02` | [exp_ctl](icd1.2.md#cmd-02-02) | 8 | ACK4 | 25 | PASS envelope; DAL PC actions; backend acceptance parsed |

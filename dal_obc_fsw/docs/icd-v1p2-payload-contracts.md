@@ -36,10 +36,10 @@ Lengths below are **payload bytes**, excluding the five-byte header and two-byte
 | 01/19 | rba_cfg | 0 / 32 | 32 | [Effective motor settings](icd1.2.md#cmd-01-19-payload) |
 | 01/1A | rba_ctl | 8 | 4 | [Motor requests](#motor-control) |
 | 01/1B | rba_stat | 0 | 16 | [Motor/limit status](icd1.2.md#cmd-01-1b-payload) |
-| 01/20 | lev_calib | 0 / 130 | 130 | Unavailable — no OBC handler |
-| 01/21 | lev_cfg | 0 / 32 | 32 | Unavailable — no OBC handler |
-| 01/22 | lev_ctl | 8 | 4 | Unavailable — no OBC handler |
-| 01/23 | lev_stat | 0 | 16 | Unavailable — no OBC handler |
+| 01/20 | lev_calib | 0 / 1 / 130 | 130 | [LEV service](LEV_ICD.md) |
+| 01/21 | lev_cfg | 0 / 32 | 32 | [LEV service](LEV_ICD.md) |
+| 01/22 | lev_ctl | 8 / 12 | 4 | [LEV service](LEV_ICD.md) |
+| 01/23 | lev_stat | 0 | 16 | [LEV service](LEV_ICD.md) |
 | 02/00 | exp_stat | 0 | 1 | [Dosing and PC experiment state](icd1.2.md#cmd-02-00-payload) |
 | 02/01 | exp_cfg | 0 / 32 | 32 | [Experiment configuration](#fluidic-and-experiment-configuration) |
 | 02/02 | exp_ctl | 8 | 4 | [Experiment operation](icd1.2.md#cmd-02-02-payload); uptime ACK |
@@ -59,7 +59,7 @@ Lengths below are **payload bytes**, excluding the five-byte header and two-byte
 | 04/00 | tm_get | 0 | 57 | [Fixed telemetry layout](icd-v1p2-console-mapping.md#tm_get-0400-native-v12) |
 | 04/01 | tm_cfg | 0 / 8 | 8 | Unavailable — no OBC handler |
 
-The 10 unavailable commands return `ERR 03`; they do not return fabricated configuration, status or success ACKs. `lev_cfg` is among these. Hardware support for these commands is still a separate TODO.
+The remaining unavailable commands return `ERR 03`; they do not return fabricated configuration, status or success ACKs. Hardware support for these commands is still a separate TODO.
 
 ## Identity and self-test
 

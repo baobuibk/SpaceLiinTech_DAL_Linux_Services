@@ -27,8 +27,8 @@ ROWS = [
     (1, 0x16, "fld_cfg", (0, 32)), (1, 0x17, "fld_ctl", (8,)),
     (1, 0x18, "fld_stat", (0,)), (1, 0x19, "rba_cfg", (0, 32)),
     (1, 0x1a, "rba_ctl", (8,)), (1, 0x1b, "rba_stat", (0,)),
-    (1, 0x20, "lev_calib", (0, 130)), (1, 0x21, "lev_cfg", (0, 32)),
-    (1, 0x22, "lev_ctl", (8,)), (1, 0x23, "lev_stat", (0,)),
+    (1, 0x20, "lev_calib", (0, 1, 130)), (1, 0x21, "lev_cfg", (0, 32)),
+    (1, 0x22, "lev_ctl", (8,12)), (1, 0x23, "lev_stat", (0,)),
     (2, 0, "exp_stat", (0,)), (2, 1, "exp_cfg", (0, 32)),
     (2, 2, "exp_ctl", (8,)), (2, 3, "thp_cfg", (0, 32)),
     (2, 4, "thp_en", (0, 1)), (2, 5, "mon_cfg", (0, 32)),
@@ -39,7 +39,7 @@ ROWS = [
     (3, 4, "dat_del", (5,)), (3, 5, "dat_mrk", (1,)),
     (4, 0, "tm_get", (0,)), (4, 1, "tm_cfg", (0, 8)),
 ]
-MISSING = {(1, a) for a in (0x20, 0x21, 0x22, 0x23)} | {
+MISSING = {
     (2, a) for a in range(3, 10)} | {(4, 1)}
 
 
@@ -66,14 +66,14 @@ class IcdV12Audit(FswTestCase):
     def test_pdf_inventory_and_missing_handlers(self):
         self.assertEqual(len(ROWS), 42)
         self.assertEqual(len({(t, a) for t, a, _, _ in ROWS}), 42)
-        self.assertEqual(len(MISSING), 12)
+        self.assertEqual(len(MISSING), 8)
         for kind, addr, name, lengths in ROWS:
             if (kind, addr) in MISSING:
                 for length in lengths:
                     with self.subTest(command=name, length=length):
                         self.link.txrx(kind, addr, bytes(length)).expect_err(3)
 
-    def test_all_30_implemented_commands_reject_wrong_lengths(self):
+    def test_implemented_commands_reject_wrong_lengths(self):
         for kind, addr, name, lengths in ROWS:
             if (kind, addr) in MISSING:
                 continue

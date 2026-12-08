@@ -1,8 +1,49 @@
 # Deploy DAL OBC v1.1.0 từ eMMC rỗng
 
+Điều khiển FPGA từ flight console hoặc RS-422: [hướng dẫn LEV](LEV_ICD.md).
+
 Quy trình dành cho board có **SD đã boot được Linux DAL** và **eMMC rỗng**. Dùng Linux trên SD để nạp eMMC. Sau đó cài gói deploy hai lần, **eMMC trước, SD sau**. Kết quả cuối khi gắn cả hai thiết bị là `storage=SD ready boot=eMMC`.
 
 **Nếu board đã có Linux trên eMMC, bỏ qua phần ghi WIC.** Nếu đã cài thành công ở cả hai phiên và hiện thấy `storage=SD ready boot=SD`, chuyển thẳng đến bước 5. Chạy các lệnh trên board bằng `root`; các khối ghi “máy build” chạy trên máy chứa project. Sau mỗi bước, đối chiếu kết quả trước khi tiếp tục.
+
+## Board chỉ có thẻ SD
+
+Dùng phần này khi board DAL v1.1.0 chỉ có thẻ SD đã boot được Linux DAL. Thẻ cần có vùng khởi động của image DAL, phân vùng Linux và phân vùng dữ liệu ext4 do firstboot tạo. Trình cài LEV cần Python có numpy và pyserial.
+
+**Trên PC, chép gói sang board**
+
+```sh
+cd /home/buildmachine/Linux_DAL/service/releases &&
+    sha256sum -c DAL-emmc-sd-deploy.tar.gz.sha256 &&
+    scp DAL-emmc-sd-deploy.tar.gz DAL-emmc-sd-deploy.tar.gz.sha256 root@192.168.6.7:/home/root/
+```
+
+**Trên board, đăng nhập root và cài vào phiên SD**
+
+```sh
+cd /home/root &&
+    test "$(findmnt -n -o SOURCE --mountpoint /)" = /dev/mmcblk1p2 &&
+    test "$(cat /sys/class/block/mmcblk1/device/type)" = SD &&
+    test "$(blkid -s TYPE -o value /dev/mmcblk1p3)" = ext4 &&
+    test -f /etc/firstboot.done &&
+    sha256sum -c DAL-emmc-sd-deploy.tar.gz.sha256 &&
+    dst=$(mktemp -d /home/root/dal-install.XXXXXX) &&
+    tar -xzf DAL-emmc-sd-deploy.tar.gz -C "$dst" &&
+    cd "$dst/deploy" && make install && make status
+```
+
+**Kiểm tra ngay sau khi cài và kiểm tra lại sau khi reboot**
+
+```sh
+findmnt -n -o SOURCE --mountpoint /
+findmnt -n -o SOURCE,FSTYPE,OPTIONS --mountpoint /home/bee/data/sdcard
+systemctl is-active dal_obc_fsw.service dal-lev.service
+dal_flight_console sys_info
+```
+
+Root là /dev/mmcblk1p2. Dữ liệu nằm trên /dev/mmcblk1p3, kiểu ext4, có quyền ghi rw. Hai dịch vụ đều báo active. Khi SD đủ chỗ, sys_info hiển thị storage=SD ready boot=SD.
+
+Đến đây đã hoàn tất cho board chỉ có SD. Bỏ qua các bước nạp eMMC, SAM-BA và DALTRY. Khi SD hết chỗ, hệ thống này không có thiết bị dự phòng để ghi tiếp.
 
 ## 1. Nạp eMMC rỗng và boot thử riêng từ eMMC
 

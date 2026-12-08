@@ -1802,6 +1802,44 @@ static void handle_tm_get(const bee_dal_tc_frame_t *f)
     send_ack(f,payload,sizeof(payload));
 }
 
+/* Local sequenced packets preserve message boundaries. The daemon owns UART
+ * I/O and playback; a telemetry poll only reads its cached snapshot. */
+static void handle_lev(const bee_dal_tc_frame_t *f)
+{
+    static const unsigned sizes[] = {130,32,8,0};
+    unsigned expected = sizes[f->addr - 0x20];
+    bool read_offsets = f->addr == 0x20 && f->length == 1 && f->payload[0] == 0;
+    bool timed_move = f->addr == 0x22 && f->length == 12 && f->payload[0] == 10;
+    if (f->length != expected && !(f->addr < 0x22 && !f->length) && !read_offsets && !timed_move) {
+        send_err(BEE_DAL_ERR_TC_INVALID);
+        return;
+    }
+    const char *path = getenv("DAL_LEV_SOCKET");
+    if (!path || !*path) path = "/run/dal-lev/control.sock";
+    struct sockaddr_un address = {.sun_family=AF_UNIX};
+    int fd = -1;
+    uint8_t request[131], reply[132];
+    ssize_t n = -1;
+    if (strlen(path) < sizeof(address.sun_path)) {
+        strcpy(address.sun_path,path);
+        fd = socket(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+    }
+    if (fd >= 0 && connect(fd,(struct sockaddr *)&address,sizeof(address)) == 0) {
+        request[0] = f->addr;
+        memcpy(request+1,f->payload,f->length);
+        struct pollfd ready = {.fd=fd,.events=POLLIN};
+        if (send(fd,request,1+f->length,MSG_NOSIGNAL) == 1+f->length &&
+            poll(&ready,1,300) > 0)
+            n = recv(fd,reply,sizeof(reply),MSG_TRUNC);
+    }
+    if (fd >= 0) close(fd);
+    if (n == 1 && reply[0] == 1) { send_err(BEE_DAL_ERR_TC_INVALID); return; }
+    unsigned size = f->addr == 0x22 ? 0 : f->addr == 0x23 ? 16 : expected;
+    if (n != (ssize_t)size+1 || reply[0]) { send_err(BEE_DAL_ERR_DATA); return; }
+    if (f->addr == 0x22) send_ack_uptime(f);
+    else send_ack(f,reply+1,size);
+}
+
 static void dispatch(const bee_dal_tc_frame_t *f)
 {
     switch (f->type) {
@@ -1831,6 +1869,10 @@ static void dispatch(const bee_dal_tc_frame_t *f)
         case 0x19: handle_rba_cfg(f); return;
         case 0x1a: handle_rba_ctl(f); return;
         case 0x1b: handle_rba_stat(f); return;
+        case 0x20: handle_lev(f); return;
+        case 0x21: handle_lev(f); return;
+        case 0x22: handle_lev(f); return;
+        case 0x23: handle_lev(f); return;
         default:
             send_err(BEE_DAL_ERR_UNKNOWN); 
             return;

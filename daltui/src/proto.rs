@@ -194,7 +194,7 @@ pub struct Cmd {
 
 impl Cmd {
     pub fn implemented_in_v12(&self) -> bool {
-        matches!((self.ty, self.addr), (0, 0) | (1, 0..=6 | 0x10..=0x1b) |
+        matches!((self.ty, self.addr), (0, 0) | (1, 0..=6 | 0x10..=0x1b | 0x20..=0x23) |
             (2, 0..=2) | (3, 0..=5) | (4, 0))
     }
 }
@@ -222,7 +222,7 @@ pub fn sen_flow() -> Cmd {
     cmd("sen_stat flow", 1, 6, vec![4], 5)
 }
 
-fn cmd(text: impl Into<String>, ty: u8, addr: u8, payload: Vec<u8>, secs: u64) -> Cmd {
+pub(crate) fn cmd(text: impl Into<String>, ty: u8, addr: u8, payload: Vec<u8>, secs: u64) -> Cmd {
     Cmd {
         text: text.into(),
         ty,

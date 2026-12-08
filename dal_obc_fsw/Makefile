@@ -150,6 +150,11 @@ deploy: target
 	install -m 0755 build-target/dal_flight_console "$(DEPLOY_DIR)/dal_flight_console"
 	install -m 0644 files/dal_obc_fsw.service "$(DEPLOY_DIR)/dal_obc_fsw.service"
 	install -m 0644 files/dal-obc-fsw.env "$(DEPLOY_DIR)/dal-obc-fsw.env"
+	install -m 0644 docs/LEV_ICD.md "$(DEPLOY_DIR)/../LEV_ICD.md"
+	install -d "$(DEPLOY_DIR)/lev"
+	install -m 0644 lev/*.py lev/LICENSE files/obc-web-simulation.conf files/dal-lev.service "$(DEPLOY_DIR)/lev/"
+	install -m 0755 lev/start.sh "$(DEPLOY_DIR)/lev/"
+
 
 clean:
 	rm -rf build-host build-target

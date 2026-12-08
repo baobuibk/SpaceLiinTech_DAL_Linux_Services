@@ -239,6 +239,55 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
     if (!cmd) return -1;
     *length = 0;
     if (!strcmp(cmd, "ping")) { *type = 0; *addr = 0; }
+    else if (!strcmp(cmd,"lev_stat") || !strcmp(cmd,"lev_cfg") || !strcmp(cmd,"lev_calib")) {
+        *type=1;
+        *addr=!strcmp(cmd,"lev_stat") ? 0x23 : !strcmp(cmd,"lev_cfg") ? 0x21 : 0x20;
+        char *action=token(&save);
+        if (*addr==0x20 && action && !strcmp(action,"read")) {
+            payload[0]=0; *length=1;
+        } else if (action && strcmp(action,"get")) {
+            if (*addr==0x23 || strcmp(action,"set")) return -1;
+            char *hex=token(&save);
+            *length=*addr==0x21 ? 32 : 130;
+            if (!hex || strlen(hex)!=2u * *length) return -1;
+            for (unsigned i=0; i<*length; i++) {
+                if (!isxdigit((unsigned char)hex[2*i]) || !isxdigit((unsigned char)hex[2*i+1])) return -1;
+                char pair[3]={hex[2*i],hex[2*i+1],0};
+                payload[i]=(uint8_t)strtoul(pair,NULL,16);
+            }
+        }
+    }
+    else if (!strcmp(cmd,"lev_ctl")) {
+        const char *ops[]={"apply_static","hold_start","play","step_next","step_back","stop_off","drive_one","ref_set","trap_at","move_to"};
+        char *action=token(&save);
+        unsigned op=0;
+        while (action && op<10 && strcasecmp(action,ops[op])) op++;
+        if (!action || op==10) return -1;
+        *type=1; *addr=0x22; *length=8;
+        memset(payload,0,8);
+        payload[0]=++op;
+        if (op>=9) {
+            if (op==9 && thp_u8_arg(&save,payload,1,3)) return -1;
+            for (unsigned offset=2;offset<8;offset+=2)
+                if (thp_i16_arg(&save,payload,offset,INT16_MIN,INT16_MAX)) return -1;
+            char *points=token(&save);
+            if (points) {
+                if (op!=10 || number(points,500,&a) || a<2 ||
+                    thp_u16_arg(&save,payload,10,10,5000) || token(&save)) return -1;
+                bee_dal_put_u16(payload,&(size_t){8},(uint16_t)a);
+                *length=12;
+            }
+            return 0;
+        }
+        a=b=c=0;
+        if (op==7) {
+            if (number(token(&save),127,&a) || number(token(&save),31,&b)) return -1;
+        }
+        if ((op<=5 || op==7) && number(token(&save),UINT32_MAX,&c)) return -1;
+        if (op==8 && number(token(&save),1,&b)) return -1;
+        payload[1]=a; payload[2]=b;
+        bee_dal_put_u32(payload,&(size_t){4},c);
+    }
     else if (!strcmp(cmd, "sys_info")) {
         *type = 1; *addr = 0;
         char *action = token(&save);
@@ -1012,10 +1061,19 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
     bool ok = reply->ack_err != BEE_DAL_ACK_ERR_MARK;
     if (!ok) append(info, sizeof(info), &used, "error code=0x%02X", reply->addr_errcode);
     else if ((type == 0 || (type == 3 && (addr == 3 || addr == 5)) ||
-              (type == 1 && (addr == 0x11 || addr == 0x17 || addr == 0x1a)) ||
+              (type == 1 && (addr == 0x11 || addr == 0x17 || addr == 0x1a || addr == 0x22)) ||
               (type == 2 && addr == 2)) && reply->length == 4) {
         size_t off = 0;
         append(info, sizeof(info), &used, "uptime=%" PRIu32 "s", bee_dal_get_u32(reply->payload, &off));
+    }
+    else if (type==1 && addr==0x23 && reply->length==16) {
+        const uint8_t *p=reply->payload;
+        const char *states[]={"IDLE","READY","APPLYING","ACTIVE","HOLDING","PLAYING","STOPPING","FAULT"};
+        size_t off=4;
+        unsigned frame=bee_dal_get_u16(p,&off), age=bee_dal_get_u16(p,&off);
+        uint32_t counter=bee_dal_get_u32(p,&off), id=bee_dal_get_u32(p,&off);
+        append(info,sizeof(info),&used,"%s online=%u valid=%u calibrated=%u M1=%u error=%u channels=%u frame=%u age_ms=%u commits=%" PRIu32 " config=%" PRIu32,
+               p[0]<8?states[p[0]]:"UNKNOWN",p[1]&1,(p[1]>>1)&1,(p[1]>>2)&1,(p[1]>>3)&1,p[2],p[3],frame,age,counter,id);
     }
     else if (type == 1 && addr == 0 && reply->length == SYS_INFO_PAYLOAD_SIZE &&
              reply->payload[0] == SELF_TEST_SCHEMA) {
@@ -1439,7 +1497,8 @@ static void handle_client(int fd)
     char command[REQUEST_MAX + 1];
     snprintf(command, sizeof(command), "%s", cmd);
     if (!strcmp(cmd, "help")) {
-        const char *help = "ping | sys_info [self_test [status]] | sys_rtc_cfg [epoch|now|rtc get|rtc set <epoch>|obc reboot|exp reset|pdu reset|pdu bootloader] | pwr_adj_cfg get|set <mV>\n"
+        const char *help = "lev_stat | lev_calib/lev_cfg get|set HEX | lev_ctl apply_static|hold_start|play|step_next|step_back ID, stop_off, drive_one CH PHASE MS, ref_set 0|1, trap_at FLAGS X Y Z, move_to X Y Z [POINTS MS] (0.1 mm from center)\n"
+                           "ping | sys_info [self_test [status]] | sys_rtc_cfg [epoch|now|rtc get|rtc set <epoch>|obc reboot|exp reset|pdu reset|pdu bootloader] | pwr_adj_cfg get|set <mV>\n"
                            "pwr_en get|on <global_mask>|off <global_mask> [force] (ICD 01/03)\n"
                            "pwr_en <OBC|EXP|PDU> get | <output> on|off (ICD 01/03)\n"
                            "OBC outputs: AI_power FPGA_power USB1_power USB2_power USB3_power USB4_power MIPI1_power MIPI2_power\n"

@@ -244,6 +244,7 @@ pub struct Obc {
     pub u2: [Rail; 4],
     pub ai_efuse: bool,
     pub fpga_efuse: bool,
+    pub fpga_power_known: bool,
     pub usb: [bool; 4],
     pub mipi: [bool; 2],
     pub led_pwm: i32,
@@ -724,6 +725,7 @@ pub struct Pdu {
 }
 
 pub struct Sim {
+    pub lev: crate::lev::Lev,
     pub transfer: crate::data_transfer::Transfer,
     pub t: f64,
     pub paused: bool,
@@ -780,6 +782,7 @@ impl Sim {
             ],
             ai_efuse: true,
             fpga_efuse: true,
+            fpga_power_known: true,
             usb: [false; 4],
             mipi: [false; 2],
             led_pwm: 0,
@@ -1035,6 +1038,7 @@ impl Sim {
             &default_target(Mode::Rs422),
         );
         let mut s = Sim {
+            lev: crate::lev::Lev::default(),
             transfer: crate::data_transfer::Transfer::default(),
             t: 0.0,
             paused: false,
@@ -1489,6 +1493,7 @@ impl Sim {
     }
 
     pub fn value(&self, id: &str) -> Val {
+        if let Some(v) = self.lev.value(id) { return v; }
         if id == "exp.flow_channel" {
             return Val::Idx(self.exp.flows.selected);
         }
@@ -1545,7 +1550,8 @@ impl Sim {
         }
         match id {
             "obc.ai_efuse" => Val::Bool(o.ai_efuse),
-            "obc.fpga_efuse" => Val::Bool(o.fpga_efuse),
+            "obc.fpga_power" if !o.fpga_power_known => Val::None,
+            "obc.fpga_power" | "obc.fpga_efuse" => Val::Bool(o.fpga_efuse),
             "obc.usb0" | "obc.usb1" | "obc.usb2" | "obc.usb3" => Val::Bool(o.usb[idx(id)]),
             "obc.usb_sel" => Val::Idx(o.usb_sel),
             "obc.mipi_sel" => Val::Idx(o.mipi_sel),
@@ -1828,7 +1834,7 @@ impl Sim {
         let state = if on { "ON" } else { "OFF" };
         match id {
             "obc.ai_efuse" => self.obc.ai_efuse = on,
-            "obc.fpga_efuse" => self.obc.fpga_efuse = on,
+            "obc.fpga_power" | "obc.fpga_efuse" => self.obc.fpga_efuse = on,
             "obc.usb0" | "obc.usb1" | "obc.usb2" | "obc.usb3" => self.obc.usb[idx(id)] = on,
             "obc.mipi_power" => {
                 let c = self.obc.mipi_sel;
@@ -2004,6 +2010,7 @@ impl Sim {
     }
 
     pub fn set_num(&mut self, id: &str, v: i32) {
+        if self.lev.edit(id, v as i64) { return; }
         if let Some(i) = crate::dose::field(id) {
             self.exp.dose.draft[i] = v;
             return;
@@ -2156,6 +2163,7 @@ impl Sim {
     }
 
     pub fn set_idx(&mut self, id: &str, v: usize) {
+        if self.lev.edit(id, v as i64) { return; }
         if id == "exp.flow_channel" {
             self.exp.flows.selected = v.min(1);
             return;
@@ -2277,6 +2285,26 @@ impl Sim {
     }
 
     pub fn run(&mut self, id: &str) {
+        if self.live.mode == Mode::Sim && matches!(id, "obc.lev_cal_get" | "obc.lev_cal_set") {
+            let result = self.lev.command(if id == "obc.lev_cal_get" { "cal_get" } else { "cal_set" }).and_then(|cmd| {
+                let mut reply = vec![0;130];
+                if id == "obc.lev_cal_set" {
+                    self.lev.simulated_offsets = Some(cmd.payload[2..].try_into().unwrap());
+                }
+                if let Some(values) = self.lev.simulated_offsets {
+                    reply[0] = 1;
+                    reply[2..].copy_from_slice(&values);
+                }
+                self.lev.reply(&cmd, &reply, self.t)
+            });
+            return match result {
+                Ok(msg) => self.log(Sub::Obc, Level::Info, format!("Simulation: {msg}")),
+                Err(msg) => self.log(Sub::Obc, Level::Err, msg),
+            };
+        }
+        if self.live.mode == Mode::Sim && id.starts_with("obc.lev_") {
+            return self.log(Sub::Obc, Level::Info, "Connect Console or RS-422 to control LEV");
+        }
         if id.starts_with("exp.flow_") && self.live.mode == Mode::Sim {
             self.exp.flows.channels[self.exp.flows.selected].message =
                 "Connect Console or RS-422 to read/control the real Flow Service".into();

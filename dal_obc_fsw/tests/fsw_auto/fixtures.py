@@ -203,6 +203,7 @@ class Fsw:
         _reset_data_dir(self.data_dir)
         env.update({
             "DAL_DATA_DIR": str(self.data_dir),
+            "DAL_LEV_SOCKET": str(self.tmp / "lev.sock"),
             "PATH": f"{bindir}:{env.get('PATH', '')}",
             "DAL_OBC_RS422_PORT": os.ttyname(rs_slave),
             "DAL_EXP_UART_PORT": os.ttyname(exp_slave),

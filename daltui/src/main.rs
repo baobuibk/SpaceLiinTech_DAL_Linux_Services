@@ -5,6 +5,8 @@ mod dose;
 mod flow;
 mod json;
 mod link;
+mod lev;
+mod offset_editor;
 mod live;
 mod proto;
 mod sim;

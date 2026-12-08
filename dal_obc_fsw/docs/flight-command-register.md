@@ -71,6 +71,10 @@ For commands whose TM payload is listed as **4-byte uptime ACK**, the complete f
 | [`rba_cfg get / set`](icd1.2.md#cmd-01-19-payload) | `01/19` | 0 / 32 bytes | 32 bytes | Read both motors or update one field of one motor. |
 | [`rba_ctl init\|move\|goto\|jog\|home\|stop\|disable ...`](icd1.2.md#cmd-01-1a-payload) | `01/1A` | 8 bytes | U32 uptime ACK (4 bytes) | Manual motor control. |
 | [`rba_stat [get]`](icd1.2.md#cmd-01-1b-payload) | `01/1B` | 0 bytes | 16 bytes | Two motors and four optical limits. |
+| [`lev_calib`](LEV_ICD.md) | `01/20` | 0/1/130 bytes | 130 bytes | Active 128-channel phase corrections. |
+| [`lev_cfg`](LEV_ICD.md) | `01/21` | 0/32 bytes | 32 bytes | Static or trajectory configuration. |
+| [`lev_ctl`](LEV_ICD.md) | `01/22` | 8 / 12 bytes | uptime | Submit control to the LEV worker. |
+| [`lev_stat`](LEV_ICD.md) | `01/23` | 0 bytes | 16 bytes | Cached state, frame, commit and readback age. |
 | [`exp_stat [get]`](icd1.2.md#cmd-02-00-payload) | `02/00` | 0 bytes | U8 status | PC state and flags plus Dosing run summary. |
 | [`exp_cfg get\|valve\|flow\|route\|profile\|resume\|datalog\|defaults ...`](icd1.2.md#cmd-02-01-payload) | `02/01` | 0 bytes (get) or 32 bytes | 32 bytes | Dosing configuration and status (object 1), PC configuration/status (object 2); for PC, sub-operations 8 and 9 (pump detect/result) are rejected with data error `01`. |
 | [`exp_ctl activate\|deactivate\|test\|replace\|circulation\|ground\|standby\|stop\|reset_error`](icd1.2.md#cmd-02-02-payload) | `02/02` | 8 bytes (object, instance, operation, selector, four zero bytes) | U32 uptime ACK (4 bytes) | Dosing step/sequence/stop (1) or PC operations (2). |
