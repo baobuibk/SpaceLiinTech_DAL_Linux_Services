@@ -46,7 +46,7 @@ power to every consumer on those rails. Communication failures do not offer forc
 The ICD `pwr_en` command (01/03, global mask and force flag) is used in console and
 RS-422 modes; no new frame fields are introduced.
 
-On **EXP → Motors**, turn **MOTOR rail** ON and select **Initialize driver**.
+On **EXP → Motor**, turn **MOTOR rail** ON and select **Initialize driver**.
 Use **Driver status** to read the **Initialized** and **Fault** fields.
 
 Use a terminal of at least 100x35 (120x40 recommended).
@@ -76,7 +76,7 @@ OBC and EXP tabs have several pages, switched with `<` / `>` (or `,` / `.`). The
 | --- | --- |
 | SYSTEM | Housekeeping, Power Supply and Self-test each show status on the left and controls in the right third. On wide terminals the control column lines up with the PDU card below. |
 | OBC | **Overview**: system, devices, temperatures, 8 PAC1934 rails; eFuses, editable UTC Set Time, reboot. **Camera**: USB controls and JPEG capture on the left; CAMERA_LED PWM, four USB power switches, camera selection and manual exposure/focus. Edit both UVC params, then use Set UVC params to apply them to that camera. MIPI controls and PNG capture on the right; two boards with four sensors each. Select the board and sensor, turn Power (selected) ON and press Capture PNG. The original RAW is retained. Capture status and saved paths appear below the controls. |
-| EXP | **Overview**: rails, heaters, IR, burn wire, MCU reset. **Pump U11** (single pump): set/read type, detect, init, frequency, voltage, enable. **Pump U15** (four-channel): detect, init, channel, shared frequency, per-channel voltage, enable. **Motors**: MOTOR rail, DRV8910, per-motor mode, max speed, PWM, optical MIN/MAX mapping and polarity; separate MANUAL and OPERATION command panels. **IR LEDs**: output status and limits, select channel, stage duty and PWM limits, queue configuration, read status, on/off. **Burn wire**: runtime and both wire status cards, separate controls per wire, Set config, Read status, and a timed Burn request confirmation. **Crystallization**: PC status and log location, valve/flow/route mapping, profile fields, Test/Replace/Circulation/ground operations, and manual V1–V4/U11 controls. **Heaters**: manual limits/duty, PID profile configuration, auto start/stop/resume and profile status. **IR Camera**: configure either EXP MLX9064x camera, enable its I2C buffer, detect/init/capture, inspect the PSRAM object ID, automatically display the full-frame maximum and its coordinates after capture, and request fresh point/window temperatures using center X/Y and delta. |
+| EXP | **Overview**: rails, heaters, IR, burn wire, MCU reset. **Pump U11** (single pump): set/read type, detect, init, frequency, voltage, enable. **Pump U15** (four-channel): detect, init, channel, shared frequency, per-channel voltage, enable. **Flow sensors**: F1/F2 status and settings. **Motor**: MOTOR rail, DRV8910, per-motor mode, max speed, PWM, optical MIN/MAX mapping and polarity; separate MANUAL and OPERATION command panels. **Delivery**: hardware mapping and the B1–B3 sequence. **Collect**: valve and pump mapping, auto-stop and collection status. **IR LEDs**: output status and limits, select channel, stage duty and PWM limits, queue configuration, read status, on/off. **IR Camera**: configure either EXP MLX9064x camera, enable its I2C buffer, detect/init/capture, inspect the PSRAM object ID, automatically display the full-frame maximum and its coordinates after capture, and request fresh point/window temperatures using center X/Y and delta. **IR Temp**: temperature monitor and heater control. **Burn wire**: runtime and both wire status cards, separate controls per wire, Set config, Read status, and a timed Burn request confirmation. **Heater**: manual limits/duty, PID profile configuration, auto start/stop/resume and profile status. **Sensor**: BME688 and IMU settings. |
 | PDU | Mode, flags, VOUT/+12/+5_TRANS/+5 rails, faults, events; VOUT/TRANS enable, setpoint, fault clear, PDU reset |
 | LOG | Every command, refusal and fault, newest last |
 
@@ -102,73 +102,12 @@ but does not simulate physical optical switch transitions.
 
 ## EXP heater control
 
-Open **EXP → Heaters**. The status panel shows all four heater profiles (0–3), each mapped to the heater channel with the same number. Use the four **Profile 0–3** Start/Stop actions to control each profile independently; a stale status triggers a fresh cache read before the action. Start requires the EXP 12 V rail to be ON; switch it on from the manual panel before starting. Select **Profile number** in the profile panel to edit that profile; the corresponding heater channel is shown as read-only. Use **Read limits** and **Read profile** to load MCU settings. The manual panel sets duty, duration, maximum duty, slew and maximum ON time. **Apply limits** writes the selected heater limits; **Set manual duty** runs for the entered duration, and **Manual OFF** stops it. A running or errored profile owns its heater: stop the profile before either manual command. DALTUI checks fresh table-3 status and the EXP MCU enforces the same ownership rule.
+Open **EXP → Heater**. The status panel shows all four heater profiles (0–3), each mapped to the heater channel with the same number. Use the four **Profile 0–3** Start/Stop actions to control each profile independently; a stale status triggers a fresh cache read before the action. Start requires the EXP 12 V rail to be ON; switch it on from the manual panel before starting. Select **Profile number** in the profile panel to edit that profile; the corresponding heater channel is shown as read-only. Use **Read limits** and **Read profile** to load MCU settings. The manual panel sets duty, duration, maximum duty, slew and maximum ON time. **Apply limits** writes the selected heater limits; **Set manual duty** runs for the entered duration, and **Manual OFF** stops it. A running or errored profile owns its heater: stop the profile before either manual command. DALTUI checks fresh table-3 status and the EXP MCU enforces the same ownership rule.
 
 The right control panel edits the automatic temperature profile: main and secondary NTC channels, target, allowed NTC difference, overtemperature cutoff, sensor timeout, restart policy, duty slew and PID gains. Temperatures are entered in centi-°C (`3000 cC = 30.0 °C`); the equivalent Celsius value is shown next to each cC field. Gains are entered multiplied by 1000 (`1500` = 1.500). Stop a running profile before **Apply profile**. Use **Resume auto** and **Read status** for the selected profile or the four Start/Stop actions above. The status panel shows applied/requested duty, NTC readings, phase, fault and configuration from FSW's cached RPARAM table 3. FSW housekeeping updates table 3 continuously. DALTUI's **Housekeeping AUTO** round reads that cache together with the other telemetry; in **MANUAL** it reads on **UPDATE**. Opening the Heater page does not issue a separate read. A profile button fetches a fresh state if needed, and a control action schedules one confirmation read. After three seconds without a refresh, the last values remain visible in gray with a `stale` age label; values never received show `n/a`. Status reads use ICD `02/0F` with table ID `3` and do not send UART status commands. Manual and auto controls still use ICD `01/13`, `01/14`, `02/03` and `02/04` over either console or RS-422.
 
 Use Enter to edit/select a field; `<` and `>` switch between the two control panels. `,` and `.` change EXP pages.
 
-## Crystallization experiment
-
-Open **EXP → Crystallization**. The left column shows MCU state and configuration controls;
-the right column sends PC operation commands. Press `>` to focus PC OPERATION and `<` to
-return to PC SETTINGS; `k/j` stays in the focused panel. Press Enter on a numeric field
-to type its value, or on a choice to open its picker. Set the U11 pump type on **Pump U11** before
-**Activate**. If `exp_ctl activate` returns flight error `0x01`, check the U11 type shown in
-the PC status panel. With the SLN/HD rail off, choose the fitted `lowdriver` or
-`highdriver` on **Pump U11**, press **Set type**, then retry **Activate**. The MCU may
-also reject activation if its MRAM save fails; the FSW `[PC]` log prints that reason.
-Map four unique zero-based valve outputs (0–3), set the pulse (1–100 ms), select
-flow sensor 0/1, and set the log sampling interval for the next run. Configure a Standby, Test,
-Replace, Circulation, or ONGROUND route by choosing the route, case/preset, and four valve
-positions, then press **Apply route**. The profile editor has a separate control for each
-MCU field. Select Global, Test, Replace, or Circulation, edit the desired fields, then press
-**Apply changed fields**. Only changed fields are sent; `*` marks pending edits and `?`
-marks fields whose MCU value has not been confirmed. `minflow`
-and `volume` use thousandths of a microliter. Global also has an editable ASCII name. Press
-Enter on a numeric field to type its value.
-**Read MCU profile** refreshes reported settings without discarding unapplied edits.
-Test, Replace, and Circulation each have their own pump frequency, pump voltage, and target
-volume controls near the top of the panel. The MCU uses target volume to stop a run when
-Global Run mode is Volume.
-
-For **Test**, **Replace**, or **Circulation**, the profile includes minimum flow in 0.001 µL/min
-units, check enable, grace period after pump start, and `none`, `warn`, or `stop` for low flow.
-Test/Replace also allow 1–100 failing samples; Circulation uses one. Each changed field is a
-separate `exp_cfg profile` transaction. Failed fields remain marked for retry. Change profiles
-only while PC is in STANDBY.
-
-In the current MCU code, `none` and `warn` both keep the run active and still update `last_error`;
-`warn` does not emit a separate warning event. `stop` latches ERROR, stops the pump, waits
-for settling, then moves valves to Standby.
-
-The MCU waits for the requested valve route to complete and for the flow service to be ready
-before enabling the pump. There is no configurable valve-to-pump delay. `flow_delay` (default
-500 ms) delays **low-flow checking**, not acquisition: the flow service can sample earlier, and
-volume-mode integration starts with the pump. `pump_off_settle` (default 500 ms) is a different
-global field: it waits after turning the pump off before changing valves. The log sampling
-interval (default 1000 ms) applies only to PCLG recording, not the safety check.
-
-**Read detailed status** asks the MCU for activation, state, error, flow, volume, case, run mode,
-remaining time, datalog and auto-resume flags. The one-byte `exp_stat` is still included in routine
-housekeeping. Select case Both/A/B and start Test, Replace or Circulation on the right. `exp_ctl`
-ACKs Test/Replace/Circulation when the MCU accepts the CLI request, so the TUI follows up with
-`pc_status` to check the resulting state. **Stop**, **Standby** and **Clear error** remain
-available as recovery commands. Datalog and auto-resume are persisted on the MCU; changing the
-sample interval or datalog setting takes effect at the next run.
-
-The **Manual valves** group stages directions A/B for logical V1–V4 and applies the
-complete four-valve mask through `fld_ctl valve mask`. Activate PC and use STANDBY
-or ONGROUND with the pump off. The **Manual pump U11** group uses the existing
-`fld_ctl pump u11` commands. Deactivate PC first because the MCU reserves U11
-during PC operation; then turn on SLN/HD, initialize U11, set frequency/voltage,
-and start or stop the pump. The fitted U11 driver type is selected on **Pump U11**.
-The PC status panel shows the commanded valve positions and U11 output state.
-
-The MCU writes PCLG v3 objects to PSRAM. Flight software downloads ready objects
-over UART and stores them under `/home/bee/data/logs/pc/` by default. The panel
-shows **not confirmed by FSW** because it does not identify the latest PC log
-file. The `log_pc` UART trace is separate from saved PCLG data.
 
 ## Keys
 
@@ -213,7 +152,7 @@ only queues jobs and drains results, so a slow EXP command never blocks the keys
 | OBC eFuse, USB, MIPI switches; set | `pwr_stat OBC` 01/04; `pwr_en on\|off <global_mask>` 01/03 |
 | EXP rails, heaters, IR | `pwr_stat all`, `pwr_en on\|off <global_mask>`; `thm_stat` 01/15, `thm_ctl heater` 01/14 |
 | Pumps U11/U15 | `fld_stat` 01/18; `fld_ctl pump` 01/17; `fld_cfg pump detect`/`pump_type` 01/16; `exp_run pump_init` |
-| PC crystallization | `exp_stat` 02/00; `exp_cfg` 02/01 for valve/flow/routes/profile/datalog; `exp_ctl` 02/02 for operations; `exp_run pc_status` / `pc_profile_show` 02/0C for details |
+| Delivery | `exp_cfg delivery` 02/01 reads and applies configuration or status. `exp_ctl delivery` 02/02 starts or stops the sequence. |
 | DRV8910, motors | `rba_stat` 01/1B; `rba_ctl init\|home\|stop\|stop_hold` 01/1A; `exp_run motor5_mode_set`, `motor5_run`, `motor5_move`, `motor5_cfg_set`, `motor5_pwm_freq_set`, `motor5_limits_set`, `limit_cfg_set` 02/0C |
 | PDU VOUT, TRANS, inputs, setpoint | `pwr_stat PDU`, `pwr_adj_cfg get\|set` 01/02, `pwr_en on\|off <global_mask>` |
 | PDU latched eFuse fault clear | `pdu_fault_clear` 01/1C; PDU refuses while a live fault remains |
@@ -374,7 +313,7 @@ startup to confirm recovery.
 
 ### Native ICD v1.2 sensor configuration
 
-EXP → Sensors reads effective BME688 and LSM6DSOX configuration through `01/05`.
+EXP → Sensor reads effective BME688 and LSM6DSOX configuration through `01/05`.
 GET has no payload and returns both sensors in eight packed bytes. Draft edits
 stay local; each Set command submits only one sensor/parameter group and updates
 status from verified FSW readback. Read BME/IMU status uses `01/06` with a one-byte
@@ -399,7 +338,7 @@ Download resumes until completion. Delete selected file requires explicit confir
 `dat_sel` now sends seven bytes (U8 type, U32 index, U16 chunk size); update OBC FSW with DALTUI.
 Chunks are 1–32768 bytes. Empty files have zero chunks. Downloads mirror the OBC
 relative path under `./data` on the client machine, or `$DAL_TUI_DOWNLOAD_DIR`:
-`logs/hk`, `images/exp`, `images/usb`, `images/mipi`, `logs/lwl`, `logs/pc`.
+`logs/hk`, `images/exp`, `images/usb`, `images/mipi`, `logs/lwl`.
 The final basename is identical to the source, with no prefix or suffix; existing
 destinations are rejected rather than renamed or overwritten. Partial files retain `.part` and final
 files are published only after size/CRC32 verification. After an error or reconnect, list/select again.
@@ -522,7 +461,7 @@ or `--poll` for automatic collection. No new ICD payload fields or schema are ad
 
 Burn wire power: both BURN 0 CONTROL and BURN 1 CONTROL start with
 **Power → Motor power [ON/OFF]**. This is the same shared MOTOR 12 V rail as
-EXP Overview and Motors, using native ICD `pwr_en on 0x400` or `pwr_en off 0x400` (01/03).
+EXP Overview and Motor, using native ICD `pwr_en on 0x400` or `pwr_en off 0x400` (01/03).
 Turning the rail ON does not arm or fire a wire. Burn request keeps its separate
 CANCEL/FIRE confirmation; the existing MCU power-ownership interlocks govern OFF.
 
@@ -530,7 +469,7 @@ OBC BME688 **Gas resist** is the compensated gas resistance in **Ohm**, not
 a percentage or IAQ value. Missing/invalid gas samples show `n/a`; humidity
 continues to use `%RH`. The FSW wire payload remains unchanged.
 
-## EXP → Dosing: Primer / Dose / Delivery
+## EXP → Delivery: Primer / Dose / Delivery
 
 The editable process parameters are Vprime (default 100 uL), Vdrop
 (default 23 uL), Delivery time (default 1000 ms), common per-step Timeout
@@ -538,10 +477,10 @@ The editable process parameters are Vprime (default 100 uL), Vdrop
 Vdrop directly; no fixed volume is added. Hardware frequency/amplitude remain
 separate drive settings.
 
-Choose physical V1/V2, P1 water pump, P2 air pump and F1, then Apply configuration.
-Start B1: open both valves, start P1, detect liquid, integrate Vprime, stop P1;
+Choose physical V1/V2, P1 water pump, P2 and P4 air pumps, and F1, then Apply configuration.
+Start B1: open both valves, start P1 and P4, detect liquid, integrate Vprime, stop both pumps;
 close both valves. Water already present is accepted without a prior air event.
-Start B2 after B1 DONE: open both valves, start P1, measure Vdrop, stop P1,
+Start B2 after B1 DONE: open both valves, start P1 and P4, measure Vdrop, stop both pumps,
 close V1 and V2. Start B3 after B2 DONE: V1 and V2 closed, P2 ON for
 Delivery time, then OFF. B3 does not depend on flow readiness.
 
@@ -585,3 +524,26 @@ housekeeping success/error counts. Fast OBC/cache reads continue; the full polli
 set resumes after completion, rejection or timeout. Explicit operator reads are
 preserved. A transient status transport error triggers another status read. This scheduling change needs only a rebuilt
 DALTUI client; it does not change FSW or RS-422 frame/payload definitions.
+
+### EXP Collect
+
+In **EXP**, use `.` or `,` to reach **Collect** (between Delivery and IR LEDs). **Read status** shows the phase, firmware error and transport.
+**Start collection** asks for confirmation. **Stop collection** requests that
+EXP stop the pumps and park the collection path. The panel distinguishes an
+accepted command from the subsequent EXP phase. If the outcome is unconfirmed,
+read status before trying again.
+
+Use **Hardware** to select two distinct valve outputs and two distinct U15
+pump channels for Pump 3 and Pump 5. Set frequency and voltage in the
+**Pump U11 / Pump U15** panels for both Collect and Delivery. **Auto-stop after**
+is in seconds (0 = manual). The timer starts when EXP enters COLLECTING, independently
+of DALTUI or OBC. Apply is accepted only in STANDBY with Delivery idle. Use
+**Read configuration** to verify the EXP values without replacing the draft.
+Configuration resets on EXP reboot. F2 is fixed.
+
+Collect requires `--rs422` with matching OBC FSW and EXP
+firmware that exposes the Collect commands over RGOSH. DALTUI uses `fld_ctl`
+for Start/Stop, `fld_cfg` for results and phase, and `fld_stat` for normal
+fluidic readback. FSW handles CAN as
+primary and CSP/KISS over RS-485 as backup. Simulation does not actuate or
+simulate the Collect sequence.

@@ -1,0 +1,755 @@
+install -d deploy/storage
+install -m 0644 storage/*.mount storage/*.service storage/*.rules storage/*.conf storage/*.py storage/*.md deploy/storage/
+install -m 0755 storage/*.sh deploy/storage/
+make -C bootloader_ota/sam_xbld deploy
+make[1]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/bootloader_ota/sam_xbld'
+./build-obcv110.sh all
+make[2]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/bootloader_ota/sam_xbld'
+make[2]: Nothing to be done for 'all'.
+make[2]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/bootloader_ota/sam_xbld'
+install -d "../../deploy/samv71_xbld"
+install -m 0755 build-obcv110/samv71_xbld "../../deploy/samv71_xbld/samv71_xbld"
+make[1]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/bootloader_ota/sam_xbld'
+make -C bootloader_ota/avr_xbld deploy
+make[1]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/bootloader_ota/avr_xbld'
+python3 -m py_compile avr_xbld boot_host.py
+python3 -m unittest discover -s tests -v
+test_default_firmware_directory_is_pdu (test_avr_xbld.AvrClientTests.test_default_firmware_directory_is_pdu) ... ok
+test_flash_distinguishes_verification_from_application_start (test_avr_xbld.AvrClientTests.test_flash_distinguishes_verification_from_application_start) ... ok
+test_flash_entry_failure_does_not_erase_or_write (test_avr_xbld.AvrClientTests.test_flash_entry_failure_does_not_erase_or_write) ... ok
+test_modbus_fallback_waits_for_ack_before_binary_hold (test_avr_xbld.AvrClientTests.test_modbus_fallback_waits_for_ack_before_binary_hold) ... ok
+test_modbus_reset_uses_holding_40060_key (test_avr_xbld.AvrClientTests.test_modbus_reset_uses_holding_40060_key) ... ok
+test_packaged_image_is_accepted_and_raw_image_is_rejected (test_avr_xbld.AvrClientTests.test_packaged_image_is_accepted_and_raw_image_is_rejected) ... ok
+test_text_bootloader_command_precedes_binary_hold (test_avr_xbld.AvrClientTests.test_text_bootloader_command_precedes_binary_hold) ... ok
+test_text_entry_does_not_reboot_unconfirmed_legacy_app (test_avr_xbld.AvrClientTests.test_text_entry_does_not_reboot_unconfirmed_legacy_app) ... ok
+test_text_entry_preserves_other_bootloader_errors (test_avr_xbld.AvrClientTests.test_text_entry_preserves_other_bootloader_errors) ... ok
+test_text_entry_reboots_confirmed_legacy_app_before_bootloader_hold (test_avr_xbld.AvrClientTests.test_text_entry_reboots_confirmed_legacy_app_before_bootloader_hold) ... ok
+test_writes_never_cross_avr_flash_page (test_avr_xbld.AvrClientTests.test_writes_never_cross_avr_flash_page) ... ok
+
+----------------------------------------------------------------------
+Ran 11 tests in 0.032s
+
+OK
+  Legacy PDU application detected; entering bootloader via xTP reboot 0...
+  Written 300 bytes at 0x00000
+  Written 256 bytes at 0x1DF00
+build-target/avr_xbld --help >/dev/null
+install -d "../../deploy/avr_xbld"
+install -m 0755 build-target/avr_xbld "../../deploy/avr_xbld/avr_xbld"
+make[1]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/bootloader_ota/avr_xbld'
+make -C spi_flash_s25 deploy
+make[1]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/spi_flash_s25'
+python3 tests/test_cli.py build-host/spi_flash_s25
+...
+----------------------------------------------------------------------
+Ran 3 tests in 0.148s
+
+OK
+build-host/test_spi_flash_s25
+ID: 01 20 18 4d 01 80
+S25FL128S: 16 MiB, hybrid, bottom 4 KiB sectors, CR1=0x00
+Update sector 0x0001f000 (4096 bytes)
+Update sector 0x00020000 (65536 bytes)
+ID: 01 20 18 4d 01 80
+S25FL128S: 16 MiB, hybrid, top 4 KiB sectors, CR1=0x04
+Update sector 0x00fd0000 (65536 bytes)
+Update sector 0x00fe0000 (4096 bytes)
+Update sector 0x00fff000 (4096 bytes)
+ID: 01 20 18 4d 00 80
+S25FL128S: 16 MiB, uniform 256 KiB sectors, CR1=0x00
+Update sector 0x00000000 (262144 bytes)
+Update sector 0x00040000 (262144 bytes)
+Erase sector 0x00000000 (262144 bytes)
+ID: 01 20 18 4d 00 00
+Unsupported ID: expected S25FL128L (01 60 18) or S25FL128S (01 20 18 xx 00/01 80).
+ID: 01 20 18 4d 02 80
+Unsupported ID: expected S25FL128L (01 60 18) or S25FL128S (01 20 18 xx 00/01 80).
+ID: 01 20 18 4d 00 80
+Flash has suspended erase/program operation; refusing access.
+Write Enable latch not set (SR1=0x00).
+Flash erase/program error: SR1=0x40; check protection and power.
+Flash erase/program error: SR1=0x20; check protection and power.
+Flash busy timeout; keep SPI routed to MPU until operation completes.
+Update sector 0x00000000 (262144 bytes)
+Verify failed at 0x00000000: expected 00, got 01
+SPI_IOC_MESSAGE: Input/output error
+Short SPI transfer: 0/6
+ID: 01 60 18 ff ff ff
+S25FL128L: 16 MiB, uniform 4 KiB sectors, 256-byte pages, CR1V=0x00
+Update sector 0x00000000 (4096 bytes)
+Update sector 0x00001000 (4096 bytes)
+Update sector 0x0000f000 (4096 bytes)
+Update sector 0x00010000 (4096 bytes)
+Update sector 0x00fff000 (4096 bytes)
+Erase sector 0x00001000 (4096 bytes)
+Erase sector 0x00002000 (4096 bytes)
+Flash erase/program error: SR2V=0x20; check protection and power.
+Flash erase/program error: SR2V=0x40; check protection and power.
+ID: 01 60 18 ff ff ff
+Flash has suspended erase/program operation; refusing access.
+ID: 01 60 18 ff ff ff
+S25FL128L: 16 MiB, uniform 4 KiB sectors, 256-byte pages, CR1V=0x00
+PASS: NOR geometry, sector preservation, page boundaries, verify and failures (16 erases, 2689 programs)
+build-host/test_board_sequence
+FPGA power ON: pow_onoff_fpga=1.
+ID: 01 60 18 ff ff ff
+S25FL128L: 16 MiB, uniform 4 KiB sectors, 256-byte pages, CR1V=0x00
+id: OK
+SPI switch is routed to FPGA (sel_flash_spi_fpga=HIGH). Access refused; run spi_flash_s25 --sw mpu explicitly first.
+FPGA power ON: pow_onoff_fpga=1.
+ID: 00 60 18 ff ff ff
+Unsupported ID: expected S25FL128L (01 60 18) or S25FL128S (01 20 18 xx 00/01 80).
+FPGA power ON: pow_onoff_fpga=1.
+ID: 01 60 18 ff ff ff
+S25FL128L: 16 MiB, uniform 4 KiB sectors, 256-byte pages, CR1V=0x00
+00000000: ff
+read: OK
+SPI switch is routed to FPGA (sel_flash_spi_fpga=HIGH). Access refused; run spi_flash_s25 --sw mpu explicitly first.
+FPGA power ON: pow_onoff_fpga=1.
+ID: 00 60 18 ff ff ff
+Unsupported ID: expected S25FL128L (01 60 18) or S25FL128S (01 20 18 xx 00/01 80).
+FPGA power ON: pow_onoff_fpga=1.
+ID: 01 60 18 ff ff ff
+S25FL128L: 16 MiB, uniform 4 KiB sectors, 256-byte pages, CR1V=0x00
+verify: OK
+SPI switch is routed to FPGA (sel_flash_spi_fpga=HIGH). Access refused; run spi_flash_s25 --sw mpu explicitly first.
+FPGA power ON: pow_onoff_fpga=1.
+ID: 00 60 18 ff ff ff
+Unsupported ID: expected S25FL128L (01 60 18) or S25FL128S (01 20 18 xx 00/01 80).
+FPGA power ON: pow_onoff_fpga=1.
+ID: 01 60 18 ff ff ff
+S25FL128L: 16 MiB, uniform 4 KiB sectors, 256-byte pages, CR1V=0x00
+write: OK
+SPI switch is routed to FPGA (sel_flash_spi_fpga=HIGH). Access refused; run spi_flash_s25 --sw mpu explicitly first.
+FPGA power ON: pow_onoff_fpga=1.
+ID: 00 60 18 ff ff ff
+Unsupported ID: expected S25FL128L (01 60 18) or S25FL128S (01 20 18 xx 00/01 80).
+FPGA power ON: pow_onoff_fpga=1.
+ID: 01 60 18 ff ff ff
+S25FL128L: 16 MiB, uniform 4 KiB sectors, 256-byte pages, CR1V=0x00
+Erase range must follow detected sector boundaries; nothing erased.
+SPI switch is routed to FPGA (sel_flash_spi_fpga=HIGH). Access refused; run spi_flash_s25 --sw mpu explicitly first.
+FPGA power ON: pow_onoff_fpga=1.
+ID: 00 60 18 ff ff ff
+Unsupported ID: expected S25FL128L (01 60 18) or S25FL128S (01 20 18 xx 00/01 80).
+ID: 01 60 18 ff ff ff
+S25FL128L: 16 MiB, uniform 4 KiB sectors, 256-byte pages, CR1V=0x00
+id: OK
+SPI switch is routed to FPGA (sel_flash_spi_fpga=HIGH). Access refused; run spi_flash_s25 --sw mpu explicitly first.
+FPGA power ON: pow_onoff_fpga=1.
+ID: 00 60 18 ff ff ff
+Unsupported ID: expected S25FL128L (01 60 18) or S25FL128S (01 20 18 xx 00/01 80).
+ID: 01 60 18 ff ff ff
+S25FL128L: 16 MiB, uniform 4 KiB sectors, 256-byte pages, CR1V=0x00
+00000000: ff
+read: OK
+SPI switch is routed to FPGA (sel_flash_spi_fpga=HIGH). Access refused; run spi_flash_s25 --sw mpu explicitly first.
+FPGA power ON: pow_onoff_fpga=1.
+ID: 00 60 18 ff ff ff
+Unsupported ID: expected S25FL128L (01 60 18) or S25FL128S (01 20 18 xx 00/01 80).
+ID: 01 60 18 ff ff ff
+S25FL128L: 16 MiB, uniform 4 KiB sectors, 256-byte pages, CR1V=0x00
+verify: OK
+SPI switch is routed to FPGA (sel_flash_spi_fpga=HIGH). Access refused; run spi_flash_s25 --sw mpu explicitly first.
+FPGA power ON: pow_onoff_fpga=1.
+ID: 00 60 18 ff ff ff
+Unsupported ID: expected S25FL128L (01 60 18) or S25FL128S (01 20 18 xx 00/01 80).
+ID: 01 60 18 ff ff ff
+S25FL128L: 16 MiB, uniform 4 KiB sectors, 256-byte pages, CR1V=0x00
+write: OK
+SPI switch is routed to FPGA (sel_flash_spi_fpga=HIGH). Access refused; run spi_flash_s25 --sw mpu explicitly first.
+FPGA power ON: pow_onoff_fpga=1.
+ID: 00 60 18 ff ff ff
+Unsupported ID: expected S25FL128L (01 60 18) or S25FL128S (01 20 18 xx 00/01 80).
+ID: 01 60 18 ff ff ff
+S25FL128L: 16 MiB, uniform 4 KiB sectors, 256-byte pages, CR1V=0x00
+Erase range must follow detected sector boundaries; nothing erased.
+SPI switch is routed to FPGA (sel_flash_spi_fpga=HIGH). Access refused; run spi_flash_s25 --sw mpu explicitly first.
+FPGA power ON: pow_onoff_fpga=1.
+ID: 00 60 18 ff ff ff
+Unsupported ID: expected S25FL128L (01 60 18) or S25FL128S (01 20 18 xx 00/01 80).
+/tmp/s25-sequence-fqrxMP/power: No such file or directory
+Invalid GPIO value: /tmp/s25-sequence-fqrxMP/power
+/tmp/s25-sequence-fqrxMP/mux: No such file or directory
+FPGA power ON: pow_onoff_fpga=1.
+SPI switch is routed to FPGA (sel_flash_spi_fpga=HIGH). Access refused; run spi_flash_s25 --sw mpu explicitly first.
+PASS: MPU required, power settling, mux recheck, valid ID before data; FPGA/invalid ID block all flash commands
+./build-sdk.sh build-target/spi_flash_s25
+make[2]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/spi_flash_s25'
+make[2]: 'build-target/spi_flash_s25' is up to date.
+make[2]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/spi_flash_s25'
+install -d "../deploy/spi_flash_s25"
+install -m 0755 build-target/spi_flash_s25 "../deploy/spi_flash_s25/spi_flash_s25"
+make[1]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/spi_flash_s25'
+make -C spi_eeprom_cat93 deploy
+make[1]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/spi_eeprom_cat93'
+build-host/spi_eeprom_cat93 --help >/dev/null
+build-host/test_protocol
+SPI_IOC_MESSAGE: Input/output error
+Invalid READ dummy bit; check CS polarity, ORG, power and wiring.
+SPI_IOC_MESSAGE: Input/output error
+Invalid READ dummy bit; check CS polarity, ORG, power and wiring.
+SPI switch is routed to FPGA (GPIO=HIGH). Access refused; run spi_eeprom_cat93 --sw mpu explicitly first.
+SPI switch is routed to FPGA (GPIO=HIGH). Access refused; run spi_eeprom_cat93 --sw mpu explicitly first.
+SPI switch -> MPU: selected GPIO=0 (LOW); retained on exit.
+FPGA power ON: pow_onoff_fpga=1.
+SPI switch -> FPGA: selected GPIO=1 (HIGH); retained on exit.
+CAT93 x8/x16 protocol, preservation, bounds, cleanup: PASS
+./build-sdk.sh build-target/spi_eeprom_cat93
+make[2]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/spi_eeprom_cat93'
+make[2]: 'build-target/spi_eeprom_cat93' is up to date.
+make[2]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/spi_eeprom_cat93'
+install -d "../deploy/spi_eeprom_cat93"
+install -m 0755 build-target/spi_eeprom_cat93 "../deploy/spi_eeprom_cat93/spi_eeprom_cat93"
+make[1]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/spi_eeprom_cat93'
+make -C fpga_program deploy
+make[1]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/fpga_program'
+sh -n files/fpga_program.sh
+python3 -m unittest discover -s tests -q
+----------------------------------------------------------------------
+Ran 11 tests in 0.445s
+
+OK
+install -d "../deploy/fpga_program"
+install -m 0755 build-target/fpga_program "../deploy/fpga_program/fpga_program"
+make[1]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/fpga_program'
+make -C pdu-gui deploy
+make[1]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/pdu-gui'
+./build.sh target
+Building armv7-unknown-linux-gnueabihf with sysroot /home/buildmachine/oecore-obcv110/sysroots/cortexa7hf-neon-vfpv4-mchp-linux-gnueabi
+    Finished `release` profile [optimized] target(s) in 0.12s
+Built: /home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/pdu-gui/target/armv7-unknown-linux-gnueabihf/release/dal-pdu-gui
+install -d ../deploy/dal_pdu
+install -m 0755 target/armv7-unknown-linux-gnueabihf/release/dal-pdu-gui ../deploy/dal_pdu/dal-pdu-gui
+make[1]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/pdu-gui'
+make -C usb_cam deploy
+make[1]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/usb_cam'
+python3 -m unittest discover -s tests -q
+usb_cam: Requested 30/1 fps, camera reports 60/1; continuing single-frame capture
+usb_cam: Requested 30/1 fps, camera reports 60/1; continuing single-frame capture
+----------------------------------------------------------------------
+Ran 16 tests in 0.385s
+
+OK
+install -d "../deploy/usb_cam"
+install -m 0755 build-target/usb_cam "../deploy/usb_cam/usb_cam"
+make[1]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/usb_cam'
+make -C hk_service deploy
+make[1]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/hk_service'
+build-host/hk_service --help >/dev/null 2>&1
+build-host/test_pac1934
+[pac1934] channel 1 label 'WRONG_VBUS_1' differs from 'PMIC_3V3_VBUS_1'
+PAC1934 two-chip IIO fixture passed
+build-host/test_sources
+BME and temperature freshness fixtures passed
+build-host/test_csv
+CSV history interval fixture passed
+build-host/test_exp_sensors
+EXP table 2 parser fixture passed
+./build-sdk.sh build-target/hk_service
+make[2]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/hk_service'
+make[2]: 'build-target/hk_service' is up to date.
+make[2]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/hk_service'
+install -d "../deploy/hk_service"
+install -m 0755 build-target/hk_service "../deploy/hk_service/hk_service"
+install -m 0644 files/hk_service.service "../deploy/hk_service/hk_service.service"
+make[1]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/hk_service'
+make -C temp_service deploy
+make[1]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/temp_service'
+build-host/temp_service --help >/dev/null 2>&1
+build-host/test_adc
+ADC discovery and conversion fixture passed
+./build-sdk.sh build-target/temp_service
+make[2]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/temp_service'
+make[2]: 'build-target/temp_service' is up to date.
+make[2]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/temp_service'
+install -d "../deploy/temp_service"
+install -m 0755 build-target/temp_service "../deploy/temp_service/temp_service"
+install -m 0644 files/temp.service "../deploy/temp_service/temp.service"
+make[1]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/temp_service'
+make -C bme_service deploy
+make[1]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/bme_service'
+build-host/bme_service --help >/dev/null 2>&1
+build-host/test_bme688
+BME688 gas status decoding fixtures passed
+./build-sdk.sh build-target/bme_service
+make[2]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/bme_service'
+make[2]: 'build-target/bme_service' is up to date.
+make[2]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/bme_service'
+install -d "../deploy/bme_service"
+install -m 0755 build-target/bme_service "../deploy/bme_service/bme_service"
+install -m 0644 files/bme.service "../deploy/bme_service/bme.service"
+install -m 0644 LICENSE-BOSCH "../deploy/bme_service/LICENSE-BOSCH"
+make[1]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/bme_service'
+make -C dal deploy
+make[1]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/dal'
+python3 tests/test_dal.py build-host/dal
+...
+----------------------------------------------------------------------
+Ran 3 tests in 0.016s
+
+OK
+install -d "../deploy/dal"
+install -m 0755 build-target/dal "../deploy/dal/dal"
+make[1]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/dal'
+make -C dal_obc_fsw deploy
+make[1]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/dal_obc_fsw'
+SDK_ROOT="/home/buildmachine/oecore-obcv110" ./build-sdk.sh
+make[2]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/dal_obc_fsw'
+install -d build-target
+arm-mchp-linux-gnueabi-gcc  -mfpu=neon-vfpv4 -mfloat-abi=hard -mcpu=cortex-a7 -D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64 --sysroot=/home/buildmachine/oecore-obcv110/sysroots/cortexa7hf-neon-vfpv4-mchp-linux-gnueabi  -O2 -pipe -g -feliminate-unused-debug-types  -std=c11 -D_GNU_SOURCE -Wall -Wextra -O2 -Iinclude -Iinclude/services/obc_hk -Ilib/bee_dal_proto/include -Ilib/bee_dal_files/include -Ilib/libutils/include -pthread -o build-target/dal_obc_fsw src/main.c src/services/self_test.c src/services/flow_wire.c src/services/dose_wire.c src/services/ir_camera.c src/services/obc_reboot.c src/services/hk_service.c src/services/bee_dal_tmtc_service.c src/services/exp_csp_can.c src/services/exp_csp_uart.c src/services/exp_csp_service.c src/services/exp_data_service.c src/services/obc_hk_collector.c src/services/obc_hk/hk_temp_src.c src/services/obc_hk/hk_bme_src.c src/services/obc_hk/hk_csv.c src/services/obc_hk/hk_fs.c src/services/obc_hk/pac1934.c src/services/flight_console_service.c src/services/port_config.c src/services/gui_state.c src/services/sensor_stat.c src/services/sensor_cfg.c src/services/tm_payload.c src/services/uvc_capture.c src/services/power_en.c src/services/power_stat.c src/services/gui_hw.c src/services/mipi_job.c src/services/exp_uart_service.c src/services/obc_hk_wire.c src/services/obc_snapshot.c lib/bee_dal_proto/src/bee_dal_proto.c lib/bee_dal_proto/src/bee_dal_crc16.c lib/bee_dal_proto/src/bee_dal_crc32.c lib/bee_dal_files/src/bee_dal_files.c lib/libutils/src/error.c -Wl,-O1 -Wl,--hash-style=gnu -Wl,--as-needed  -lm -lsqlite3
+arm-mchp-linux-gnueabi-gcc  -mfpu=neon-vfpv4 -mfloat-abi=hard -mcpu=cortex-a7 -D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64 --sysroot=/home/buildmachine/oecore-obcv110/sysroots/cortexa7hf-neon-vfpv4-mchp-linux-gnueabi  -O2 -pipe -g -feliminate-unused-debug-types  -std=c11 -D_GNU_SOURCE -Wall -Wextra -O2 -Iinclude -Iinclude/services/obc_hk -Ilib/bee_dal_proto/include -Ilib/bee_dal_files/include -Ilib/libutils/include -pthread -o build-target/dal_flight_console src/flight_console_client.c -Wl,-O1 -Wl,--hash-style=gnu -Wl,--as-needed 
+make[2]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/dal_obc_fsw'
+install -d "../deploy/dal_obc_fsw"
+install -m 0755 build-target/dal_obc_fsw "../deploy/dal_obc_fsw/dal_obc_fsw"
+install -m 0755 build-target/dal_flight_console "../deploy/dal_obc_fsw/dal_flight_console"
+install -m 0644 files/dal_obc_fsw.service "../deploy/dal_obc_fsw/dal_obc_fsw.service"
+install -m 0644 files/dal-obc-fsw.env "../deploy/dal_obc_fsw/dal-obc-fsw.env"
+install -m 0644 docs/LEV_ICD.md "../deploy/dal_obc_fsw/../LEV_ICD.md"
+install -d "../deploy/dal_obc_fsw/lev"
+install -m 0644 lev/*.py lev/LICENSE files/obc-web-simulation.conf files/dal-lev.service "../deploy/dal_obc_fsw/lev/"
+install -m 0755 lev/start.sh "../deploy/dal_obc_fsw/lev/"
+make[1]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/dal_obc_fsw'
+daltui/tools/build-board.sh "/home/buildmachine/oecore-obcv110"
+   Compiling libc v0.2.191
+   Compiling cfg-if v1.0.5
+   Compiling smallvec v1.16.3
+   Compiling log v0.4.34
+   Compiling scopeguard v1.2.0
+   Compiling foldhash v0.1.5
+   Compiling allocator-api2 v0.2.21
+   Compiling bitflags v2.13.2
+   Compiling either v1.16.0
+   Compiling linux-raw-sys v0.4.15
+   Compiling equivalent v1.0.3
+   Compiling castaway v0.2.4
+   Compiling static_assertions v1.1.0
+   Compiling unicode-width v0.1.14
+   Compiling itoa v1.0.18
+   Compiling unicode-segmentation v1.13.3
+   Compiling ryu v1.0.23
+   Compiling lock_api v0.4.14
+   Compiling strum v0.26.3
+   Compiling unicode-width v0.2.0
+   Compiling cassowary v0.3.0
+   Compiling compact_str v0.8.2
+   Compiling itertools v0.13.0
+   Compiling rustix v0.38.44
+   Compiling hashbrown v0.15.5
+   Compiling lru v0.12.5
+   Compiling errno v0.3.14
+   Compiling parking_lot_core v0.9.12
+   Compiling mio v1.2.1
+   Compiling signal-hook-registry v1.4.8
+   Compiling parking_lot v0.12.5
+   Compiling signal-hook v0.3.18
+   Compiling signal-hook-mio v0.2.5
+   Compiling crossterm v0.28.1
+   Compiling unicode-truncate v1.1.0
+   Compiling ratatui v0.29.0
+   Compiling daltui v0.1.0 (/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/daltui)
+warning: method `config_command` is never used
+  --> src/dose.rs:95:12
+   |
+72 | impl Dose {
+   | --------- method in this implementation
+...
+95 |     pub fn config_command(&self) -> Result<String, String> {
+   |            ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `name` is never used
+   --> src/proto.rs:159:12
+    |
+158 | impl Board {
+    | ---------- method in this implementation
+159 |     pub fn name(self) -> &'static str {
+    |            ^^^^
+
+warning: function `pdu_fault_clear` is never used
+   --> src/proto.rs:278:8
+    |
+278 | pub fn pdu_fault_clear() -> Cmd {
+    |        ^^^^^^^^^^^^^^^
+
+warning: function `pdu_heartbeat_get` is never used
+   --> src/proto.rs:281:8
+    |
+281 | pub fn pdu_heartbeat_get() -> Cmd {
+    |        ^^^^^^^^^^^^^^^^^
+
+warning: function `pdu_heartbeat_set` is never used
+   --> src/proto.rs:284:8
+    |
+284 | pub fn pdu_heartbeat_set(action: u8, value: u32) -> Cmd {
+    |        ^^^^^^^^^^^^^^^^^
+
+warning: `daltui` (bin "daltui") generated 5 warnings
+    Finished `release` profile [optimized] target(s) in 22.42s
+target/armv7-unknown-linux-gnueabihf/release/daltui: ELF 32-bit LSB pie executable, ARM, EABI5 version 1 (SYSV), dynamically linked, interpreter /lib/ld-linux-armhf.so.3, for GNU/Linux 5.15.0, BuildID[sha1]=4a4bff5f2ec919f5e2be43522d86d8bc91f04b39, stripped
+install -d deploy/daltui
+install -m 0755 daltui/target/armv7-unknown-linux-gnueabihf/release/daltui deploy/daltui/daltui
+make -C OBC_GUI deploy
+make[1]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/OBC_GUI'
+cargo build --locked --release --target armv7-unknown-linux-musleabihf
+    Finished `release` profile [optimized] target(s) in 0.05s
+install -d "../deploy/OBC_GUI"
+install -m 0755 "target/armv7-unknown-linux-musleabihf/release/obc_gui" "../deploy/OBC_GUI/obc_gui"
+make[1]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/OBC_GUI'
+make -C EXP_GUI deploy
+make[1]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/EXP_GUI'
+cargo build --locked --release --target armv7-unknown-linux-musleabihf --bin exp_tui
+    Updating crates.io index
+   Compiling libc v0.2.191
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling rustversion v1.0.23
+   Compiling cfg-if v1.0.5
+   Compiling signal-hook v0.3.18
+   Compiling parking_lot_core v0.9.12
+   Compiling ident_case v1.0.1
+   Compiling strsim v0.11.1
+   Compiling scopeguard v1.2.0
+   Compiling smallvec v1.16.3
+   Compiling log v0.4.34
+   Compiling bitflags v2.13.2
+   Compiling rustix v0.38.44
+   Compiling either v1.16.0
+   Compiling equivalent v1.0.3
+   Compiling lock_api v0.4.14
+   Compiling linux-raw-sys v0.4.15
+   Compiling paste v1.0.15
+   Compiling instability v0.3.12
+   Compiling foldhash v0.1.5
+   Compiling allocator-api2 v0.2.21
+   Compiling heck v0.5.0
+   Compiling itertools v0.13.0
+   Compiling ryu v1.0.23
+   Compiling itoa v1.0.18
+   Compiling indoc v2.0.7
+   Compiling static_assertions v1.1.0
+   Compiling unicode-width v0.1.14
+   Compiling bitflags v1.3.2
+   Compiling unicode-segmentation v1.13.3
+   Compiling unicode-width v0.2.0
+   Compiling cassowary v0.3.0
+   Compiling castaway v0.2.4
+   Compiling hashbrown v0.15.5
+   Compiling compact_str v0.8.2
+   Compiling syn v2.0.119
+   Compiling lru v0.12.5
+   Compiling unicode-truncate v1.1.0
+   Compiling errno v0.3.14
+   Compiling mio v1.2.1
+   Compiling nix v0.26.4
+   Compiling signal-hook-registry v1.4.8
+   Compiling parking_lot v0.12.5
+   Compiling signal-hook-mio v0.2.5
+   Compiling crossterm v0.28.1
+   Compiling serialport v4.10.1
+   Compiling darling_core v0.23.0
+   Compiling strum_macros v0.26.4
+   Compiling strum v0.26.3
+   Compiling darling_macro v0.23.0
+   Compiling darling v0.23.0
+   Compiling ratatui v0.29.0
+   Compiling exp_test_gui v0.1.0 (/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/EXP_GUI)
+    Finished `release` profile [optimized] target(s) in 12.95s
+install -d "../deploy/EXP_GUI"
+install -m 0755 "target/armv7-unknown-linux-musleabihf/release/exp_tui" "../deploy/EXP_GUI/exp_tui"
+make[1]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/EXP_GUI'
+make -C exp_test_gui deploy
+make[1]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/exp_test_gui'
+./build.sh target
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling libc v0.2.191
+   Compiling cfg-if v1.0.5
+   Compiling rustversion v1.0.23
+   Compiling ident_case v1.0.1
+   Compiling scopeguard v1.2.0
+   Compiling strsim v0.11.1
+   Compiling parking_lot_core v0.9.12
+   Compiling signal-hook v0.3.18
+   Compiling thiserror v2.0.21
+   Compiling log v0.4.34
+   Compiling rustix v0.38.44
+   Compiling smallvec v1.16.3
+   Compiling bitflags v2.13.2
+   Compiling linux-raw-sys v0.4.15
+   Compiling lock_api v0.4.14
+   Compiling instability v0.3.12
+   Compiling foldhash v0.1.5
+   Compiling allocator-api2 v0.2.21
+   Compiling heck v0.5.0
+   Compiling either v1.16.0
+   Compiling equivalent v1.0.3
+   Compiling paste v1.0.15
+   Compiling indoc v2.0.7
+   Compiling static_assertions v1.1.0
+   Compiling unicode-width v0.1.14
+   Compiling bitflags v1.3.2
+   Compiling unicode-segmentation v1.13.3
+   Compiling ryu v1.0.23
+   Compiling itoa v1.0.18
+   Compiling cassowary v0.3.0
+   Compiling unicode-width v0.2.0
+   Compiling itertools v0.13.0
+   Compiling hashbrown v0.15.5
+   Compiling castaway v0.2.4
+   Compiling compact_str v0.8.2
+   Compiling syn v2.0.119
+   Compiling syn v3.0.9
+   Compiling lru v0.12.5
+   Compiling errno v0.3.14
+   Compiling mio v1.2.1
+   Compiling nix v0.26.4
+   Compiling unicode-truncate v1.1.0
+   Compiling signal-hook-registry v1.4.8
+   Compiling parking_lot v0.12.5
+   Compiling signal-hook-mio v0.2.5
+   Compiling crossterm v0.28.1
+   Compiling thiserror-impl v2.0.21
+   Compiling unescaper v0.1.10
+   Compiling serialport v4.10.1
+   Compiling darling_core v0.23.0
+   Compiling strum_macros v0.26.4
+   Compiling strum v0.26.3
+   Compiling darling_macro v0.23.0
+   Compiling darling v0.23.0
+   Compiling ratatui v0.29.0
+   Compiling exp_test_gui v0.1.0 (/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/exp_test_gui)
+    Finished `release` profile [optimized] target(s) in 13.52s
+install -d ../deploy/exp_test_gui
+install -m 0755 target/armv7-unknown-linux-gnueabihf/release/exp_test_gui ../deploy/exp_test_gui/exp_test_gui
+make[1]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/exp_test_gui'
+make -C lite-client deploy
+make[1]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/lite-client'
+SDK_ROOT="/home/buildmachine/oecore-obcv110" PYTHON="python3" ./build-target.sh
+invalid lock file in /home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/lite-client
+Setting top to                           : /home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/lite-client 
+Setting out to                           : /home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/lite-client/build-target 
+Compiler settings                        : Linux x86, 64 bit 
+options.arch                             : x86_64 
+options.part                             : x86_64 
+options.toolchain                        : /home/buildmachine/oecore-obcv110/sysroots/x86_64-mchpsdk-linux/usr/bin/arm-mchp-linux-gnueabi/arm-mchp-linux-gnueabi- 
+env.GS_ARCH                              : x86_64 
+env.GS_PART                              : x86_64 
+env.GS_OS                                : linux 
+Checking for program 'gcc, cc'           : ['arm-mchp-linux-gnueabi-gcc', '-mfpu=neon-vfpv4', '-mfloat-abi=hard', '-mcpu=cortex-a7', '-D_TIME_BITS=64', '-D_FILE_OFFSET_BITS=64', '--sysroot=/home/buildmachine/oecore-obcv110/sysroots/cortexa7hf-neon-vfpv4-mchp-linux-gnueabi'] 
+Checking for program 'ar'                : arm-mchp-linux-gnueabi-ar 
+Checking for program 'g++, c++'          : ['arm-mchp-linux-gnueabi-g++', '-mfpu=neon-vfpv4', '-mfloat-abi=hard', '-mcpu=cortex-a7', '-D_TIME_BITS=64', '-D_FILE_OFFSET_BITS=64', '--sysroot=/home/buildmachine/oecore-obcv110/sysroots/cortexa7hf-neon-vfpv4-mchp-linux-gnueabi'] 
+Checking for program 'ar'                : arm-mchp-linux-gnueabi-ar 
+Checking for program 'gas, gcc'          : arm-mchp-linux-gnueabi-as 
+Checking for program 'ar'                : arm-mchp-linux-gnueabi-ar 
+Checking for program 'gcc'               : ['arm-mchp-linux-gnueabi-gcc', '-mfpu=neon-vfpv4', '-mfloat-abi=hard', '-mcpu=cortex-a7', '-D_TIME_BITS=64', '-D_FILE_OFFSET_BITS=64', '--sysroot=/home/buildmachine/oecore-obcv110/sysroots/cortexa7hf-neon-vfpv4-mchp-linux-gnueabi'] 
+Checking for program 'g++'               : ['arm-mchp-linux-gnueabi-g++', '-mfpu=neon-vfpv4', '-mfloat-abi=hard', '-mcpu=cortex-a7', '-D_TIME_BITS=64', '-D_FILE_OFFSET_BITS=64', '--sysroot=/home/buildmachine/oecore-obcv110/sysroots/cortexa7hf-neon-vfpv4-mchp-linux-gnueabi'] 
+Checking for program 'ar'                : arm-mchp-linux-gnueabi-ar 
+Checking for program 'as'                : arm-mchp-linux-gnueabi-as 
+Checking for program 'size'              : /home/buildmachine/oecore-obcv110/sysroots/x86_64-mchpsdk-linux/usr/bin/arm-mchp-linux-gnueabi/arm-mchp-linux-gnueabi-size 
+Checking for program 'objcopy'           : arm-mchp-linux-gnueabi-objcopy 
+Checking for program 'ld'                : ['arm-mchp-linux-gnueabi-ld', '--sysroot=/home/buildmachine/oecore-obcv110/sysroots/cortexa7hf-neon-vfpv4-mchp-linux-gnueabi'] 
+Compiler (CC) version                    : 13.3.0 
+/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/lite-client/tools/buildtools/waftool/gs_gcc.py.c:0:0: warning: Expected compiler (CC) version : 5.4.0 
+Checking for program 'pkg-config'                                                                                                                           : /home/buildmachine/oecore-obcv110/sysroots/x86_64-mchpsdk-linux/usr/bin/pkg-config 
+Checking for 'python2'                                                                                                                                      : not found 
+Checking for 'python3'                                                                                                                                      : yes 
+Repository rev.                                                                                                                                             : 2.1.1 
+INFO: Skipping socketcan check - forcing include
+Checking for 'cmocka'                                                                                                                                       : not found 
+Checking for program 'protoc'                                                                                                                               : not found 
+Checking for program 'protoc-gen-doc'                                                                                                                       : not found 
+Checking for program 'protoc-gen-nanopb'                                                                                                                    : not found 
+Checking for program 'gcc, cc'                                                                                                                              : ['arm-mchp-linux-gnueabi-gcc', '-mfpu=neon-vfpv4', '-mfloat-abi=hard', '-mcpu=cortex-a7', '-D_TIME_BITS=64', '-D_FILE_OFFSET_BITS=64', '--sysroot=/home/buildmachine/oecore-obcv110/sysroots/cortexa7hf-neon-vfpv4-mchp-linux-gnueabi'] 
+Checking for program 'ar'                                                                                                                                   : arm-mchp-linux-gnueabi-ar 
+Checking for header stdbool.h                                                                                                                               : yes 
+'configure' finished successfully (0.453s)
+Waf: Entering directory `/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/lite-client/build-target'
+[  1/126] Compiling lib/libgscsp/lib/libcsp/src/interfaces/csp_if_i2c.c
+[  2/126] Compiling lib/libgscsp/lib/libcsp/src/csp_debug.c
+[  3/126] Compiling lib/libgscsp/lib/libcsp/src/arch/posix/pthread_queue.c
+[  4/126] Compiling lib/libgscsp/lib/libcsp/src/arch/posix/csp_semaphore.c
+[  5/126] Compiling lib/libgscsp/lib/libcsp/src/arch/posix/csp_malloc.c
+[  6/126] Compiling lib/libgscsp/lib/libcsp/src/interfaces/csp_if_can_pbuf.c
+[  7/126] Compiling lib/libgscsp/lib/libcsp/src/interfaces/csp_if_can.c
+[  8/126] Compiling lib/libgscsp/lib/libcsp/src/csp_crc32.c
+[  9/126] Compiling lib/libgscsp/lib/libcsp/src/drivers/usart/usart_linux.c
+[ 10/126] Compiling lib/libgscsp/lib/libcsp/src/drivers/can/can_socketcan.c
+[ 11/126] Compiling lib/libgscsp/lib/libcsp/src/csp_conn.c
+[ 12/126] Compiling lib/libgscsp/lib/libcsp/src/arch/posix/csp_time.c
+[ 13/126] Compiling lib/libgscsp/lib/libcsp/src/csp_sfp.c
+[ 14/126] Compiling lib/libgscsp/lib/libcsp/src/csp_services.c
+[ 15/126] Compiling lib/libgscsp/lib/libcsp/src/csp_buffer.c
+[ 16/126] Compiling lib/libgscsp/lib/libcsp/src/csp_service_handler.c
+[ 17/126] Compiling lib/libgscsp/lib/libcsp/src/csp_route.c
+[ 18/126] Compiling lib/libgscsp/lib/libcsp/src/csp_bridge.c
+[ 19/126] Compiling lib/libgscsp/lib/libcsp/src/arch/posix/csp_thread.c
+[ 20/126] Compiling lib/libgscsp/lib/libcsp/src/arch/posix/csp_queue.c
+[ 21/126] Compiling lib/libgscsp/lib/libcsp/src/csp_qfifo.c
+[ 22/126] Compiling lib/libgscsp/lib/libcsp/src/crypto/csp_xtea.c
+[ 23/126] Compiling lib/libgscsp/lib/libcsp/src/arch/posix/csp_system.c
+[ 24/126] Compiling lib/libgscsp/lib/libcsp/src/crypto/csp_hmac.c
+[ 25/126] Compiling lib/libgscsp/lib/libcsp/src/csp_endian.c
+[ 26/126] Compiling lib/libgscsp/lib/libcsp/src/interfaces/csp_if_kiss.c
+[ 27/126] Compiling lib/libgscsp/lib/libcsp/src/interfaces/csp_if_lo.c
+[ 28/126] Compiling lib/libgscsp/lib/libcsp/src/rtable/csp_rtable_cidr.c
+[ 29/126] Compiling lib/libgscsp/lib/libcsp/src/crypto/csp_sha1.c
+[ 30/126] Compiling lib/libgscsp/lib/libcsp/src/csp_hex_dump.c
+[ 31/126] Compiling lib/libgscsp/lib/libcsp/src/transport/csp_rdp.c
+[ 32/126] Compiling lib/libgscsp/lib/libcsp/src/csp_iflist.c
+[ 33/126] Compiling lib/libgscsp/lib/libcsp/src/csp_promisc.c
+../lib/libgscsp/lib/libcsp/src/csp_service_handler.c: In function ‘do_cmp_clock’:
+../lib/libgscsp/lib/libcsp/src/csp_service_handler.c:149:32: warning: taking address of packed member of ‘struct csp_cmp_message’ may result in an unaligned pointer value [-Waddress-of-packed-member]
+  149 |                 clock_set_time(&cmp->clock);
+      |                                ^~~~~~~~~~~
+../lib/libgscsp/lib/libcsp/src/csp_service_handler.c:153:32: warning: taking address of packed member of ‘struct csp_cmp_message’ may result in an unaligned pointer value [-Waddress-of-packed-member]
+  153 |                 clock_get_time(&cmp->clock);
+      |                                ^~~~~~~~~~~
+
+[ 34/126] Compiling lib/libgscsp/lib/libcsp/src/csp_io.c
+[ 35/126] Compiling lib/libgscsp/lib/libcsp/src/csp_port.c
+[ 36/126] Compiling lib/libgscsp/lib/libcsp/src/transport/csp_udp.c
+[ 37/126] Compiling lib/libparam_client/src/table.c
+[ 38/126] Compiling lib/libparam_client/src/serialize.c
+[ 39/126] Compiling lib/libparam_client/src/pp/pp.c
+[ 40/126] Compiling lib/libparam_client/src/rparam/cmd/cmd_rparam.c
+[ 41/126] Compiling lib/libparam_client/src/rparam/deprecated_rparam.c
+[ 42/126] Compiling lib/libparam_client/src/string.c
+[ 43/126] Compiling lib/libparam_client/src/pp/cmd/master_cmd.c
+[ 44/126] Compiling lib/libparam_client/src/pp/i2c/i2c.c
+[ 45/126] Compiling lib/libparam_client/src/rparam/query.c
+[ 46/126] Compiling lib/libparam_client/src/pp/spi/spi.c
+[ 47/126] Compiling lib/libparam_client/src/rparam/rparam.c
+[ 48/126] Compiling lib/librgosh_client/src/serialize.c
+[ 49/126] Compiling lib/librgosh_client/conf/proto/gosh.pb.c
+[ 50/126] Compiling lib/librgosh_client/src/commands.c
+[ 51/126] Compiling lib/librgosh_client/src/rgosh.c
+[ 52/126] Compiling lib/libnanopb/src/nanopb/pb_common.c
+[ 53/126] Compiling lib/libnanopb/src/nanopb/pb_encode.c
+[ 54/126] Compiling lib/libnanopb/src/nanopb/pb_decode.c
+[ 55/126] Compiling lib/libutil/src/crc8.c
+[ 56/126] Compiling lib/libutil/src/linux/time.c
+[ 57/126] Compiling lib/libutil/src/byteorder.c
+[ 58/126] Compiling lib/libutil/src/linux/signal.c
+[ 59/126] Compiling lib/libutil/src/watchdog/monitor_task.c
+[ 60/126] Compiling lib/libutil/src/linux/drivers/spi/spi.c
+[ 61/126] Compiling lib/libutil/src/linux/drivers/can/can.c
+[ 62/126] Compiling lib/libutil/src/linux/drivers/gpio/gpio.c
+[ 63/126] Compiling lib/libutil/src/gosh/getopt.c
+[ 64/126] Compiling lib/libutil/src/linux/drivers/gpio/gpio_sysfs.c
+../lib/libparam_client/src/rparam/cmd/cmd_rparam.c: In function ‘make_filename.constprop’:
+../lib/libparam_client/src/rparam/cmd/cmd_rparam.c:48:40: warning: ‘/param-’ directive output may be truncated writing 7 bytes into a region of size between 0 and 100 [-Wformat-truncation=]
+   48 |         snprintf(fname, fname_size, "%s/param-%d-%u.bin", wd, rquery.node, rquery.table_id);
+      |                                        ^~~~~~~
+../lib/libparam_client/src/rparam/cmd/cmd_rparam.c:48:37: note: directive argument in the range [0, 255]
+   48 |         snprintf(fname, fname_size, "%s/param-%d-%u.bin", wd, rquery.node, rquery.table_id);
+      |                                     ^~~~~~~~~~~~~~~~~~~~
+../lib/libparam_client/src/rparam/cmd/cmd_rparam.c:48:37: note: directive argument in the range [0, 255]
+../lib/libparam_client/src/rparam/cmd/cmd_rparam.c:48:9: note: ‘snprintf’ output between 15 and 119 bytes into a destination of size 100
+   48 |         snprintf(fname, fname_size, "%s/param-%d-%u.bin", wd, rquery.node, rquery.table_id);
+      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+[ 65/126] Compiling lib/libutil/src/function_scheduler.c
+[ 66/126] Compiling lib/libutil/src/gosh/command.c
+[ 67/126] Compiling lib/libutil/src/log/appender/simple_file.c
+[ 68/126] Compiling lib/libutil/src/log/log.c
+[ 69/126] Compiling lib/libutil/src/drivers/can/can.c
+[ 70/126] Compiling lib/libutil/src/clock.c
+[ 71/126] Compiling lib/libutil/src/stdio.c
+[ 72/126] Compiling lib/libutil/src/string.c
+[ 73/126] Compiling lib/libutil/src/gosh/default_commands.c
+[ 74/126] Compiling lib/libutil/src/crc32.c
+[ 75/126] Compiling lib/libutil/src/strtoint.c
+[ 76/126] Compiling lib/libutil/src/linux/command_line.c
+[ 77/126] Compiling lib/libutil/src/linux/sysfs_helper.c
+[ 78/126] Compiling lib/libutil/src/rtc.c
+../lib/libutil/src/clock.c: In function ‘gs_clock_to_iso8601_string2’:
+../lib/libutil/src/clock.c:29:46: warning: format ‘%ld’ expects argument of type ‘long int’, but argument 4 has type ‘time_t’ {aka ‘long long int’} [-Wformat=]
+   29 |         int res = snprintf(buf, buf_size, "%ldZ", time_seconds);
+      |                                            ~~^    ~~~~~~~~~~~~
+      |                                              |    |
+      |                                              |    time_t {aka long long int}
+      |                                              long int
+      |                                            %lld
+
+[ 79/126] Compiling lib/libutil/src/linux/mutex.c
+[ 80/126] Compiling lib/libutil/src/linux/queue.c
+[ 81/126] Compiling lib/libutil/src/linux/stdio.c
+[ 82/126] Compiling lib/libutil/src/linux/drivers/sys/memory.c
+[ 83/126] Compiling lib/libutil/src/linux/thread.c
+[ 84/126] Compiling lib/libutil/src/zip/miniz/miniz.c
+[ 85/126] Compiling lib/libutil/src/lock.c
+[ 86/126] Compiling lib/libutil/src/error.c
+[ 87/126] Compiling lib/libutil/src/log/appender/console.c
+[ 88/126] Compiling lib/libutil/src/gosh/console.c
+[ 89/126] Compiling lib/libutil/src/linux/argp.c
+[ 90/126] Compiling lib/libutil/src/linux/clock.c
+[ 91/126] Compiling lib/libutil/src/linux/delay.c
+[ 92/126] Compiling lib/libutil/src/linux/drivers/i2c/i2c.c
+[ 93/126] Compiling lib/libutil/src/linux/drivers/gpio/gpio_virtual.c
+[ 94/126] Compiling lib/libutil/src/linux/function.c
+[ 95/126] Compiling lib/libutil/src/timestamp.c
+[ 96/126] Compiling lib/libutil/src/linux/sem.c
+[ 97/126] Compiling lib/libutil/src/hexdump.c
+[ 98/126] Compiling lib/libutil/src/bytebuffer.c
+[ 99/126] Compiling lib/libutil/src/linux/cwd.c
+[100/126] Compiling lib/libutil/src/vmem/commands.c
+[101/126] Compiling lib/libutil/src/vmem/vmem.c
+[102/126] Compiling lib/libutil/src/drivers/i2c/i2c.c
+[103/126] Compiling lib/libutil/src/linux/rtc.c
+[104/126] Compiling lib/libutil/src/watchdog/watchdog.c
+[105/126] Compiling lib/libutil/src/drivers/spi/spi.c
+[106/126] Compiling lib/libutil/src/drivers/sys/memory.c
+[107/126] Compiling lib/libutil/src/base16.c
+[108/126] Compiling lib/libutil/src/zip/zip.c
+[109/126] Compiling lib/libutil/src/log/commands.c
+[110/126] Compiling lib/libutil/src/time.c
+[111/126] Compiling lib/libutil/src/fletcher.c
+[112/126] Compiling lib/libgscsp/src/transaction.c
+[113/126] Compiling lib/libgscsp/src/rtable.c
+[114/126] Compiling lib/libgscsp/src/linux/command_line.c
+[115/126] Compiling lib/libgscsp/src/service_dispatcher.c
+[116/126] Compiling lib/libgscsp/src/csp.c
+../lib/libutil/src/gosh/command.c:16: warning: "__linux__" redefined
+   16 | #define __linux__
+      | 
+<built-in>: note: this is the location of the previous definition
+
+[117/126] Compiling lib/libgscsp/src/drivers/i2c/i2c.c
+[118/126] Compiling lib/libgscsp/src/clock.c
+[119/126] Compiling lib/libgscsp/src/service_handler.c
+[120/126] Compiling lib/libgscsp/src/commands.c
+[121/126] Compiling lib/libgscsp/src/log.c
+[122/126] Compiling lib/libgscsp/src/router.c
+[123/126] Compiling lib/libgscsp/src/error.c
+[124/126] Compiling lib/libgscsp/src/conn.c
+[125/126] Compiling src/main_lite.c
+In function ‘gs_console_history_add’,
+    inlined from ‘gs_console_execute’ at ../lib/libutil/src/gosh/console.c:260:9,
+    inlined from ‘gs_console_normal’ at ../lib/libutil/src/gosh/console.c:490:13:
+../lib/libutil/src/gosh/console.c:151:5: warning: ‘strncpy’ output may be truncated copying 100 bytes from a string of length 100 [-Wstringop-truncation]
+  151 |     strncpy(history[history_cur], buf, GS_CONSOLE_INPUT_LEN);
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+../lib/libgscsp/src/commands.c: In function ‘cmd_cmp_ifc’:
+../lib/libgscsp/src/commands.c:303:5: warning: ‘strncpy’ specified bound 11 equals destination size [-Wstringop-truncation]
+  303 |     strncpy(msg.if_stats.interface, interface, CSP_CMP_ROUTE_IFACE_LEN);
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+[126/126] Linking build-target/csp-client-lite
+Waf: Leaving directory `/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/lite-client/build-target'
+'build_lite' finished successfully (2.810s)
+install -d "../deploy/lite-client"
+install -m 0755 build-target/csp-client-lite "../deploy/lite-client/csp-client-lite"
+install -m 0755 lite-client "../deploy/lite-client/lite-client"
+make[1]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/lite-client'
+make -C gs-client deploy
+make[1]: Entering directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/gs-client'
+install -d build-target
+install -m 0755 "vendor/csp-client" "build-target/csp-client"
+install -d "../deploy/gs-client"
+install -m 0755 "build-target/csp-client" "../deploy/gs-client/csp-client"
+make[1]: Leaving directory '/home/buildmachine/LINUX_DAL/SpaceLiinTech_DAL_Linux_Services/gs-client'

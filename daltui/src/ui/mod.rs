@@ -11,7 +11,6 @@ mod ir;
 mod ir_temp;
 mod log;
 mod panels;
-mod pc;
 
 use crate::app::{State, Tab};
 use crate::controls::Sub;
@@ -385,9 +384,6 @@ pub fn draw(f: &mut Frame, st: &mut State) {
     if let Some(value) = &st.rtc_edit {
         draw_rtc_editor(f, area, value);
     }
-    if let Some(value) = &st.pc_name_edit {
-        draw_pc_name_editor(f, area, value);
-    }
     if let Some((_, value, replace)) = &st.point_edit {
         draw_point_editor(f, area, value, *replace);
     }
@@ -474,7 +470,8 @@ fn draw_action_request(
         }),
         "exp.reset" => ("Reset confirmation", "RESET", " Send a software reset to the EXP MCU."),
         "exp.dose_b1" | "exp.dose_b2" | "exp.dose_b3" | "exp.dose_all" =>
-            ("Dosing confirmation", "START", ""),
+            ("Delivery confirmation", "START", ""),
+        "exp.collect_start" => ("Collect confirmation", "START", " EXP will use the applied valve and pump outputs."),
         "obc.dat_delete" => ("Delete confirmation", "DELETE", " Delete the selected file on the OBC."),
         _ => ("Action confirmation", "CONFIRM", ""),
     };
@@ -675,32 +672,6 @@ fn draw_pwm_editor(f: &mut Frame, area: Rect, value: &str) {
     );
 }
 
-fn draw_pc_name_editor(f: &mut Frame, area: Rect, value: &str) {
-    let w = 56.min(area.width);
-    let h = 7.min(area.height);
-    let r = Rect {
-        x: area.x + (area.width - w) / 2,
-        y: area.y + (area.height - h) / 2,
-        width: w,
-        height: h,
-    };
-    f.render_widget(Clear, r);
-    let lines = vec![
-        Line::raw(" Profile name (1–23 ASCII characters, no spaces)"),
-        Line::raw(""),
-        Line::from(txt(format!(" {value}_"), Color::Green)),
-        Line::raw(""),
-        Line::raw(" Enter: stage name   Ctrl+U: clear   Esc: cancel"),
-    ];
-    f.render_widget(
-        Paragraph::new(lines).block(
-            Block::bordered()
-                .title(" PC profile name ")
-                .border_style(Style::default().fg(Color::Green)),
-        ),
-        r,
-    );
-}
 
 fn draw_rtc_editor(f: &mut Frame, area: Rect, value: &str) {
     let w = 52.min(area.width);
@@ -756,6 +727,35 @@ fn draw_subsystem(f: &mut Frame, st: &State, sub: Sub, area: Rect) {
         camera::draw(f, st, rows[1]);
         return;
     }
+    if sub == Sub::Exp && st.page[sub.idx()] == 13 {
+        let areas = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)])
+            .split(rows[1]);
+        let collect = &st.sim.exp.collect;
+        let state = collect.status.as_ref().map_or_else(
+            || "EXP phase not verified".into(),
+            |(status, seen)| format!("{status} ({:.0} s ago)", st.sim.t - seen),
+        );
+        let applied = collect.actual.map_or_else(
+            || "Applied configuration not verified · Read configuration".into(),
+            |[v1, v2, p3, p5, _, _, seconds]| {
+                let timer = if seconds == 0 { "manual stop".into() } else { format!("{seconds} s auto-stop") };
+                format!("Applied: V{} / V{}, U15 ch{} / ch{}, {timer}",
+                    v1 + 1, v2 + 1, p3 + 1, p5 + 1)
+            },
+        );
+        let status = vec![
+            Line::from(state),
+            Line::from(applied),
+            Line::from("Flow sensor: F2 (fixed)"),
+            Line::from(collect.message.as_str()),
+            Line::from(collect.action_result.as_str()),
+            Line::from("CAN primary · RS-485 backup"),
+        ];
+        f.render_widget(Paragraph::new(status).wrap(Wrap { trim: false })
+            .block(Block::bordered().title(" EXP Collect status ")), areas[0]);
+        controls::draw_filtered(f, st, sub, areas[1], "Collect controls", |_| true);
+        return;
+    }
     if sub == Sub::Exp && st.page[sub.idx()] == 12 {
         ir_temp::draw(f, st, rows[1]);
         return;
@@ -800,10 +800,6 @@ fn draw_subsystem(f: &mut Frame, st: &State, sub: Sub, area: Rect) {
         heater::draw(f, st, rows[1]);
         return;
     }
-    if sub == Sub::Exp && st.page[sub.idx()] == 6 {
-        pc::draw(f, st, rows[1]);
-        return;
-    }
     if sub == Sub::Exp && st.page[sub.idx()] == 3 {
         let cols = Layout::horizontal([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)])
             .split(rows[1]);
@@ -825,9 +821,15 @@ fn draw_pages(f: &mut Frame, st: &State, sub: Sub, area: Rect) {
     let color = sub_color(sub);
     let cur = st.page[sub.idx()];
     let mut spans = vec![Span::styled(" , ", dim())];
-    let pages=sub.pages();
-    for &i in sub.page_order() {
-        let name=pages[i];
+    let pages = sub.pages();
+    let active = pages.iter().position(|&(id, _)| id == cur).unwrap_or(0);
+    let mut first = 0;
+    let mut occupied = 3 + pages[..=active].iter().map(|(_, name)| name.len() + 3).sum::<usize>();
+    while occupied > usize::from(area.width) && first < active {
+        occupied -= pages[first].1.len() + 3;
+        first += 1;
+    }
+    for &(i, name) in &pages[first..] {
         let style = if i == cur {
             Style::default()
                 .bg(color)
@@ -1199,7 +1201,7 @@ mod camera_layout_tests {
     fn cleared_error_flags_do_not_trigger_red_and_real_errors_still_do() {
         for text in [
             "driver init 0 fault 0 | m0 st0 pos 0 | m1 st0 pos 0",
-            "state 0 activated 0 error 0",
+            "Delivery idle error 0",
             "fault=0x0000 error=false",
             "error code 0",
             "fault is NONE",
@@ -1223,7 +1225,7 @@ mod camera_layout_tests {
         }
         for text in [
             "driver init 1 fault 1",
-            "state 5 activated 1 error 1",
+            "Delivery fault error 1",
             "error=-30",
             "fault=0x0020",
             "error code 7",
@@ -1371,7 +1373,7 @@ fn dose_page_renders_without_assuming_an_eleventh_old_control_slot() {
         .iter()
         .map(|c| c.symbol())
         .collect::<String>();
-    assert!(text.contains("DOSING"));
+    assert!(text.contains("DELIVERY"));
     assert!(text.contains("Start B1"));
     assert!(text.contains("Start B2"));
     assert!(text.contains("Start B3"));
@@ -1419,7 +1421,7 @@ fn flow_sensor_page_renders_two_verified_channels_and_wired_controls() {
 
 #[cfg(test)]
 #[test]
-fn dosing_status_displays_current_step_and_phase() {
+fn delivery_status_displays_current_step_and_phase() {
     for (step, measuring, state, expected) in [
         (1, 0, "RUNNING", "Waiting for water"),
         (1, 1, "RUNNING", "Measuring Vprime"),

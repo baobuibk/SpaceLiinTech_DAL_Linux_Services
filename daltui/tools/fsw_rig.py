@@ -36,7 +36,6 @@ sys.path.insert(0, str(FSW / "tests"))
 from fsw_auto import fixtures  # noqa: E402
 from fsw_auto.fake_exp import ExpModel  # noqa: E402
 from test_exp_csp import ICD_ROWS, IDENTITY_ROWS, INVENTORY_ROWS, THERMAL_ROWS, ROWS  # noqa: E402
-from rig_pc import PcModel
 
 parser = argparse.ArgumentParser(description="Run the host FSW with fake EXP/PDU devices")
 parser.add_argument("-v", "--verbose", action="store_true", help="print FSW and device traffic")
@@ -55,7 +54,6 @@ fsw = fixtures.Fsw(fsw_args=fsw_args)
 power_state = fsw.tmp / "exp_power_state"
 thermal_state = fsw.tmp / "exp_thermal_state"
 profile_state = fsw.tmp / "exp_profile_state"
-pc_state = fsw.tmp / "exp_pc_state"
 pump_type_state = fsw.tmp / "exp_pump_type"
 data_state = fsw.tmp / "exp_data_state.json"
 
@@ -80,13 +78,11 @@ class RigExpModel(ExpModel):
         self.motor_mode = ["MANUAL", "MANUAL"]
         self.motor_pwm_hz = [2000, 2000]
         self.motor_limits = [None, None]
-        self.pc = PcModel()
         self.data_objects = {}
         self.data_published = 0
         self.data_acked = 0
         self.next_camera_object = 0
         self.publish_data()
-        self.publish_pc()
         self.publish_pump_type()
         self.limit_active_level = {(bank, index): "LOW"
                                    for bank in ("pmu", "pml") for index in ("0", "1")}
@@ -156,10 +152,6 @@ class RigExpModel(ExpModel):
                                     self.heater_until + [1e30 if d else 0.0 for d in self.ir_duty])))
         os.replace(temp, thermal_state)
 
-    def publish_pc(self):
-        temp = pc_state.with_suffix(".tmp")
-        temp.write_text(str(self.pc.status_byte()) + "\n")
-        os.replace(temp, pc_state)
 
     def publish_pump_type(self):
         temp = pump_type_state.with_suffix(".tmp")
@@ -176,10 +168,6 @@ class RigExpModel(ExpModel):
             result = self.data_command(command)
             if result is not None:
                 return result
-        pc_reply = self.pc.handle(command, self)
-        if pc_reply is not None:
-            self.publish_pc()
-            return pc_reply
         match = re.fullmatch(r"motor5_mode_set ([01]) (manual|operation)", command)
         if match:
             if any(self.act.motor_state):
@@ -455,7 +443,6 @@ client.write_text(
     f"POWER_STATE = {str(power_state)!r}\n"
     f"THERMAL_STATE = {str(thermal_state)!r}\n"
     f"PROFILE_STATE = {str(profile_state)!r}\n"
-    f"PC_STATE = {str(pc_state)!r}\n"
     f"PUMP_TYPE_STATE = {str(pump_type_state)!r}\n"
     f"DATA_STATE = {str(data_state)!r}\n"
     "def sensor_rows():\n"
@@ -541,10 +528,6 @@ client.write_text(
     "        elif row.startswith('0x0006 tick_ms '): rows[i] = f'0x0006 tick_ms U32 {tick}'\n"
     "        elif row.startswith('0x0010 group_tick_ms '): rows[i] = '0x0010 group_tick_ms U32 ' + ' '.join([str(tick)] * 4)\n"
     "        elif row.startswith('0x0020 thm_stat '): rows[i] = '0x0020 thm_stat U8 ' + ' '.join(map(str, heater))\n"
-    "        elif row.startswith('0x0046 pc_stat '):\n"
-    "            try: pc = int(open(PC_STATE).read())\n"
-    "            except (OSError, ValueError): pc = 0\n"
-    "            rows[i] = f'0x0046 pc_stat U8 {pc}'\n"
     "        elif row.startswith('0x0026 fld_stat '):\n"
     "            try: pump_type = int(open(PUMP_TYPE_STATE).read())\n"
     "            except (OSError, ValueError): pump_type = 0\n"
@@ -618,7 +601,6 @@ def show():
 try:
     while fsw.alive():
         fsw.write_snapshot()  # the HK collector is off in the sandbox; keep the snapshot fresh
-        fsw.exp_responder.publish_pc()  # advance PC run completion in the fake RPARAM table
         for _ in range(10):
             if verbose:
                 show()

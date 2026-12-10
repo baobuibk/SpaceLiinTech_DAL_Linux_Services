@@ -1,7 +1,7 @@
 """EXP actuator CLI model: manual thermal (thm_*), fluidic (pump/valve) and motor (motor5_*) commands.
 
 Reply formats are copied from cli_ir.c (THM_CFG/THM_CTL/THM_STAT6), cli_pump.c (FLD_STAT, "Pump request
-QUEUED id=", "Pump type: ..."), cli_pc_exp.c ("pc onground_control sent") and cli_motor5.c
+QUEUED id=", "Pump type: ...") and cli_motor5.c
 (RBA_STAT, "<STATE> request=<id> position=<n>"); test_oracle.py re-checks the literals.
 Pump requests from UART0 are always queued, so every pump command answers QUEUED like the real CLI.
 """
@@ -116,12 +116,6 @@ class Actuators:
         return "THM_STAT6 " + bytes(d | (0x80 if d else 0) for d in duties).hex()
 
     # -- fluidic --------------------------------------------------------------------------
-    def c_pc_onground_control(self, a, exp):
-        if len(a) == 4 and all(x in ("0", "1") for x in a):
-            self.valves = sum(int(x) << i for i, x in enumerate(a))
-            return "pc onground_control sent"
-        return "Usage: pc_onground_control <v0> <v1> <v2> <v3>"
-
     def _queue(self, apply=None):
         if self.pump_type == 0:
             return "Pump type unconfigured"

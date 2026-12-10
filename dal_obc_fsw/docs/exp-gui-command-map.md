@@ -134,7 +134,6 @@ sending. The UART request is limited to 95 bytes.
 | BURN: arm | `burn_arm <wire>` | `exp_run burn_arm <wire>` | `02/0C` |
 | BURN: fire | `burn_fire` | `exp_run burn_fire` | `02/0C` |
 | BURN: abort | `burn_abort` | `exp_run burn_abort` | `02/0C` |
-| PC EXPERIMENT: status | `pc_status` | `exp_run pc_status` | `02/0C` |
 
 ## OBC actions in the same application
 

@@ -16,7 +16,7 @@ Some older EXP procedures use inconsistent 1/2 labels; do not apply those labels
 as CLI arguments to this firmware.
 
 Flow Service remains the only owner of flow hardware in EXP's existing Sensor
-task. Passive sampling targets 1000 ms per channel; a PC/dosing lease can request
+task. Passive sampling targets 1000 ms per channel; a Delivery/Collect lease can request
 faster sampling of its selected channel. The OBC reads the existing CSP RPARAM
 table 2, groups 8 and 9. This integration adds no camera or flow hardware task and
 requires no new native ICD payload.
@@ -37,7 +37,7 @@ requires no new native ICD payload.
 7. **Acquire sample** queues a diagnostic acquisition. It can be refused while
    an experiment owns the shared flow service. **Read identity** only reads the
    cached product ID; it does not scan or reset the device.
-8. **Disable sensor** uses Sensor Manager and can be refused during a PC/dosing
+8. **Disable sensor** uses Sensor Manager and can be refused during a Delivery/Collect
    lease. Check the reported applied state before treating the sensor as disabled.
 
 `<` / `>` navigate to adjacent EXP subtabs. Channel and calibration selection

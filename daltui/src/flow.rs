@@ -261,7 +261,7 @@ pub const CONTROLS: &[Control] = &[
         id: "exp.flow_disable",
         label: "Disable sensor",
         kind: Kind::Action,
-        hint: "Queue sensor_disable; may be refused while PC/Dosing owns flow.",
+        hint: "Queue sensor_disable; may be refused while Delivery or Collect owns flow.",
     },
     Control {
         group: "1. Sensor",

@@ -42,7 +42,7 @@ the RS-422 operator. PDU Modbus and EXP CSP RS-485 must use separate devices.
 
 The EXP firmware also publishes read-only RPARAM table 3 (`Temperature control`) once per second. The FSW worker reads it over CSP CAN or CSP RS-485, then uses `param_show 3` over EXP UART when both CSP transports fail. `exp_csp_snapshot 3` (console or RS-422 `02/0F` payload `03`) returns all four profile states, faults, NTC measurements, setpoints, requested/applied duty, limits and sample ages from the in-memory cache. A failed poll or sample older than three seconds yields `fresh=false`; the last data stays available for diagnosis. DALTUI shows stale status as unavailable. Automatic status updates no longer send `thp_en ... status` over UART. The FSW reserves 02/03 and 02/04 as unimplemented.
 
-The EXP firmware publishes read-only RPARAM table 12 (`ICD compact status`) with the exact 6/16/16/1-byte THM/FLD/RBA/PC status payloads, group validity/timestamps, and build ID. The CSP worker reads `getall 11 12` alongside tables 2 and 6, validates schema 6 and layouts 1 or 2, and caches the full result. A group is usable only when the latest poll succeeded, the received sequence is no older than three seconds, its validity bit is set, and its MCU sample age is at most three seconds. `rba_stat` reads `rba_wire_stat` over EXP UART once when this cache is unavailable; other status commands return an error for a missing group with CSP enabled. With `DAL_EXP_CSP_ENABLE=0`, the legacy cached UART path remains available for those other commands, but `sys_info` has no EXP identity. No background UART `version` command runs. `DAL_EXP_UART_POLL=1` separately enables GUI JSON polling.
+The EXP firmware publishes read-only RPARAM table 12 (`ICD compact status`) with the exact 6/16/16-byte THM/FLD/RBA status payloads, group validity/timestamps, and build ID. The CSP worker reads `getall 11 12` alongside tables 2 and 6, validates schema 6 and layouts 1 or 2, and caches the full result. A group is usable only when the latest poll succeeded, the received sequence is no older than three seconds, its validity bit is set, and its MCU sample age is at most three seconds. `rba_stat` reads `rba_wire_stat` over EXP UART once when this cache is unavailable; other status commands return an error for a missing group with CSP enabled. With `DAL_EXP_CSP_ENABLE=0`, the legacy cached UART path remains available for those other commands, but `sys_info` has no EXP identity. No background UART `version` command runs. `DAL_EXP_UART_POLL=1` separately enables GUI JSON polling.
 
 Layout 2 appends two 16-byte PI records to table 12. Within each record, word 0 packs the phase/reason/configured status byte, sample validity, x and y (least significant byte first). Word 1 is the signed feedback temperature in centidegrees, word 2 identifies the accepted camera monitor sample, and word 3 holds its EXP tick in ms. Both records share the table boot ID and publication sequence. A fresh table may legitimately contain the same monitor sample across several polls.
 
@@ -67,7 +67,7 @@ not implement an unavailable command.
 
 ### EXP RPARAM over CAN/CSP
 
-The flight process owns periodic EXP CSP traffic. `02/0D` queues a printable ASCII payload such as `get 2 bme_mC`, `set 5 setpoint_mC 25000 25000 25000 25000`, `run pc_status`, or `refresh 0`. Its response is a little-endian U32 ticket. `02/0E` takes that U32 ticket and returns U8 state (`0` queued, `1` running, `2` done, `3` failed), little-endian U16 text length, then command output. Results are retained in a 16-entry ring; fetch them promptly. `refresh 0` rereads EXP identity table 0 and replaces its cache. `set` is limited to configuration table 5. Table 2 sensor values are read-only. Check the result state and text after every write; queue acceptance is not device acknowledgment. `lite-client` uses `can0` by default; `DAL_EXP_CSP_IF`, `DAL_EXP_CSP_NODE`, and `DAL_EXP_CSP_CLIENT` override the interface, node (default 11), and binary path. The worker accepts both sensor schema 5 and schema 6.
+The flight process owns periodic EXP CSP traffic. `02/0D` queues a printable ASCII payload such as `get 2 bme_mC`, `set 5 setpoint_mC 25000 25000 25000 25000`, `run delivery_status`, or `refresh 0`. Its response is a little-endian U32 ticket. `02/0E` takes that U32 ticket and returns U8 state (`0` queued, `1` running, `2` done, `3` failed), little-endian U16 text length, then command output. Results are retained in a 16-entry ring; fetch them promptly. `refresh 0` rereads EXP identity table 0 and replaces its cache. `set` is limited to configuration table 5. Table 2 sensor values are read-only. Check the result state and text after every write; queue acceptance is not device acknowledgment. `lite-client` uses `can0` by default; `DAL_EXP_CSP_IF`, `DAL_EXP_CSP_NODE`, and `DAL_EXP_CSP_CLIENT` override the interface, node (default 11), and binary path. The worker accepts both sensor schema 5 and schema 6.
 
 ### CSP transport failover
 
@@ -92,7 +92,7 @@ python3 -m pip install -r service/dal_obc_fsw/tool/pc_client/requirements.txt
 python3 service/dal_obc_fsw/tool/pc_client/bee_dal_repl.py /dev/ttyUSB0
 ```
 
-At `bee-dal>`, use `ping`, `tm_obc_get`, `pwr_stat OBC get`, `pwr_en OBC AI_power on`, `pwr_adj_cfg get`, `exp_tlm sensors`, or `exp_run pc_status`. The REPL also exposes `raw <type> <addr> [bytes...]` for an implemented address without a named REPL command. The flight dispatcher supports PC, thermal, fluidic, and motor ICD commands (`02/00`–`02/04`, `01/13`–`01/18`, `01/1A`–`01/1B`), but this PC REPL has **no named commands** for those families; a host application must encode their current payloads or use `raw` with the command register. `exp_run` sends EXP CLI text through the `02/0C` gateway.
+At `bee-dal>`, use `ping`, `tm_obc_get`, `pwr_stat OBC get`, `pwr_en OBC AI_power on`, `pwr_adj_cfg get`, `exp_tlm sensors`, or `exp_cfg delivery status`. The REPL also exposes `raw <type> <addr> [bytes...]` for an implemented address without a named REPL command. The flight dispatcher supports PC, thermal, fluidic, and motor ICD commands (`02/00`–`02/04`, `01/13`–`01/18`, `01/1A`–`01/1B`), but this PC REPL has **no named commands** for those families; a host application must encode their current payloads or use `raw` with the command register. `exp_run` sends EXP CLI text through the `02/0C` gateway.
 
 **Host-client gap:** `tool/pc_client/bee_dal_client/protocol.py` still defines `SYS_INFO_FMT = "<BB"`, and its `do_sys_info()` expects two bytes. The flight handler sends 96 bytes, so that REPL command currently reports an unexpected length; the OBC local console or an updated host decoder is needed for `sys_info`. This is a client decoding issue, not a missing flight handler.
 
@@ -121,7 +121,7 @@ dal_flight_console --json tm_obc_get
 dal_flight_console pwr_en OBC AI_power on
 dal_flight_console pwr_adj_cfg set 5000
 dal_flight_console exp_tlm sensors
-dal_flight_console exp_run pc_status
+dal_flight_console exp_cfg delivery status
 dal_flight_console dat_lst 0xFF
 dal_flight_console dat_sel 0 0 1024
 dal_flight_console dat_get 0

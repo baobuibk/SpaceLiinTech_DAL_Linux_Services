@@ -45,9 +45,6 @@ MISSING = {
 
 class IcdV12Audit(FswTestCase):
     exp_responder = ExpModel()
-    exp_responder.extra["cfg_json_pc"] = '{"schema":1,"configured":true}'
-    exp_responder.extra["pc_stop"] = "pc stop sent"
-    exp_responder.extra["pc_wire_stat"] = "PC_STAT 00"
 
     def ack(self, kind, addr, request=b"", length=None):
         tm = self.link.txrx(kind, addr, request, timeout=12)
@@ -88,14 +85,14 @@ class IcdV12Audit(FswTestCase):
         # Status fallbacks are populated by the real EXP UART polling worker.
         deadline = time.monotonic() + 10
         while not all(c in self.fsw.exp.commands for c in
-                      ("thm_wire_stat all", "fld_wire_stat", "pc_wire_stat")):
+                      ("thm_wire_stat all", "fld_wire_stat")):
             self.assertLess(time.monotonic(), deadline, "initial UART cache not populated")
             time.sleep(0.05)
         cases = [(0, 0, 4), (1, 0, 96), (1, 1, 4), (1, 2, 8),
                  (1, 3, 2), (1, 5, 8), (1, 0x10, 32), (1, 0x12, 6),
-                 (1, 0x13, 32), (1, 0x15, 8), (1, 0x16, 32),
-                 (1, 0x18, 16), (1, 0x19, 32), (1, 0x1b, 16), (2, 0, 1),
-                 (2, 1, 32), (4, 0, 57)]
+                 (1, 0x13, 32), (1, 0x15, 8),
+                 (1, 0x18, 16), (1, 0x19, 32), (1, 0x1b, 16),
+                 (4, 0, 57)]
         for kind, addr, length in cases:
             with self.subTest(kind=kind, addr=addr):
                 self.ack(kind, addr, length=length)
@@ -113,11 +110,13 @@ class IcdV12Audit(FswTestCase):
     def test_generic_ack_is_uptime_not_job_ticket(self):
         # Native actions; do not substitute DAL extension addresses 33/34/35.
         self.exp_responder.power.update(exp12v=True, sln_hd=True, motor=True)
+        self.exp_responder.act.pump_type = 1
+        self.exp_responder.extra["dose_stop"] = "OK dose stop requested; query dose_status"
         for kind, addr, req in ((1, 0x14, bytes([1,1])+bytes(6)),
                                 (1, 0x11, b"\x01\x01\x00\x01" + struct.pack("<I", 901)),
-                                (1, 0x17, bytes(8)),
+                                (1, 0x17, bytes([2, 1]) + bytes(6)),
                                 (1, 0x1a, b"\xa1\x01\x01" + bytes(5)),
-                                (2, 2, b"\x08" + bytes(7)), (3, 3, b"")):
+                                (2, 2, bytes([1, 1, 2]) + bytes(5)), (3, 3, b"")):
             with self.subTest(kind=kind, addr=addr):
                 before = float(open("/proc/uptime").read().split()[0])
                 p = self.ack(kind, addr, req, 4)

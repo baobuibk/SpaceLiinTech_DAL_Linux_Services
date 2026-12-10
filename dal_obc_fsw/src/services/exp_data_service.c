@@ -269,10 +269,11 @@ static void put_base36_7(char *out, uint64_t value)
 static int object_name(const descriptor_t *d, const char *folder, char name[20])
 {
     char db_path[680], path[680], stamp[11];
-    const char *prefix = d->type == 1 ? "LWL" : d->type == 2 ? "PC" :
+    if (d->type != 1 && d->type != 3) return -1;
+    const char *prefix = d->type == 1 ? "LWL" :
                          d->source == 0 ? "IR0" : "IR1";
     char legacy[20];
-    legacy[0] = d->type == 1 ? 'L' : d->type == 2 ? 'P' : d->source == 0 ? 'A' : 'B';
+    legacy[0] = d->type == 1 ? 'L' : d->source == 0 ? 'A' : 'B';
     put_base36_7(legacy + 1, ((uint64_t)d->boot << 4) | (d->encoding >> 4));
     put_base36_7(legacy + 8, ((uint64_t)d->object << 4) | (d->encoding & 15));
     memcpy(legacy + 15, ".bin", 5);
@@ -354,7 +355,7 @@ static int collect(const HkExpInventory *inventory)
         d.crc32 != inventory->crc32 || d.type != inventory->type ||
         d.source != inventory->source || d.encoding != inventory->encoding ||
         d.width != inventory->width || d.height != inventory->height ||
-        d.length == 0 || d.length > MAX_OBJECT || d.type < 1 || d.type > 3 ||
+        d.length == 0 || d.length > MAX_OBJECT || (d.type != 1 && d.type != 3) ||
         (d.type == 3 && d.source > 1)) {
         fprintf(stderr, "[EXP-DATA] descriptor invalid or differs from table 6: boot=%u object=%u length=%u CRC=%08X type=%u source=%u encoding=%u size=%ux%u reply=%.350s\n",
                 inventory->boot_id, inventory->object_id, inventory->length, inventory->crc32,

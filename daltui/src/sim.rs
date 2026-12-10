@@ -6,39 +6,6 @@ use crate::link::Mode;
 use crate::live::{default_target, Act, Live};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const PC_FIELDS: [&str; 16] = [
-    "duration",
-    "minflow",
-    "flow_action",
-    "pump_freq",
-    "pump_volt",
-    "volume",
-    "pump_on",
-    "pump_off",
-    "cycles",
-    "pump_off_settle",
-    "run_mode",
-    "max_pump_on",
-    "flow_check",
-    "flow_delay",
-    "fail_samples",
-    "pump_enable",
-];
-
-pub fn pc_field_index(id: &str) -> Option<usize> {
-    id.strip_prefix("exp.pc_")
-        .and_then(|name| PC_FIELDS.iter().position(|field| *field == name))
-}
-
-pub fn pc_field_allowed(target: usize, index: usize) -> bool {
-    let field = index + 1;
-    match target {
-        0 => matches!(field, 10..=12),
-        1 | 2 => matches!(field, 1..=6 | 13..=16),
-        3 => matches!(field, 2..=9 | 13..=14 | 16),
-        _ => false,
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Level {
@@ -313,6 +280,7 @@ pub struct PowerOffRequest {
 
 pub struct Exp {
     pub dose: crate::dose::Dose,
+    pub collect: crate::collect::Collect,
     pub flows: crate::flow::Flow,
     pub sensor_draft: [u8; 12],
     pub sensor_actual: Option<([u8; 12], [bool; 2])>,
@@ -403,48 +371,6 @@ pub struct Exp {
     pub burn_status_seen: [bool; 2],
     pub burn_left: f32,
     pub burn_count: u32,
-    pub pc_running: bool,
-    pub pc_progress: f32,
-    pub pc_runs: u32,
-    pub pc_activated: bool,
-    pub pc_state: String,
-    pub pc_error: String,
-    pub pc_case: usize,
-    pub pc_ground: usize,
-    pub pc_valves: [usize; 4],
-    pub pc_pulse: i32,
-    pub pc_route: usize,
-    pub pc_route_case: usize,
-    pub pc_route_valves: [bool; 4],
-    pub pc_manual_valves: [usize; 4],
-    pub pc_manual_edited: bool,
-    pub pc_manual_actual: u8,
-    pub pc_manual_valid: u8,
-    pub pc_flow_ch: usize,
-    pub pc_log_ms: i32,
-    pub pc_target: usize,
-    pub pc_fields: [[i32; 16]; 4],
-    pub pc_applied: [[Option<i32>; 16]; 4],
-    pub pc_dirty: [[bool; 16]; 4],
-    pub pc_apply_pending: usize,
-    pub pc_name_draft: String,
-    pub pc_name_applied: Option<String>,
-    pub pc_name_dirty: bool,
-    pub pc_field: usize,
-    pub pc_value: i32,
-    pub pc_minflow_milli: [i32; 3],
-    pub pc_flow_action: [usize; 3],
-    pub pc_flow_check: [bool; 3],
-    pub pc_flow_delay_ms: [i32; 3],
-    pub pc_fail_samples: [i32; 2],
-    pub pc_datalog: bool,
-    pub pc_resume: bool,
-    pub pc_detail: String,
-    pub pc_run_mode: String,
-    pub pc_profile_name: String,
-    pub pc_config_seen: bool,
-    pub pc_volume: String,
-    pub pc_remaining: String,
     pub faults: Vec<&'static str>,
 }
 
@@ -800,6 +726,7 @@ impl Sim {
         };
         let exp = Exp {
             dose: crate::dose::Dose::default(),
+            collect: crate::collect::Collect::default(),
             flows: crate::flow::Flow::default(),
             sensor_draft: [2, 3, 1, 2, 5, 3, 5, 3, 0, 0, 0, 0],
             sensor_actual: None,
@@ -936,70 +863,6 @@ impl Sim {
             burn_status_seen: [true; 2],
             burn_left: 0.0,
             burn_count: 0,
-            pc_running: false,
-            pc_progress: 0.0,
-            pc_runs: 0,
-            pc_activated: false,
-            pc_state: "STANDBY".into(),
-            pc_error: "NONE".into(),
-            pc_case: 0,
-            pc_ground: 0,
-            pc_valves: [0, 1, 2, 3],
-            pc_pulse: 20,
-            pc_route: 0,
-            pc_route_case: 0,
-            pc_route_valves: [false; 4],
-            pc_manual_valves: [0; 4],
-            pc_manual_edited: false,
-            pc_manual_actual: 0,
-            pc_manual_valid: 0,
-            pc_flow_ch: 0,
-            pc_log_ms: 1000,
-            pc_target: 1,
-            pc_fields: {
-                let mut fields = [[0; 16]; 4];
-                fields[0][9] = 500;
-                fields[0][11] = 60_000;
-                for profile in fields.iter_mut().skip(1) {
-                    profile[1] = 10_000;
-                    profile[2] = 2;
-                    profile[3] = 200;
-                    profile[4] = 100;
-                    profile[5] = 1_000_000;
-                    profile[12] = 1;
-                    profile[13] = 500;
-                    profile[15] = 1;
-                }
-                fields[1][14] = 1;
-                fields[2][14] = 1;
-                fields[1][0] = 5_000;
-                fields[2][0] = 120_000;
-                fields[3][6] = 15_000;
-                fields[3][7] = 15_000;
-                fields[3][8] = 2;
-                fields
-            },
-            pc_applied: [[None; 16]; 4],
-            pc_dirty: [[false; 16]; 4],
-            pc_apply_pending: 0,
-            pc_name_draft: "default".into(),
-            pc_name_applied: None,
-            pc_name_dirty: false,
-            pc_field: 0,
-            pc_value: 15000,
-            pc_minflow_milli: [10000; 3],
-            pc_flow_action: [2; 3],
-            pc_flow_check: [true; 3],
-            pc_flow_delay_ms: [500; 3],
-            pc_fail_samples: [1; 2],
-            pc_datalog: false,
-            pc_resume: false,
-            pc_detail: String::new(),
-            pc_run_mode: "TIME".into(),
-            pc_profile_name: "default".into(),
-            pc_config_seen: true,
-            pc_volume: "n/a".into(),
-            pc_remaining: "n/a".into(),
             faults: Vec::new(),
         };
         let pdu = Pdu {
@@ -1356,25 +1219,6 @@ impl Sim {
                 }
             }
 
-            // PC experiment.
-            if e.pc_running {
-                if !(e.exp12v && e.sln) {
-                    e.pc_running = false;
-                    logs.push((Level::Err, "PC experiment aborted: rail lost".into()));
-                } else {
-                    e.pc_progress += dt as f32 / 60.0 * 100.0;
-                    if e.pc_progress >= 100.0 {
-                        e.pc_progress = 100.0;
-                        e.pc_running = false;
-                        e.pc_state = "STANDBY".into();
-                        e.pc_runs += 1;
-                        logs.push((
-                            Level::Ok,
-                            format!("PC experiment finished (run {})", e.pc_runs),
-                        ));
-                    }
-                }
-            }
 
             // Rails (PAC1934: 12V_MOTOR, 12V_EXP, 5V_EXP, 5V_SLN_HD).
             let moving = e.motors.iter().filter(|m| m.running).count() as i32;
@@ -1473,24 +1317,6 @@ impl Sim {
 
     // ── control surface ──────────────────────────────────────────────────────
 
-    fn stage_pc_field(&mut self, index: usize, value: i32) {
-        let target = self.exp.pc_target;
-        if !pc_field_allowed(target, index) {
-            return;
-        }
-        if self.exp.pc_fields[target][index] != value {
-            self.exp.pc_fields[target][index] = value;
-            self.exp.pc_dirty[target][index] = self.exp.pc_applied[target][index] != Some(value);
-        }
-    }
-
-    pub fn stage_pc_name(&mut self, value: String) {
-        if self.exp.pc_target != 0 {
-            return;
-        }
-        self.exp.pc_name_dirty = self.exp.pc_name_applied.as_ref() != Some(&value);
-        self.exp.pc_name_draft = value;
-    }
 
     pub fn value(&self, id: &str) -> Val {
         if let Some(v) = self.lev.value(id) { return v; }
@@ -1500,8 +1326,12 @@ impl Sim {
         if id == "exp.flow_mode" {
             return Val::Idx(self.exp.flows.mode_draft[self.exp.flows.selected]);
         }
+        if let Some(i) = crate::collect::field(id) {
+            let value = self.exp.collect.draft[i];
+            return if i < 4 { Val::Idx(value as usize) } else { Val::Num(value) };
+        }
         if let Some(i) = crate::dose::field(id) {
-            return if i < 5 {
+            return if i < 5 || i == 12 {
                 Val::Idx(self.exp.dose.draft[i] as usize)
             } else {
                 Val::Num(self.exp.dose.draft[i])
@@ -1537,17 +1367,6 @@ impl Sim {
             };
         }
         let (o, e, p) = (&self.obc, &self.exp, &self.pdu);
-        if let Some(i) = pc_field_index(id) {
-            if !pc_field_allowed(e.pc_target, i) {
-                return Val::None;
-            }
-            let v = e.pc_fields[e.pc_target][i];
-            return match i {
-                2 | 10 => Val::Idx(v.max(0) as usize),
-                12 | 15 => Val::Bool(v != 0),
-                _ => Val::Num(v),
-            };
-        }
         match id {
             "obc.ai_efuse" => Val::Bool(o.ai_efuse),
             "obc.fpga_power" if !o.fpga_power_known => Val::None,
@@ -1560,34 +1379,6 @@ impl Sim {
             "obc.usb_exposure" => Val::Num(o.usb_exposure[o.usb_sel]),
             "obc.usb_focus" => Val::Num(o.usb_focus[o.usb_sel]),
             "obc.led_pwm" => Val::Num(o.usb_led_pwm[o.usb_sel]),
-            "exp.pc_v1" | "exp.pc_v2" | "exp.pc_v3" | "exp.pc_v4" => {
-                Val::Idx(e.pc_valves[idx(id) - 1])
-            }
-            "exp.pc_pulse" => Val::Num(e.pc_pulse),
-            "exp.pc_route" => Val::Idx(e.pc_route),
-            "exp.pc_route_case" => Val::Idx(e.pc_route_case),
-            "exp.pc_rv1" | "exp.pc_rv2" | "exp.pc_rv3" | "exp.pc_rv4" => {
-                Val::Bool(e.pc_route_valves[idx(id) - 1])
-            }
-            "exp.pc_manual_v1" | "exp.pc_manual_v2" | "exp.pc_manual_v3" | "exp.pc_manual_v4" => {
-                Val::Idx(e.pc_manual_valves[idx(id) - 1])
-            }
-            "exp.pc_flow_ch" => Val::Idx(e.pc_flow_ch),
-            "exp.pc_log_ms" => Val::Num(e.pc_log_ms),
-            "exp.pc_target" => Val::Idx(e.pc_target),
-            "exp.pc_field" => Val::Idx(e.pc_field),
-            "exp.pc_value" => Val::Num(e.pc_value),
-            "exp.pc_minflow" if e.pc_target > 0 => Val::Num(e.pc_minflow_milli[e.pc_target - 1]),
-            "exp.pc_flow_action" if e.pc_target > 0 => Val::Idx(e.pc_flow_action[e.pc_target - 1]),
-            "exp.pc_flow_check" if e.pc_target > 0 => Val::Bool(e.pc_flow_check[e.pc_target - 1]),
-            "exp.pc_flow_delay" if e.pc_target > 0 => Val::Num(e.pc_flow_delay_ms[e.pc_target - 1]),
-            "exp.pc_fail_samples" if (1..=2).contains(&e.pc_target) => {
-                Val::Num(e.pc_fail_samples[e.pc_target - 1])
-            }
-            "exp.pc_case" => Val::Idx(e.pc_case),
-            "exp.pc_ground" => Val::Idx(e.pc_ground),
-            "exp.pc_datalog" => Val::Bool(e.pc_datalog),
-            "exp.pc_resume" => Val::Bool(e.pc_resume),
             "exp.sln" => Val::Bool(e.sln),
             "exp.motor" => Val::Bool(e.motor),
             "exp.exp12v" => Val::Bool(e.exp12v),
@@ -1688,7 +1479,6 @@ impl Sim {
             && (e.heater.iter().any(|&d| d > 0)
                 || e.ht_running.iter().any(|&v| v)
                 || e.ir.iter().any(|&v| v)
-                || e.pc_running
                 || e.camera.iter().any(|c| {
                     c.pi_status
                         .as_ref()
@@ -1697,7 +1487,7 @@ impl Sim {
         {
             owned |= 1;
         }
-        if e.sln && (e.u11.en || e.u15.en || e.pc_running) {
+        if e.sln && (e.u11.en || e.u15.en) {
             owned |= 2;
         }
         if e.motor
@@ -1781,11 +1571,6 @@ impl Sim {
             e.burn_active_wire = None;
             e.burn_state = "IDLE".into();
         }
-        if request.mask & 3 != 0 && e.pc_running {
-            e.pc_running = false;
-            e.pc_state = "ERROR".into();
-            e.pc_error = "FORCED_OFF".into();
-        }
         self.log(
             Sub::Exp,
             Level::Warn,
@@ -1795,10 +1580,6 @@ impl Sim {
 
     pub fn set_bool(&mut self, id: &str, on: bool) {
         if self.live.mode != Mode::Sim && self.live_action(id, Act::Bool(on)) {
-            return;
-        }
-        if let Some(i) = pc_field_index(id) {
-            self.stage_pc_field(i, on as i32);
             return;
         }
         let power_mask = match id {
@@ -1848,21 +1629,13 @@ impl Sim {
                     format!("MIPI camera {} power {state}", c + 1),
                 );
             }
-            "exp.pc_rv1" | "exp.pc_rv2" | "exp.pc_rv3" | "exp.pc_rv4" => {
-                self.exp.pc_route_valves[idx(id) - 1] = on
-            }
-            "exp.pc_flow_check" if self.exp.pc_target > 0 => {
-                self.exp.pc_flow_check[self.exp.pc_target - 1] = on
-            }
             "exp.ht_resume_boot" => return self.exp.ht_profile[self.exp.ht_sel].resume_boot = on,
-            "exp.pc_datalog" => self.exp.pc_datalog = on,
-            "exp.pc_resume" => self.exp.pc_resume = on,
             "exp.sln" => {
-                if !on && (self.exp.u11.en || self.exp.u15.en || self.exp.pc_running) {
+                if !on && (self.exp.u11.en || self.exp.u15.en ) {
                     return self.log(
                         Sub::Exp,
                         Level::Warn,
-                        "SLN / HD OFF refused: pumps or PC experiment own the rail",
+                        "SLN / HD OFF refused: pumps own the rail",
                     );
                 }
                 self.exp.sln = on;
@@ -1894,12 +1667,12 @@ impl Sim {
                 if !on
                     && (self.exp.heater.iter().any(|&d| d > 0)
                         || self.exp.ir.iter().any(|&b| b)
-                        || self.exp.pc_running)
+                        )
                 {
                     return self.log(
                         Sub::Exp,
                         Level::Warn,
-                        "EXP 12 V OFF refused: heaters, IR LEDs or PC experiment own the rail",
+                        "EXP 12 V OFF refused: heaters, IR LEDs  own the rail",
                     );
                 }
                 self.exp.exp12v = on;
@@ -2011,6 +1784,10 @@ impl Sim {
 
     pub fn set_num(&mut self, id: &str, v: i32) {
         if self.lev.edit(id, v as i64) { return; }
+        if let Some(i) = crate::collect::field(id) {
+            self.exp.collect.draft[i] = v;
+            return;
+        }
         if let Some(i) = crate::dose::field(id) {
             self.exp.dose.draft[i] = v;
             return;
@@ -2067,10 +1844,6 @@ impl Sim {
             }
             return;
         }
-        if let Some(i) = pc_field_index(id) {
-            self.stage_pc_field(i, v);
-            return;
-        }
         let sub = sub_of(id);
         if !self.reachable(sub) {
             self.log(sub, Level::Err, format!("{id}: no link to {}", sub.name()));
@@ -2116,18 +1889,6 @@ impl Sim {
             "exp.u11_volt" => return self.exp.u11.volt_staged = v,
             "exp.u15_freq" => return self.exp.u15.freq_staged = v,
             "exp.u15_volt" => return self.exp.u15.volt_staged = v,
-            "exp.pc_pulse" => return self.exp.pc_pulse = v,
-            "exp.pc_log_ms" => return self.exp.pc_log_ms = v,
-            "exp.pc_value" => return self.exp.pc_value = v,
-            "exp.pc_minflow" if self.exp.pc_target > 0 => {
-                return self.exp.pc_minflow_milli[self.exp.pc_target - 1] = v
-            }
-            "exp.pc_flow_delay" if self.exp.pc_target > 0 => {
-                return self.exp.pc_flow_delay_ms[self.exp.pc_target - 1] = v
-            }
-            "exp.pc_fail_samples" if (1..=2).contains(&self.exp.pc_target) => {
-                return self.exp.pc_fail_samples[self.exp.pc_target - 1] = v
-            }
             "exp.msps" => return self.exp.msps = v,
             "exp.msteps" => return self.exp.move_steps[self.exp.mc] = v,
             "exp.mmax_sps" => return self.exp.motor_max_sps[self.exp.mc] = v,
@@ -2172,6 +1933,10 @@ impl Sim {
             self.exp.flows.mode_draft[self.exp.flows.selected] = v.min(1);
             return;
         }
+        if let Some(i) = crate::collect::field(id) {
+            self.exp.collect.draft[i] = v.min(3) as i32;
+            return;
+        }
         if let Some(i) = crate::dose::field(id) {
             self.exp.dose.draft[i] = v as i32;
             return;
@@ -2183,10 +1948,6 @@ impl Sim {
         if let Some(i) = crate::controls::sensor_field(id) {
             let v = if i < 3 { v + 1 } else { v };
             self.exp.sensor_draft[i] = v.min([5, 5, 5, 7, 7, 3, 7, 4, 7, 63, 63, 3][i]) as u8;
-            return;
-        }
-        if let Some(i) = pc_field_index(id) {
-            self.stage_pc_field(i, v as i32);
             return;
         }
         if self.live.mode != Mode::Sim && id == "pdu.mode" {
@@ -2215,23 +1976,6 @@ impl Sim {
                 }
             }
             "obc.mipi_sel" => self.obc.mipi_sel = v,
-            "exp.pc_v1" | "exp.pc_v2" | "exp.pc_v3" | "exp.pc_v4" => {
-                self.exp.pc_valves[idx(id) - 1] = v.min(3)
-            }
-            "exp.pc_manual_v1" | "exp.pc_manual_v2" | "exp.pc_manual_v3" | "exp.pc_manual_v4" => {
-                self.exp.pc_manual_valves[idx(id) - 1] = v.min(1);
-                self.exp.pc_manual_edited = true;
-            }
-            "exp.pc_flow_ch" => self.exp.pc_flow_ch = v.min(1),
-            "exp.pc_route" => self.exp.pc_route = v.min(4),
-            "exp.pc_route_case" => self.exp.pc_route_case = v.min(3),
-            "exp.pc_target" => self.exp.pc_target = v.min(3),
-            "exp.pc_field" => self.exp.pc_field = v.min(15),
-            "exp.pc_flow_action" if self.exp.pc_target > 0 => {
-                self.exp.pc_flow_action[self.exp.pc_target - 1] = v.min(2)
-            }
-            "exp.pc_case" => self.exp.pc_case = v.min(2),
-            "exp.pc_ground" => self.exp.pc_ground = v.min(3),
             "exp.ht_sel" | "exp.ht_profile_sel" => {
                 self.exp.ht_sel = v.min(3);
             }
@@ -2285,6 +2029,10 @@ impl Sim {
     }
 
     pub fn run(&mut self, id: &str) {
+        if self.live.mode == Mode::Sim && id.starts_with("exp.collect_") {
+            self.exp.collect.message = "Connect Console or RS-422 to use EXP Collect".into();
+            return;
+        }
         if self.live.mode == Mode::Sim && matches!(id, "obc.lev_cal_get" | "obc.lev_cal_set") {
             let result = self.lev.command(if id == "obc.lev_cal_get" { "cal_get" } else { "cal_set" }).and_then(|cmd| {
                 let mut reply = vec![0;130];
@@ -2317,11 +2065,11 @@ impl Sim {
         }
         if id.starts_with("exp.dose_") && self.live.mode == Mode::Sim {
             self.exp.dose.message =
-                "Connect Console or RS-422 to configure or run the EXP dosing task".into();
+                "Connect Console or RS-422 to configure or run the EXP delivery task".into();
             self.log(
                 Sub::Exp,
                 Level::Info,
-                "Dosing requires a live EXP connection",
+                "Delivery requires a live EXP connection",
             );
             return;
         }
@@ -2330,7 +2078,7 @@ impl Sim {
             self.log(
                 Sub::Exp,
                 Level::Info,
-                "Dosing requires a live EXP connection",
+                "Delivery requires a live EXP connection",
             );
             return;
         }
@@ -3313,199 +3061,6 @@ impl Sim {
                 self.exp.burn_last[self.exp.burn_sel] = "IN_PROGRESS".into();
                 self.log(Sub::Exp, Level::Warn, "burn_fire: burn wire FIRING");
             }
-            "exp.pc_map_apply" => {
-                let v = self.exp.pc_valves;
-                if (0..4).any(|i| (i + 1..4).any(|j| v[i] == v[j])) {
-                    return self.log(
-                        Sub::Exp,
-                        Level::Warn,
-                        "PC valve map refused: duplicate channel",
-                    );
-                }
-                self.log(Sub::Exp, Level::Ok, format!("PC valve map applied: {v:?}"));
-            }
-            "exp.pc_manual_valves_apply" => {
-                if !self.exp.pc_activated
-                    || !matches!(self.exp.pc_state.as_str(), "STANDBY" | "ONGROUND")
-                    || self.exp.u11.en
-                {
-                    return self.log(
-                        Sub::Exp,
-                        Level::Warn,
-                        "manual valves require PC activated in STANDBY/ONGROUND with pump OFF",
-                    );
-                }
-                let mask = self
-                    .exp
-                    .pc_manual_valves
-                    .iter()
-                    .enumerate()
-                    .fold(0u8, |bits, (i, &v)| bits | ((v as u8) << i));
-                self.exp.pc_manual_actual = mask;
-                self.exp.pc_manual_valid = 0x0f;
-                self.exp.pc_manual_edited = false;
-                self.exp.pc_state = "ONGROUND".into();
-                self.log(
-                    Sub::Exp,
-                    Level::Ok,
-                    format!("manual valves V1–V4 mask=0x{mask:X}"),
-                );
-            }
-            "exp.pc_manual_pump_init" => {
-                if self.exp.pc_activated || !self.exp.sln || !self.exp.u11.ptype_configured {
-                    return self.log(
-                        Sub::Exp,
-                        Level::Warn,
-                        "manual U11 init requires PC deactivated, SLN/HD ON and pump type selected",
-                    );
-                }
-                self.exp.u11.inited = true;
-                self.log(Sub::Exp, Level::Ok, "manual U11 initialized");
-            }
-            "exp.pc_manual_pump_freq_set"
-            | "exp.pc_manual_pump_volt_set"
-            | "exp.pc_manual_pump_on"
-            | "exp.pc_manual_pump_off" => {
-                if self.exp.pc_activated
-                    || !self.exp.sln
-                    || (!self.exp.u11.inited && id != "exp.pc_manual_pump_off")
-                {
-                    return self.log(
-                        Sub::Exp,
-                        Level::Warn,
-                        "manual U11 requires PC deactivated, SLN/HD ON and U11 initialized",
-                    );
-                }
-                match id {
-                    "exp.pc_manual_pump_freq_set" => self.exp.u11.freq = self.exp.u11.freq_staged,
-                    "exp.pc_manual_pump_volt_set" => self.exp.u11.volt = self.exp.u11.volt_staged,
-                    "exp.pc_manual_pump_on" => self.exp.u11.en = true,
-                    _ => self.exp.u11.en = false,
-                }
-                self.log(
-                    Sub::Exp,
-                    Level::Ok,
-                    format!(
-                        "manual U11: {} Hz {} Vpp {}",
-                        self.exp.u11.freq,
-                        self.exp.u11.volt,
-                        if self.exp.u11.en { "ON" } else { "OFF" }
-                    ),
-                );
-            }
-            "exp.pc_manual_pump_status" => self.log(
-                Sub::Exp,
-                Level::Info,
-                format!(
-                    "U11: {} Hz {} Vpp {}",
-                    self.exp.u11.freq,
-                    self.exp.u11.volt,
-                    if self.exp.u11.en { "ON" } else { "OFF" }
-                ),
-            ),
-            "exp.pc_profile_apply" => {
-                if self.exp.pc_state != "STANDBY" {
-                    return self.log(Sub::Exp, Level::Warn, "stop PC before changing profile");
-                }
-                let target = self.exp.pc_target;
-                let mut changed = 0;
-                for i in 0..16 {
-                    if self.exp.pc_dirty[target][i] && pc_field_allowed(target, i) {
-                        self.exp.pc_applied[target][i] = Some(self.exp.pc_fields[target][i]);
-                        self.exp.pc_dirty[target][i] = false;
-                        changed += 1;
-                    }
-                }
-                if target == 0 && self.exp.pc_name_dirty {
-                    self.exp.pc_name_applied = Some(self.exp.pc_name_draft.clone());
-                    self.exp.pc_profile_name = self.exp.pc_name_draft.clone();
-                    self.exp.pc_name_dirty = false;
-                    changed += 1;
-                }
-                self.log(
-                    Sub::Exp,
-                    Level::Ok,
-                    format!("PC profile: {changed} changed fields applied (simulated)"),
-                );
-            }
-            "exp.pc_pulse_apply"
-            | "exp.pc_route_apply"
-            | "exp.pc_flow_apply"
-            | "exp.pc_log_ms_apply"
-            | "exp.pc_flow_policy_apply"
-            | "exp.pc_profile_read" => {
-                self.log(Sub::Exp, Level::Ok, format!("{id}: simulated PC setting"))
-            }
-            "exp.pc_status" => self.log(
-                Sub::Exp,
-                Level::Info,
-                format!(
-                    "PC {} activated={} error={}",
-                    self.exp.pc_state, self.exp.pc_activated, self.exp.pc_error
-                ),
-            ),
-            "exp.pc_activate" => {
-                if !self.exp.u11.ptype_configured {
-                    return self.log(
-                        Sub::Exp,
-                        Level::Warn,
-                        "Select the U11 pump driver and press Set type before PC Activate",
-                    );
-                }
-                self.exp.pc_activated = true;
-                self.exp.sln = true;
-                self.exp.pc_state = "STANDBY".into();
-                self.log(Sub::Exp, Level::Ok, "PC activated; STANDBY");
-            }
-            "exp.pc_deactivate" => {
-                if self.exp.pc_state != "STANDBY" {
-                    return self.log(Sub::Exp, Level::Warn, "PC must be in STANDBY to deactivate");
-                }
-                self.exp.pc_activated = false;
-                self.exp.sln = false;
-                self.exp.u11.en = false;
-                self.exp.u11.inited = false;
-                self.log(Sub::Exp, Level::Ok, "PC deactivated");
-            }
-            "exp.pc_test" | "exp.pc_replace" | "exp.pc_circulate" => {
-                if !self.exp.pc_activated || self.exp.pc_state != "STANDBY" {
-                    return self.log(
-                        Sub::Exp,
-                        Level::Warn,
-                        "PC run refused: activate and enter STANDBY first",
-                    );
-                }
-                self.exp.pc_state = match id {
-                    "exp.pc_test" => "TEST",
-                    "exp.pc_replace" => "REPLACE",
-                    _ => "CIRCULATION",
-                }
-                .into();
-                self.exp.pc_running = true;
-                self.exp.pc_progress = 0.0;
-                self.log(
-                    Sub::Exp,
-                    Level::Ok,
-                    format!(
-                        "{} started, case {}",
-                        self.exp.pc_state,
-                        ["both", "A", "B"][self.exp.pc_case]
-                    ),
-                );
-            }
-            "exp.pc_ground_apply" => {
-                if !self.exp.pc_activated {
-                    return self.log(Sub::Exp, Level::Warn, "activate PC first");
-                }
-                self.exp.pc_state = "ONGROUND".into();
-                self.log(Sub::Exp, Level::Ok, "PC ONGROUND route selected");
-            }
-            "exp.pc_stop" | "exp.pc_standby" | "exp.pc_reset_error" => {
-                self.exp.pc_running = false;
-                self.exp.pc_state = "STANDBY".into();
-                self.exp.pc_error = "NONE".into();
-                self.log(Sub::Exp, Level::Ok, "PC STANDBY");
-            }
             "exp.reset" => {
                 let e = &mut self.exp;
                 e.power_off_request = None;
@@ -3547,7 +3102,6 @@ impl Sim {
                 e.burn_left = 0.0;
                 e.burn_state = "IDLE".into();
                 e.burn_active_wire = None;
-                e.pc_running = false;
                 e.uptime = 0.0;
                 self.log(
                     Sub::Exp,

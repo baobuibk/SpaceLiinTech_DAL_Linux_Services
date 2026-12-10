@@ -106,7 +106,6 @@ ICD_ROWS = """\
 0x0020 thm_stat U8 10 20 30 40 50 60
 0x0026 fld_stat U8 1 2 0 0 0 0 0 0 0 0 0 0 0 0 0 0
 0x0036 rba_stat U8 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0
-0x0046 pc_stat U8 1
 0x0047 build_id STR "20261101abc"
 """
 

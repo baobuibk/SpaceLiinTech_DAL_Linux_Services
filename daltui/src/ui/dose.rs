@@ -21,6 +21,8 @@ pub fn draw(f: &mut Frame, st: &State, area: Rect) {
                 pump(a[2]),
                 pump(a[3])
             )),
+            Line::from(format!("Pump 4 (air pump): {}",
+                if a[12] < 0 { "not reported".into() } else { pump(a[12]) })),
             Line::from(format!("Flow sensor: {}", a[4] + 1)),
             heading("Process parameters"),
             Line::from(format!("Vprime: {} uL   Vdrop: {} uL", a[7], a[8])),
@@ -127,7 +129,7 @@ pub fn draw(f: &mut Frame, st: &State, area: Rect) {
             .wrap(Wrap { trim: false })
             .block(
                 Block::default()
-                    .title(" DOSING — MCU STATUS ")
+                    .title(" DELIVERY — MCU STATUS ")
                     .border_style(Style::default().fg(Color::LightBlue))
                     .borders(Borders::ALL),
             ),

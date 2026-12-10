@@ -113,7 +113,6 @@ pub(crate) fn download_folder(kind: u8, name: &str) -> Option<&'static str> {
             match (kind, prefix, ext) {
                 (1, "IR0" | "IR1", "bin") => return Some("images/exp"),
                 (2, "LWL", "bin") => return Some("logs/lwl"),
-                (2, "PC", "bin") => return Some("logs/pc"),
                 (1, _, "raw" | "png") if matches!(prefix.as_bytes(), [b'M', b'0'..=b'1', b'0'..=b'3']) =>
                     return Some("images/mipi"),
                 _ => {}
@@ -129,7 +128,6 @@ pub(crate) fn download_folder(kind: u8, name: &str) -> Option<&'static str> {
         return match (kind, bytes[0]) {
             (1, b'A' | b'B') => Some("images/exp"),
             (2, b'L') => Some("logs/lwl"),
-            (2, b'P') => Some("logs/pc"),
             _ => None,
         };
     }
@@ -298,7 +296,7 @@ impl Transfer {
                 (kind, folder),
                 (0, "logs/hk" | "self_test")
                     | (1, "images/exp" | "images/usb" | "images/mipi" | "self_test")
-                    | (2, "logs/lwl" | "logs/pc")
+                    | (2, "logs/lwl")
             )
         {
             return Err("Download path does not match selected file/category".into());
@@ -673,12 +671,10 @@ mod download_tests {
             (1, "images/mipi", "M12_1203143522.png"),
             (1, "images/mipi", "M12_1203143522A.raw"),
             (2, "logs/lwl", "LWL_1203143522.bin"),
-            (2, "logs/pc", "PC_1203143522A.bin"),
             (1, "images/exp", "B0000040000007M.bin"),
             (1, "images/usb", "USB0_4294967295.jpg"),
             (1, "images/mipi", "M12_000003.png"),
             (2, "logs/lwl", "L0000040000007K.bin"),
-            (2, "logs/pc", "P0000040000007K.bin"),
         ] {
             let (mut t, root) = transfer(b"abc", 3);
             t.output = None;

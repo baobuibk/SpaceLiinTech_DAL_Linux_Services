@@ -34,6 +34,7 @@ typedef struct {
     uint32_t ticket;
     exp_csp_op_t op;
     unsigned table;
+    time_t expires;
     char field[96];
     char value[128];
 } request_t;
@@ -41,6 +42,7 @@ typedef struct {
 typedef struct {
     uint32_t ticket;
     exp_csp_state_t state;
+    exp_csp_op_t op;
     char output[RESULT_TEXT];
 } result_t;
 
@@ -302,14 +304,14 @@ static bool icd_fresh_locked(unsigned group)
 
 int exp_csp_icd_status(unsigned group, uint8_t *output, size_t output_size)
 {
-    static const size_t sizes[] = {6, 16, 16, 1};
-    if (group >= 4 || !output || output_size < sizes[group]) return -1;
+    static const size_t sizes[] = {6, 16, 16};
+    if (group >= 3 || !output || output_size < sizes[group]) return -1;
     pthread_mutex_lock(&lock);
     bool fresh = icd_fresh_locked(group);
     if (fresh) {
         const uint8_t *data = group == 0 ? icd_status.thm_stat :
             group == 1 ? icd_status.fld_stat :
-            group == 2 ? icd_status.rba_stat : &icd_status.pc_stat;
+            icd_status.rba_stat;
         memcpy(output, data, sizes[group]);
     }
     pthread_mutex_unlock(&lock);
@@ -424,8 +426,8 @@ static void publish_icd(const HkExpIcdStatus *d)
         for (unsigned i=0;i<16;i++) append(json,sizeof(json),&used,"%s%u",i?",":"",d->fld_stat[i]);
         append(json,sizeof(json),&used,"],\"rba_stat\":[");
         for (unsigned i=0;i<16;i++) append(json,sizeof(json),&used,"%s%u",i?",":"",d->rba_stat[i]);
-        append(json,sizeof(json),&used,"],\"pc_stat\":%u,\"build_id\":\"%s\"}",
-               d->pc_stat,d->build_id);
+        append(json,sizeof(json),&used,"],\"build_id\":\"%s\"}",
+               d->build_id);
     }
     pthread_mutex_lock(&lock);
     icd_poll_ok = d != NULL && used < sizeof(json);
@@ -622,11 +624,136 @@ static void append_flow_csv(HkCsv *csv, const HkExpSensors *data, time_t now)
     if (used < sizeof(row)) hk_csv_append(csv, header, now, row);
 }
 
+/* Match complete lines: the CLI response can be surrounded by echo and
+ * client diagnostics. Never treat a zero client exit alone as acceptance. */
+static bool collect_line(const char *reply, const char *expected)
+{
+    size_t len = strlen(expected);
+    for (const char *p = reply; *p; p += strcspn(p, "\r\n")) {
+        while (*p == '\r' || *p == '\n') p++;
+        if (strcspn(p, "\r\n") == len && !strncmp(p, expected, len)) return true;
+    }
+    return false;
+}
+
+static bool collect_status(const HkCanCfg *link, char *status, size_t size)
+{
+    char reply[RESULT_TEXT] = {0};
+    if (hk_can_run(link, node_addr, "collect_status", reply, sizeof(reply))) return false;
+    for (const char *p = reply; *p; p += strcspn(p, "\r\n")) {
+        while (*p == '\r' || *p == '\n') p++;
+        char phase[24], error[24];
+        int n = 0;
+        if (sscanf(p, "collect state=%23[A-Z0-9_] error=%23[A-Z0-9_]%n",
+                   phase, error, &n) == 2 && n > 0 && strcspn(p, "\r\n") == (size_t)n) {
+            snprintf(status, size, "state=%s error=%s", phase, error);
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool collect_values(const char *text, unsigned v[7], int *count)
+{
+    return sscanf(text, "%1u %1u %1u %1u %3u %3u %5u%n",
+                  &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], count) == 7 &&
+           v[0] >= 1 && v[0] <= 4 && v[1] >= 1 && v[1] <= 4 && v[0] != v[1] &&
+           v[2] >= 1 && v[2] <= 4 && v[3] >= 1 && v[3] <= 4 && v[2] != v[3] &&
+           ((v[4] == 0 && v[5] == 0) ||
+            (v[4] >= 50 && v[4] <= 800 && v[5] >= 1 && v[5] <= 250)) && v[6] <= 86400;
+}
+
+static int collect_config(const HkCanCfg *link, const char *name, const request_t *req,
+                          char *output, size_t size)
+{
+    bool setting = !strcmp(req->field, "collect_config_set");
+    char command[sizeof(req->field) + sizeof(req->value) + 1], reply[RESULT_TEXT] = {0};
+    snprintf(command, sizeof(command), "%s%s%s", req->field,
+             setting ? " " : "", setting ? req->value : "");
+    int rc = hk_can_run(link, node_addr, command, reply, sizeof(reply));
+    if (!rc) {
+        const char *prefix = "collect config=";
+        size_t len = strlen(prefix);
+        for (const char *p = reply; *p; p += strcspn(p, "\r\n")) {
+            while (*p == '\r' || *p == '\n') p++;
+            unsigned v[7];
+            int count = 0;
+            if (strncmp(p, prefix, len) || !collect_values(p + len, v, &count) ||
+                strcspn(p + len, "\r\n") != (size_t)count)
+                continue;
+            char values[64];
+            snprintf(values, sizeof(values), "%u %u %u %u %u %u %u",
+                     v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+            if (setting && strcmp(values, req->value)) break;
+            snprintf(output, size, "%s config=%s", name, values);
+            return 0;
+        }
+    }
+    if (collect_line(reply, "ERROR collect BUSY"))
+        snprintf(output, size, "%s EXP refused: BUSY", name);
+    else if (collect_line(reply, "ERROR collect NOT_READY"))
+        snprintf(output, size, "%s EXP refused: NOT_READY", name);
+    else if (collect_line(reply, "ERROR collect INVALID"))
+        snprintf(output, size, "%s EXP refused: INVALID", name);
+    else
+        snprintf(output, size, "%s config unconfirmed; check EXP firmware and read configuration", name);
+    return -1;
+}
+
+static int process_collect(const request_t *req, char *output, size_t size)
+{
+    char status[80];
+    const HkCanCfg *link = &cfg_can;
+    const char *name = "CAN";
+    if (monotonic_seconds() >= req->expires) {
+        snprintf(output, size, "Request expired before dispatch");
+        return -1;
+    }
+    if (!collect_status(link, status, sizeof(status))) {
+        link = &cfg_rs485;
+        name = "RS485";
+        if (!rs485_enabled || monotonic_seconds() >= req->expires ||
+            !collect_status(link, status, sizeof(status))) {
+            snprintf(output, size, "No Collect response on %s; check link and EXP firmware",
+                     rs485_enabled ? "CAN/RS485" : "CAN");
+            return -1;
+        }
+    }
+    if (!strcmp(req->field, "collect_status")) {
+        snprintf(output, size, "%s %s", name, status);
+        return 0;
+    }
+    if (monotonic_seconds() >= req->expires) {
+        snprintf(output, size, "%s request expired before control was sent", name);
+        return -1;
+    }
+
+    if (!strcmp(req->field, "collect_config_get") || !strcmp(req->field, "collect_config_set"))
+        return collect_config(link, name, req, output, size);
+
+    /* Once dispatched, a timeout is ambiguous. Do not send a second control
+     * over the other link. The next status request can use either link. */
+    char reply[RESULT_TEXT] = {0};
+    int rc = hk_can_run(link, node_addr, req->field, reply, sizeof(reply));
+    if (collect_line(reply, "ERROR collect BUSY"))
+        snprintf(output, size, "%s EXP refused: BUSY", name);
+    else if (collect_line(reply, "ERROR collect NOT_READY"))
+        snprintf(output, size, "%s EXP refused: NOT_READY", name);
+    else if (!rc && collect_line(reply, "OK collect request accepted")) {
+        snprintf(output, size, "%s request accepted; read status to verify", name);
+        return 0;
+    } else
+        snprintf(output, size, "%s outcome unconfirmed; read status before retrying", name);
+    return -1;
+}
+
 static void process_request(const request_t *req)
 {
     char output[RESULT_TEXT] = {0};
     int rc;
-    if (on_uart && req->op != EXP_CSP_REFRESH) {
+    if (req->op == EXP_CSP_COLLECT) {
+        rc = process_collect(req, output, sizeof(output));
+    } else if (on_uart && req->op != EXP_CSP_REFRESH) {
         rc = -1;
         snprintf(output, sizeof(output), "CSP unavailable; UART param_show fallback is read-only");
     } else
@@ -896,12 +1023,27 @@ static bool safe_field(const char *text, size_t max)
     return true;
 }
 
+static bool collect_request_valid(unsigned table, const char *field, const char *value)
+{
+    if (table || !field) return false;
+    if (!strcmp(field, "collect_config_set")) {
+        unsigned v[7];
+        int count = 0;
+        return value && strlen(value) < 64 &&
+               strspn(value, "0123456789 ") == strlen(value) &&
+               collect_values(value, v, &count) && value[count] == '\0';
+    }
+    return !value && (!strcmp(field, "collect_start") || !strcmp(field, "collect_stop") ||
+                      !strcmp(field, "collect_status") || !strcmp(field, "collect_config_get"));
+}
+
 int exp_csp_submit(exp_csp_op_t op, unsigned table, const char *field,
                    const char *value, uint32_t *ticket)
 {
     if (!ticket || (op != EXP_CSP_GET && op != EXP_CSP_SET &&
-                    op != EXP_CSP_RUN && op != EXP_CSP_REFRESH) ||
-        (op != EXP_CSP_RUN && op != EXP_CSP_REFRESH &&
+                    op != EXP_CSP_RUN && op != EXP_CSP_REFRESH && op != EXP_CSP_COLLECT) ||
+        (op == EXP_CSP_COLLECT && !collect_request_valid(table, field, value)) ||
+        (op != EXP_CSP_COLLECT && op != EXP_CSP_RUN && op != EXP_CSP_REFRESH &&
          (table > 12 || !safe_field(field, sizeof(queue[0].field)))) ||
         (op == EXP_CSP_REFRESH && (table != 0 || field || value)) ||
         (op == EXP_CSP_SET && (table != 5 || !value || !*value ||
@@ -915,6 +1057,7 @@ int exp_csp_submit(exp_csp_op_t op, unsigned table, const char *field,
                   *p == '.' || *p == ' ')) return -1;
     pthread_mutex_lock(&lock);
     uint32_t id = next_ticket + 1U;
+    if (!id) id++;
     result_t *result = &results[id % RESULT_SIZE];
     if (!running || queue_count == QUEUE_SIZE ||
         (result->ticket && (result->state == EXP_CSP_QUEUED ||
@@ -925,10 +1068,11 @@ int exp_csp_submit(exp_csp_op_t op, unsigned table, const char *field,
     next_ticket = id;
     queue[(queue_head + queue_count) % QUEUE_SIZE] = (request_t){.ticket=id,.op=op,.table=table};
     request_t *req = &queue[(queue_head + queue_count) % QUEUE_SIZE];
+    if (op == EXP_CSP_COLLECT) req->expires = monotonic_seconds() + 35;
     if (field) strcpy(req->field, field);
     if (value) strcpy(req->value, value);
     queue_count++;
-    *result = (result_t){.ticket=id,.state=EXP_CSP_QUEUED};
+    *result = (result_t){.ticket=id,.state=EXP_CSP_QUEUED,.op=op};
     *ticket = id;
     pthread_cond_signal(&wake);
     pthread_mutex_unlock(&lock);
@@ -942,6 +1086,21 @@ int exp_csp_result(uint32_t ticket, exp_csp_state_t *state,
     pthread_mutex_lock(&lock);
     result_t *result = &results[ticket % RESULT_SIZE];
     int rc = result->ticket == ticket ? 0 : -1;
+    if (!rc) {
+        *state = result->state;
+        snprintf(output, output_size, "%s", result->output);
+    }
+    pthread_mutex_unlock(&lock);
+    return rc;
+}
+
+int exp_csp_collect_result(uint32_t ticket, exp_csp_state_t *state,
+                           char *output, size_t output_size)
+{
+    if (!ticket || !state || !output || !output_size) return -1;
+    pthread_mutex_lock(&lock);
+    const result_t *result = &results[ticket % RESULT_SIZE];
+    int rc = !running || result->ticket != ticket || result->op != EXP_CSP_COLLECT ? -1 : 0;
     if (!rc) {
         *state = result->state;
         snprintf(output, output_size, "%s", result->output);

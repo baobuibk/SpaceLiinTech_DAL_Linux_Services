@@ -1,12 +1,12 @@
 //! Standalone dose draft and EXP-owned status. No optimistic hardware state.
 use crate::controls::{Control, Kind};
 
-pub const IDS: [&str; 12] = [
-    "v1", "v2", "pump", "air", "flow", "hz", "vpp", "prime", "drop", "delivery", "timeout", "delay",
+pub const IDS: [&str; 13] = [
+    "v1", "v2", "pump", "air", "flow", "", "", "prime", "drop", "delivery", "timeout", "delay", "p4",
 ];
 pub fn field(id: &str) -> Option<usize> {
     let name = id.strip_prefix("exp.dose_")?;
-    IDS.iter().position(|x| *x == name)
+    IDS.iter().position(|x| !x.is_empty() && *x == name)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -30,8 +30,8 @@ pub struct Status {
 }
 
 pub struct Dose {
-    pub draft: [i32; 12],
-    pub actual: Option<[i32; 12]>,
+    pub draft: [i32; 13],
+    pub actual: Option<[i32; 13]>,
     pub status: Option<Status>,
     pub seen: Option<f64>,
     pub message: String,
@@ -41,7 +41,7 @@ pub struct Dose {
 impl Default for Dose {
     fn default() -> Self {
         Self {
-            draft: [0, 1, 0, 1, 0, 200, 100, 100, 23, 1000, 3000, 10],
+            draft: [0, 1, 0, 1, 0, 0, 0, 100, 23, 1000, 3000, 10, 4],
             actual: None,
             status: None,
             seen: None,
@@ -78,9 +78,9 @@ impl Dose {
             || !(0..=4).contains(&d[2])
             || !(0..=4).contains(&d[3])
             || d[2] == d[3]
+            || !(0..=4).contains(&d[12])
+            || d[12] == d[2] || d[12] == d[3]
             || !(0..2).contains(&d[4])
-            || !(50..=800).contains(&d[5])
-            || !(1..=250).contains(&d[6])
             || d[7] <= 0
             || d[8] <= 0
             || !(1..=86400000).contains(&d[10])
@@ -117,7 +117,9 @@ impl Dose {
             return true;
         }
         if op == 2 {
-            let mut v = [0; 12];
+            let mut v = [0; 13];
+            if p[31] > 5 { return false; }
+            v[12] = i32::from(p[31]) - 1;
             for i in 0..5 {
                 v[i] = i32::from(p[i + 3]);
             }
@@ -178,7 +180,7 @@ impl Dose {
         });
         self.seen = Some(now);
         self.watch = p[5] & 1 != 0;
-        self.message = "Dosing status received from EXP".into();
+        self.message = "Delivery status received from EXP".into();
         true
     }
     pub fn matches_actual(&self) -> bool {
@@ -236,7 +238,7 @@ impl Dose {
             self.watch = false;
         }
     }
-    fn parse(text: &str) -> Option<(Status, [i32; 12])> {
+    fn parse(text: &str) -> Option<(Status, [i32; 13])> {
         let line = text
             .lines()
             .map(str::trim)
@@ -287,7 +289,7 @@ impl Dose {
             flow_flags,
         };
         let cfg = text.lines().find(|l| l.starts_with("v1="))?;
-        let mut d = [0i32; 12];
+        let mut d = [0i32; 13];
         for (i, key) in [
             "v1",
             "v2",
@@ -307,6 +309,7 @@ impl Dose {
         {
             d[i] = i32::try_from(uint(cfg, key)?).ok()?;
         }
+        d[12] = uint(cfg, "p4").and_then(|p| i32::try_from(p).ok()).unwrap_or(-1);
         d[0] -= 1;
         d[1] -= 1;
         d[4] -= 1;
@@ -319,6 +322,7 @@ pub static CONTROLS: &[Control] = &[
     Control { group:"Hardware", id:"exp.dose_v2", label:"Valve 2", kind:Kind::Choice(&["V1","V2","V3","V4"]), hint:"Select distinct physical valve outputs." },
     Control { group:"Hardware", id:"exp.dose_pump", label:"Pump 1 (water pump)", kind:Kind::Choice(&["U11","U15 ch1","U15 ch2","U15 ch3","U15 ch4"]), hint:"Select the water pump output; distinct from the air pump." },
     Control { group:"Hardware", id:"exp.dose_air", label:"Pump 2 (air pump)", kind:Kind::Choice(&["U11","U15 ch1","U15 ch2","U15 ch3","U15 ch4"]), hint:"Select the air pump output. Configure the U11 driver type first if used." },
+    Control { group:"Hardware", id:"exp.dose_p4", label:"Pump 4 (air pump)", kind:Kind::Choice(&["U11","U15 ch1","U15 ch2","U15 ch3","U15 ch4"]), hint:"Runs with Pump 1 during B1/B2. Select an output distinct from Pump 1 and Pump 2." },
     Control { group:"Hardware", id:"exp.dose_flow", label:"Flow sensor", kind:Kind::Choice(&["Flow 1","Flow 2"]), hint:"Required for B1 and B2; B3 does not read flow." },
 
     Control {group:"Process parameters",id:"exp.dose_prime",label:"Vprime",kind:Kind::Step{min:1,max:2147483647,_step:1,unit:"uL"},hint:"B1: volume after Flow 1 detects liquid. Default 100 uL."},
@@ -333,13 +337,11 @@ pub static CONTROLS: &[Control] = &[
     Control { group:"Run", id:"exp.dose_b3", label:"Start B3 - delivery", kind:Kind::Danger, hint:"Requires B2 DONE. Close both valves, run P2 for Delivery time." },
     Control { group:"Run", id:"exp.dose_stop", label:"STOP experiment", kind:Kind::Action, hint:"Stop the active pump, close both valves and reset sequence to B1." },
     Control { group:"Run", id:"exp.dose_status", label:"Read status", kind:Kind::Action, hint:"Read EXP step states and actual applied settings." },
-    Control { group:"Drive settings", id:"exp.dose_hz", label:"Pump frequency", kind:Kind::Step {min:50,max:800,_step:1,unit:"Hz"}, hint:"Shared pump drive settings; runtime bound applies to each step." },
-    Control { group:"Drive settings", id:"exp.dose_vpp", label:"Pump amplitude", kind:Kind::Step {min:1,max:250,_step:1,unit:"Vpp"}, hint:"Shared pump drive settings; runtime bound applies to each step." },
 
 ];
 
 #[cfg(test)]
-pub const TEST_STATUS: &str = "dose id=7 state=RUNNING busy=1 error=NONE elapsed_ms=100 volume_uL=12.500 flow_uL_min=6000.000 valid=1 configured=1 step=1 measuring=1\nv1=1 v2=2 pump=0 air=1 flow=1 Hz=200 Vpp=100 prime=100 drop=23 delivery_ms=1000 timeout_ms=3000 delay_ms=10\nsteps B1=RUNNING B2=WAITING B3=WAITING next=1";
+pub const TEST_STATUS: &str = "dose id=7 state=RUNNING busy=1 error=NONE elapsed_ms=100 volume_uL=12.500 flow_uL_min=6000.000 valid=1 configured=1 step=1 measuring=1\nv1=1 v2=2 pump=0 air=1 flow=1 Hz=0 Vpp=0 prime=100 drop=23 delivery_ms=1000 timeout_ms=3000 delay_ms=10 p4=4\nsteps B1=RUNNING B2=WAITING B3=WAITING next=1";
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,10 +354,10 @@ mod tests {
     #[test]
     fn four_parameters_defaults_and_roundtrip() {
         let mut d = Dose::default();
-        assert_eq!(&d.draft[7..], &[100, 23, 1000, 3000, 10]);
+        assert_eq!(&d.draft[7..12], &[100, 23, 1000, 3000, 10]);
         assert_eq!(
             d.config_command().unwrap(),
-            "dose_config 1 2 0 1 1 200 100 100 23 1000 3000 10"
+            "dose_config 1 2 0 1 1 0 0 100 23 1000 3000 10 4"
         );
         assert!(!d.matches_actual());
         d.receive("exp_run dose_status", &payload(TEST_STATUS), 1.0);

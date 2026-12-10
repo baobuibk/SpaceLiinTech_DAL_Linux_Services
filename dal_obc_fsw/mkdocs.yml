@@ -27,7 +27,7 @@ nav:
           - OBC, Linux and Raspberry Pi: daltui-running.md
           - Windows terminal: daltui-windows.md
           - EXP flow sensors: exp-flow-sensors.md
-          - EXP dosing sequence: exp-dosing.md
+          - EXP Delivery sequence: exp-dosing.md
       - File collection: obc-file-collection.md
       - Logs and troubleshooting: flight-software-logs.md
   - Flight software:

@@ -24,7 +24,7 @@ ls -lt /home/bee/data/
 | --- | --- | --- |
 | `0` | HK | CSV housekeeping và báo cáo self-test |
 | `1` | SCI1 | Ảnh USB, MIPI, IR và JPEG self-test |
-| `2` | SCI2 | Log `LWL_*.bin` và `PC_*.bin` |
+| `2` | SCI2 | Log `LWL_*.bin` |
 
 FSW phân loại file mới theo tên. Các file trong thư mục phân loại cũ vẫn có thể tải qua ICD.
 
@@ -62,7 +62,7 @@ TERM=xterm-256color "$HOME/daltui-pi-arm64/daltui" \
 
 Thay đường dẫn chương trình và cổng adapter theo Pi thực tế. User chạy DALTUI cần quyền đọc/ghi serial và ghi folder nhận.
 
-Nếu không đặt `DAL_TUI_DOWNLOAD_DIR`, DALTUI lưu dưới `./data/` tính từ thư mục làm việc khi mở chương trình và chia theo loại file: `logs/hk/`, `images/exp/`, `images/usb/`, `images/mipi/`, `logs/lwl/`, `logs/pc/`. Nếu đặt biến này, nó thay thế thư mục gốc `./data/`, các thư mục con vẫn giữ nguyên. `--poll` đọc housekeeping định kỳ; các nút tải file vẫn hoạt động trong control-only hoặc `--manual`.
+Nếu không đặt `DAL_TUI_DOWNLOAD_DIR`, DALTUI lưu dưới `./data/` tính từ thư mục làm việc khi mở chương trình và chia theo loại file: `logs/hk/`, `images/exp/`, `images/usb/`, `images/mipi/`, `logs/lwl/`. Nếu đặt biến này, nó thay thế thư mục gốc `./data/`, các thư mục con vẫn giữ nguyên. `--poll` đọc housekeeping định kỳ; các nút tải file vẫn hoạt động trong control-only hoặc `--manual`.
 
 ### Thao tác OBC → Data transfer
 

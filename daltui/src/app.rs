@@ -139,48 +139,6 @@ mod motor_number_editor_tests {
     }
 }
 
-#[cfg(test)]
-mod pc_profile_editor_tests {
-    use super::*;
-
-    #[test]
-    fn pc_manual_controls_share_operation_panel() {
-        for id in [
-            "exp.pc_manual_v1",
-            "exp.pc_manual_valves_apply",
-            "exp.pc_manual_pump_on",
-        ] {
-            let i = Sub::Exp
-                .controls(6)
-                .iter()
-                .position(|c| c.id == id)
-                .unwrap();
-            assert_eq!(panel_of(Sub::Exp, 6, i), 1);
-        }
-    }
-
-    #[test]
-    fn target_volume_can_be_entered_above_mcu_default() {
-        let mut st = State::new();
-        st.tab = Tab::Exp;
-        st.page[Sub::Exp.idx()] = 6;
-        let i = Sub::Exp
-            .controls(6)
-            .iter()
-            .position(|c| c.id == "exp.pc_volume")
-            .unwrap();
-        st.activate(Sub::Exp, i, 0, false);
-        st.on_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
-        for c in "1500250".chars() {
-            st.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
-        }
-        st.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert!(st.num_edit.is_none());
-        assert!(matches!(st.sim.value("exp.pc_volume"), Val::Num(1_500_250)));
-        assert!(st.sim.exp.pc_dirty[1][5]);
-    }
-}
-
 impl Tab {
     pub const ALL: &'static [Tab] = &[Tab::Home, Tab::Obc, Tab::Exp, Tab::Pdu, Tab::Log, Tab::Cfg];
 
@@ -235,9 +193,9 @@ pub struct State {
     /// Current page per subsystem.
     pub page: [usize; 3],
     /// Selected control per subsystem and page (index into `Sub::controls`).
-    pub sel: [[usize; 13]; 3],
+    pub sel: [[usize; 14]; 3],
     /// Last selected control in each of the two visible control panels.
-    pub panel_sel: [[[usize; 3]; 13]; 3],
+    pub panel_sel: [[[usize; 3]; 14]; 3],
     pub burn_request: Option<BurnRequest>,
     pub action_request: Option<ActionRequest>,
     pub log: Vec<LogLine>,
@@ -248,7 +206,6 @@ pub struct State {
     pub home_sel: usize,
     pub cfg_edit: Option<String>,
     pub rtc_edit: Option<String>,
-    pub pc_name_edit: Option<String>,
     pub pwm_edit: Option<String>,
     pub point_edit: Option<(usize, String, bool)>,
     pub offset_edit: Option<crate::offset_editor::Editor>,
@@ -408,12 +365,28 @@ mod panel_navigation_tests {
         assert_eq!(st.sim.exp.burn_setup[1].burn_time_ms, 750);
         assert_ne!(st.sim.exp.burn_setup[0].burn_time_ms, 750);
         st.on_key(key(KeyCode::Char('<')));
-        assert_eq!(st.page[Sub::Exp.idx()], 4);
+        assert_eq!(st.page[Sub::Exp.idx()], 12);
         st.page[Sub::Exp.idx()] = 5;
         st.on_key(key(KeyCode::Char('>')));
         assert_eq!(st.sel[Sub::Exp.idx()][5], wire1_selection);
         st.on_key(key(KeyCode::Char('>')));
-        assert_eq!(st.page[Sub::Exp.idx()], 6);
+        assert_eq!(st.page[Sub::Exp.idx()], 7);
+    }
+
+    #[test]
+    fn exp_page_keys_visit_the_operator_tabs_in_order() {
+        let mut st = State::new();
+        st.tab = Tab::Exp;
+        let order = ["Overview", "Pump U11", "Pump U15", "Flow sensors", "Motor", "Delivery",
+                     "Collect", "IR LEDs", "IR Camera", "IR Temp", "Burn wire", "Heater", "Sensor"];
+        for expected in order {
+            let page = st.page[Sub::Exp.idx()];
+            assert!(Sub::Exp.pages().contains(&(page, expected)));
+            st.on_key(key(KeyCode::Char('.')));
+        }
+        assert_eq!(st.page[Sub::Exp.idx()], 0);
+        st.on_key(key(KeyCode::Char(',')));
+        assert_eq!(st.page[Sub::Exp.idx()], 9);
     }
 
     #[test]
@@ -426,26 +399,18 @@ mod panel_navigation_tests {
             assert_eq!(camera.address, 51);
         }
         st.on_key(key(KeyCode::Char('<')));
-        assert_eq!(st.page[Sub::Exp.idx()], 7);
+        assert_eq!(st.page[Sub::Exp.idx()], 4);
         st.page[Sub::Exp.idx()] = 8;
         st.on_key(key(KeyCode::Char('>')));
         assert_eq!(st.page[Sub::Exp.idx()], 8);
         assert_eq!(st.sim.exp.cam_sel, 1);
         st.on_key(key(KeyCode::Char('>')));
-        assert_eq!(st.page[Sub::Exp.idx()], 9);
-        st.on_key(key(KeyCode::Char('>')));
-        assert_eq!(st.page[Sub::Exp.idx()], 10);
-        st.on_key(key(KeyCode::Char('>')));
-        assert_eq!(st.page[Sub::Exp.idx()], 11);
-        st.on_key(key(KeyCode::Char('>')));
-        assert_eq!(st.page[Sub::Exp.idx()], 0);
-        st.on_key(key(KeyCode::Char('.')));
         assert_eq!(st.page[Sub::Exp.idx()], 12);
         assert_eq!(st.sim.exp.cam_sel, 0);
         st.on_key(key(KeyCode::Char('>')));
         assert_eq!(st.sim.exp.cam_sel, 1);
         st.on_key(key(KeyCode::Char('>')));
-        assert_eq!(st.page[Sub::Exp.idx()], 1);
+        assert_eq!(st.page[Sub::Exp.idx()], 5);
     }
 
     #[test]
@@ -473,27 +438,6 @@ mod panel_navigation_tests {
     }
 
     #[test]
-    fn pc_settings_and_operations_keep_independent_selection() {
-        let mut st = State::new();
-        st.tab = Tab::Exp;
-        st.page[Sub::Exp.idx()] = 6;
-        st.on_key(key(KeyCode::Down));
-        let saved = st.sel[Sub::Exp.idx()][6];
-        st.on_key(key(KeyCode::Char('>')));
-        assert_eq!(
-            Sub::Exp.controls(6)[st.sel[Sub::Exp.idx()][6]].group,
-            "PC operation"
-        );
-        st.on_key(key(KeyCode::Down));
-        assert_eq!(
-            Sub::Exp.controls(6)[st.sel[Sub::Exp.idx()][6]].group,
-            "PC operation"
-        );
-        st.on_key(key(KeyCode::Char('<')));
-        assert_eq!(st.sel[Sub::Exp.idx()][6], saved);
-    }
-
-    #[test]
     fn camera_and_motor_panels_use_the_same_focus_keys() {
         let mut st = State::new();
         st.tab = Tab::Obc;
@@ -505,7 +449,7 @@ mod panel_navigation_tests {
         st.tab = Tab::Exp;
         st.page[Sub::Exp.idx()] = 3;
         st.on_key(key(KeyCode::Char('>')));
-        assert_eq!(st.page[Sub::Exp.idx()], 4);
+        assert_eq!(st.page[Sub::Exp.idx()], 10);
         assert_eq!(st.sim.exp.mc, 1);
     }
 
@@ -591,7 +535,7 @@ mod panel_navigation_tests {
 
 pub(crate) fn control_by_id(id: &str) -> Option<&'static crate::controls::Control> {
     for sub in Sub::ALL {
-        for page in 0..sub.pages().len() {
+        for &(page, _) in sub.pages() {
             if let Some(control) = sub.controls(page).iter().find(|c| c.id == id) {
                 return Some(control);
             }
@@ -606,7 +550,7 @@ fn panel_count(sub: Sub, page: usize) -> usize {
     }
     if matches!(
         (sub, page),
-        (Sub::Obc, 1) | (Sub::Exp, 6) | (Sub::Exp, 7)
+        (Sub::Obc, 1) | (Sub::Exp, 7)
     ) {
         2
     } else {
@@ -618,10 +562,6 @@ fn panel_of(sub: Sub, page: usize, index: usize) -> usize {
     match (sub, page) {
         (Sub::Obc, 3) => crate::controls::lev_panel(&sub.controls(page)[index]),
         (Sub::Obc, 1) => usize::from(index >= crate::controls::mipi_controls_start()),
-        (Sub::Exp, 6) => usize::from(matches!(
-            sub.controls(page)[index].group,
-            "PC operation" | "Manual valves" | "Manual pump U11"
-        )),
         (Sub::Exp, 7) => usize::from(sub.controls(page)[index].group != "Heater manual"),
         _ => 0,
     }
@@ -640,8 +580,8 @@ impl State {
             tab: Tab::Home,
             sim: Sim::new(),
             page: [0; 3],
-            sel: [[0; 13]; 3],
-            panel_sel: [[[0; 3]; 13]; 3],
+            sel: [[0; 14]; 3],
+            panel_sel: [[[0; 3]; 14]; 3],
             burn_request: None,
             action_request: None,
             log: Vec::new(),
@@ -651,7 +591,6 @@ impl State {
             home_sel: 0,
             cfg_edit: None,
             rtc_edit: None,
-            pc_name_edit: None,
             pwm_edit: None,
             point_edit: None,
             offset_edit: None,
@@ -1018,7 +957,6 @@ impl State {
             && self.point_edit.is_none()
             && self.pwm_edit.is_none()
             && self.rtc_edit.is_none()
-            && self.pc_name_edit.is_none()
             && self.cfg_edit.is_none()
     }
 
@@ -1116,27 +1054,6 @@ impl State {
         }
         if self.burn_request.is_some() {
             self.burn_request_key(k);
-            return;
-        }
-        if let Some(buf) = self.pc_name_edit.as_mut() {
-            match k.code {
-                KeyCode::Esc => self.pc_name_edit = None,
-                KeyCode::Enter => {
-                    let name = buf.clone();
-                    if name.is_empty() {
-                        self.push_local(Sub::Exp, Level::Err, "profile name cannot be empty");
-                    } else {
-                        self.pc_name_edit = None;
-                        self.sim.stage_pc_name(name);
-                    }
-                }
-                KeyCode::Backspace => {
-                    buf.pop();
-                }
-                KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => buf.clear(),
-                KeyCode::Char(c) if c.is_ascii_graphic() && buf.len() < 23 => buf.push(c),
-                _ => {}
-            }
             return;
         }
         if let Some((camera, buf, replace)) = self.point_edit.as_mut() {
@@ -1454,7 +1371,6 @@ impl State {
             let commands = match self.page[si] {
                 3 => vec![crate::proto::rba_cfg_get(), crate::proto::rba_stat()],
                 4 => vec![crate::proto::thm_cfg_get(), crate::proto::thm_stat()],
-                6 => vec![crate::proto::exp_stat(), crate::proto::fld_stat()],
                 12 => vec![crate::proto::thermal_profile_get(0), crate::proto::thermal_profile_get(1), crate::proto::thm_stat()],
                 8 => vec![crate::proto::thm_stat()],
                 _ => Vec::new(),
@@ -1564,16 +1480,6 @@ impl State {
                     self.begin_burn_request();
                 } else if c.id == "obc.rtc_set" {
                     self.rtc_edit = Some(crate::sim::civil(self.sim.rtc_now()));
-                } else if c.id == "exp.pc_name" {
-                    if self.sim.exp.pc_target == 0 {
-                        self.pc_name_edit = Some(self.sim.exp.pc_name_draft.clone());
-                    } else {
-                        self.push_local(
-                            Sub::Exp,
-                            Level::Warn,
-                            "select Global profile to edit its name",
-                        );
-                    }
                 } else {
                     self.sim.run(c.id);
                 }

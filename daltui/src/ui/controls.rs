@@ -16,7 +16,7 @@ pub fn draw(f: &mut Frame, st: &State, sub: Sub, area: Rect) {
 }
 
 pub fn draw_dose(f: &mut Frame, st: &State, area: Rect) {
-    draw_filtered(f, st, Sub::Exp, area, "DOSING CONTROL", |_| true);
+    draw_filtered(f, st, Sub::Exp, area, "DELIVERY CONTROL", |_| true);
 }
 
 pub fn draw_flow(f: &mut Frame, st: &State, area: Rect) {
@@ -64,38 +64,6 @@ pub fn draw_heater_auto(f: &mut Frame, st: &State, area: Rect) {
         area,
         "HEATER PROFILE / AUTO",
         |c| c.group != "Heater manual",
-    );
-}
-
-pub fn draw_pc_settings(f: &mut Frame, st: &State, area: Rect) {
-    draw_filtered(
-        f,
-        st,
-        Sub::Exp,
-        area,
-        "PC SETTINGS",
-        |c| {
-            !matches!(
-                c.group,
-                "PC operation" | "Manual valves" | "Manual pump U11"
-            )
-        },
-    );
-}
-
-pub fn draw_pc_operations(f: &mut Frame, st: &State, area: Rect) {
-    draw_filtered(
-        f,
-        st,
-        Sub::Exp,
-        area,
-        "PC OPERATION",
-        |c| {
-            matches!(
-                c.group,
-                "PC operation" | "Manual valves" | "Manual pump U11"
-            )
-        },
     );
 }
 
@@ -182,8 +150,6 @@ fn draw_filtered_channel(
         2
     } else if title.starts_with("IR ") {
         1
-    } else if title == "PC SETTINGS" {
-        2
     } else {
         4
     };
@@ -348,9 +314,6 @@ fn row_value(
     let val: Vec<Span<'static>> = match (&c.kind, value) {
         _ if na => vec![txt("[ n/a ]", Color::DarkGray)],
         _ if inactive => vec![txt("[ mode ]", Color::DarkGray)],
-        _ if c.id == "exp.pc_name" && st.sim.exp.pc_target != 0 => {
-            vec![txt("[ n/a ]", Color::DarkGray)]
-        }
         _ if c.id == "exp.dose_all" => vec![txt("[ RUN ]", Color::Green)],
         _ if matches!(c.id, "exp.dose_b1" | "exp.dose_b2" | "exp.dose_b3") => {
             let index = c.id.as_bytes()[c.id.len() - 1] as usize - b'1' as usize;
@@ -383,17 +346,6 @@ fn row_value(
             } else {
                 txt("[ OFF ]", Color::Green)
             }]
-        }
-        (Kind::Step { .. }, Val::Num(v)) if matches!(c.id, "exp.pc_minflow" | "exp.pc_volume") => {
-            let unit = if c.id == "exp.pc_minflow" {
-                "uL/min"
-            } else {
-                "uL"
-            };
-            vec![txt(
-                format!("{}.{:03} {unit} [ EDIT ]", v / 1000, v % 1000),
-                Color::Green,
-            )]
         }
         (Kind::Step { .. }, Val::Num(v))
             if matches!(c.id, "exp.ht_target" | "exp.ht_delta" | "exp.ht_cutoff") =>
@@ -446,40 +398,18 @@ fn row_value(
             let p = &st.sim.exp.camera[channel.unwrap_or(st.sim.exp.cam_sel)].pi_draft;
             vec![txt(format!("({}, {}) [ EDIT ]", p.x, p.y), Color::Green)]
         }
-        (Kind::Action, _) if c.id == "exp.pc_name" => vec![txt(
-            format!("{} [ EDIT ]", st.sim.exp.pc_name_draft),
-            Color::Green,
-        )],
         (Kind::Action, _) if c.id == "obc.rtc_set" => vec![txt("[ EDIT ]", Color::Green)],
         (Kind::Action, _) => vec![txt("[ RUN ]", Color::Green)],
         (Kind::Danger, _) => vec![txt("[ ! ]", Color::Red)],
-        (_, Val::None) if c.id.starts_with("exp.pc_") => vec![txt("[ n/a ]", Color::DarkGray)],
         _ => vec![],
     };
     let val_w: usize = val.iter().map(|s| s.content.chars().count()).sum();
     let label_w = w.saturating_sub(val_w + 3);
-    let profile_index = crate::sim::pc_field_index(c.id)
-        .filter(|i| crate::sim::pc_field_allowed(st.sim.exp.pc_target, *i));
-    let dirty = profile_index.is_some_and(|i| st.sim.exp.pc_dirty[st.sim.exp.pc_target][i])
-        || (c.id == "exp.pc_name" && st.sim.exp.pc_target == 0 && st.sim.exp.pc_name_dirty);
-    let unknown = profile_index
-        .is_some_and(|i| st.sim.exp.pc_applied[st.sim.exp.pc_target][i].is_none())
-        || (c.id == "exp.pc_name"
-            && st.sim.exp.pc_target == 0
-            && st.sim.exp.pc_name_applied.is_none());
-    let mark = if dirty {
-        "*"
-    } else if unknown {
-        "?"
-    } else {
-        ""
-    };
     let mut label: String = c
         .label
         .chars()
-        .take(label_w.saturating_sub(mark.len()))
+        .take(label_w)
         .collect();
-    label.push_str(mark);
     label = format!("{label:<label_w$}");
 
     let marker = if selected { "▶ " } else { "  " };

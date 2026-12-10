@@ -267,7 +267,7 @@ The native Data Transfer commands use the following category mapping. Paths are 
 | ---: | --- | --- | --- |
 | 0 | HK | Housekeeping and self-test CSV reports | data root |
 | 1 | SCI1 | USB/MIPI images, EXP IR frames and USB self-test JPEGs | data root |
-| 2 | SCI2 | LWL firmware and PC experiment logs | data root |
+| 2 | SCI2 | LWL firmware logs | data root |
 
 `dat_lst` returns counts; `dat_sel` returns metadata; repeated `dat_get` downloads chunks. [File collection procedure](obc-file-collection.md).
 
@@ -1557,35 +1557,17 @@ Fluidic subsystem configure
 
 ##### Current DAL payload
 
-GET has an empty TC. Its 32-byte TM contains JSON total length (U16 LE at 0), offset (U16 LE at 2, zero), and up to 28 bytes from the beginning of the configuration at 4. SET is 32 bytes; zero every unused byte. A successful setting echoes the entire TC. Device and channel IDs start at one.
+The flight implementation accepts 32-byte requests. Zero every unused byte. A successful setting echoes the entire TC. Device and channel IDs start at one. The flight handler returns ERR for the zero-length GET shown in the original PDF envelope below.
 
 | b0 device | b1 channel | b2 operation or preset | Parameters |
 |---|---|---|---|
-| 01 valves | 1 | 1 map | b3–6: four distinct physical output indices 1–4 |
-| 01 valves | 1 | 2 pulse | b3–6 U32 LE, 1–100 ms |
 | 02 U11 | 1 | 1 driver type | b3–6 U32 LE, 0 low / 1 high |
 | 02 U11, 03 U15 | 1 | 2 detect | No additional fields |
-| 04 flow | 1–2 | 1 select input | Selected channel in b1 |
-| 04 flow | 1 | 2 common log interval | b3–6 U32 LE, positive ms |
 | 04 flow sensor | 1–2 | 3 set calibration | b3 = 0 water or 1 IPA; remaining bytes zero |
 | 04 flow sensor | 1–2 | 4 status, 5 cached sample, 6 cached identity | b3–31 zero |
-| A5 full route | 1 standby, 2 test, 3 replace, 4 circulation, 5 ground | 1 standby; 1/2 case A/B; ground presets 1–4 | b3 four-valve open mask |
-| 06 profile | 1 global, 2 test, 3 replace, 4 circulation | field ID | b3–6 U32 LE |
-| 07 boot | 1 | 1 resume | b3–6 U32 LE, 0 off / 1 on |
 | 08 shared pump request queue | 1 | 1 result | b3–6 nonzero request ID U32 LE |
+| 09 Collect | 1 | 0 phase request, 3 result, 4 get config, 5 set config | [Collect token and result layout](dal-extensions.md#exp-collect-via-fluidic-commands-011618) |
 
-| Profile field ID | Name | Targets | Wire value |
-| ---: | --- | --- | --- |
-| 1 | `duration` | test, replace | U32 ms |
-| 2 | `minflow` | test, replace, circulation | U32 milli-µL/min |
-| 3 | `flow_action` | test, replace, circulation | `0` none, `1` warn, `2` stop |
-| 4 | `pump_freq` | test, replace, circulation | U32 Hz, constrained by selected U11 driver |
-| 5 | `pump_volt` | test, replace, circulation | U32 Vpp, constrained by selected U11 driver |
-| 6 | `volume` | test, replace, circulation | U32 milli-µL |
-| 7–9 | `pump_on`, `pump_off`, `cycles` | circulation | U32 ms, ms, count; zero cycles means continuous |
-| 10 | `pump_off_settle` | global | U32 ms |
-| 11 | `run_mode` | global | `0` time, `1` volume |
-| 12 | `max_pump_on` | global | U32 ms |
 
 For flow operations 3–6 the 32-byte TM echoes b0–2. Operations 3/4 return health at b3 (as in fld_stat), lifecycle state at b4 (disabled/initializing/ready/backoff/suspended = 0–4), effective and desired modes at b5/6, configured at b7, EXP error code at b8, then product ID, sample sequence and error count as U32 LE at b9/13/17. Operation 5 returns signed float32 flow (µL/min) and temperature (°C) at b3/7, flags U16 at b11, sequence and age (ms) U32 at b13/17, and medium at b21 (0 unknown, 1 air detected, 2 no air detected). Operation 6 returns product ID U32 at b3. All multi-byte fields are little endian. Unused bytes are zero.
 
@@ -1663,10 +1645,10 @@ Fluidic subsystem manual control
 
 | Byte | Field | Values |
 |---:|---|---|
-| 0 | Device | 1 valves, 2 U11, 3 U15, 4 flow sensor |
-| 2 | Action | Valves: `1` set all; pumps: `0` off, `1` on, `2` frequency, `3` voltage. Flow: 0 disable, 1 enable, 2 initialize, 3 acquire one sample; b3–7 zero |
+| 0 | Device | 2 U11, 3 U15, 4 flow sensor |
+| 2 | Action | Pumps: `0` off, `1` on, `2` frequency, `3` voltage. Flow: 0 disable, 1 enable, 2 initialize, 3 acquire one sample; b3–7 zero |
 | 1 | Channel | U15 voltage output 1–4; flow sensor 1–2; one otherwise |
-| 3 | Valve mask | For valves, bits 0–3 are V1–V4, `1` = open/position B, `0` = closed/position A; zero for pumps |
+| 3 | Reserved | Zero |
 | 4–7 | Value | Frequency in Hz or voltage in Vpp; zero for other actions |
 
 **TM:** exactly 4 bytes: U32 LE system uptime in seconds at payload offset 0. This acknowledges submission/acceptance, not physical completion; no job ID is returned by this native command.
@@ -1674,6 +1656,8 @@ Fluidic subsystem manual control
 U11 frequency: 8–1992 Hz; voltage: 0–150 Vpp. U15 shared frequency: 50–800 Hz; per-channel voltage: 0–250 Vpp. Read `fld_stat` for pump state. Valve directions are commanded states; no physical position feedback is fitted.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-01-17-tc) · [PDF TM envelope](#cmd-01-17-tm)
+
+Device `09` is reserved for the [DAL Collect Start/Stop payload](dal-extensions.md#exp-collect-via-fluidic-commands-011618). Its ACK still contains uptime.
 
 <a id="cmd-01-17-tc"></a>
 
@@ -2286,12 +2270,10 @@ EXPeriment status
 
 | TM status bit | Meaning |
 | ---: | --- |
-| 0–2 | MCU state enum: 0 Standby, 1 Test, 2 Replace, 3 Circulation, 4 Stopping, 5 Error, 6 ONGROUND; 7 unavailable |
-| 3 | PC activated |
-| 4 | Last error is nonzero; the specific error is not encoded |
-| 5–7 | Dosing: 0 idle/stopped, 1–3 running step B1/B2/B3, 4 done, 5 fault, 6 busy without step, 7 unavailable |
+| 0–4 | Reserved, always zero |
+| 5–7 | Delivery: 0 idle/stopped, 1–3 running step B1/B2/B3, 4 done, 5 fault, 6 busy without step, 7 unavailable |
 
-PC state 7 means unavailable (ignore bits 3–4). If neither object is available, FSW returns ERR. Read the original PC flags with `exp_cfg pc status`.
+FSW returns ERR when it cannot read Delivery status.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-02-00-tc) · [PDF TM envelope](#cmd-02-00-tm)
 
@@ -2349,33 +2331,9 @@ EXP configure
 
 ##### Current DAL payload
 
-**TC GET:** empty, returns PC configuration JSON page 0. **TC with data:** 32 bytes, byte 0 selects Dosing (1) or PC (2); reserved bytes zero. **TM:** 32 bytes containing the accepted configuration, requested object record, or JSON page. JSON TM has total length U16 at offset 0, byte offset U16 at 2, and up to 28 UTF-8 bytes at 4–31, zero padded. Only the first page is available through the public interface.
+**TC and TM:** 32 bytes. Set byte 0 to 1 (Delivery), byte 1 to 1 (instance) and byte 2 to the operation. The flight handler returns ERR for the zero-length GET shown in the original PDF envelope below.
 
-Dosing: b2=1 applies configuration, b2=2 reads it, b2=3 reads detailed status. Read requests zero-fill b3–31. Configuration records contain valves at b3–4, pumps b5–6, flow channel b7, frequency U16 b8–9, Vpp b10, then five U32 values (prime µL, drop µL, delivery ms, timeout ms, delay ms) at b11–30. b31 is zero. Detailed status contains phase/error/flags at b3–5, step/next/medium at b6–8, B1–B3 states b9–11, run ID and elapsed ms at b13–20, volume and flow F32 at b21–28, flow flags U16 at b29–30. Reserved bytes are zero.
-
-PC records (b1 must be 1 for both objects):
-
-| TC SET offset | Meaning |
-| ---: | --- |
-| 0 | `2` (PC) |
-| 1 | Instance: 1 |
-| 2 | Group: 1 valve map, 2 valve pulse, 3 flow channel, 4 flow log interval, 5 route, 6 profile, 7 boot resume, 10 data logging, 11 load default profile, 12 read full PC status (TM b3 = original status including case B, pump-on and settling bits 5–7) |
-| 3 | Route kind 0 standby/1 test/2 replace/3 circulation/4 ground, or profile target 0 global/1 test/2 replace/3 circulation; zero for other groups |
-| 4 | Route case/preset, or profile field ID below; zero for other groups |
-| 5–8 | U32 value; route mask in byte 5; valve map in bytes 3–6; profile name uses bytes 5–27 and a zero terminator |
-| 9–31 | Zero except the profile name field, which uses bytes 9–27 |
-
-Profile field IDs 1–12 match `fld_cfg`; additional IDs:
-
-| ID | Field | Target | Wire value |
-| ---: | --- | --- | --- |
-| 13 | `flow_check` | Test, Replace, Circulation | U32, 0 off / 1 on |
-| 14 | `flow_delay` | Test, Replace, Circulation | U32 ms |
-| 15 | `fail_samples` | Test, Replace | U32, 1–100 consecutive failures |
-| 16 | `pump_enable` | Test, Replace, Circulation | U32, 0 off / 1 on |
-| 17 | `name` | Global | ASCII 1–23 characters in bytes 5–27, zero terminated; bytes 28–31 zero |
-
-Groups 8–9 (pump type/detection) are rejected here. Subsequent pages are unavailable. Console command: `exp_cfg`.
+Delivery: b2=1 applies configuration, b2=2 reads it, b2=3 reads detailed status. Read requests zero-fill b3–31. Configuration records contain valves at b3–4, pumps b5–6, flow channel b7, frequency U16 b8–9, Vpp b10, then five U32 values (prime µL, drop µL, delivery ms, timeout ms, delay ms) at b11–30. In configuration b31 is P4 + 1 (1=U11, 2–5=U15 channels 1–4, zero for a legacy request or unreported P4). P1, P2 and P4 must use distinct outputs. Zero Hz and Vpp together select Pump U11/U15 panel setpoints. Detailed status contains phase/error/flags at b3–5, step/next/medium at b6–8, B1–B3 states b9–11, run ID and elapsed ms at b13–20, volume and flow F32 at b21–28, flow flags U16 at b29–30. Reserved bytes are zero.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-02-01-tc) · [PDF TM envelope](#cmd-02-01-tm)
 
@@ -2449,10 +2407,10 @@ EXP control
 
 | Payload byte | Field | Values |
 | ---: | --- | --- |
-| 0 | Object | 1 Dosing, 2 PC. Values 3 and 4 reserved. |
-| 1 | Instance | 1 for either object |
-| 2 | Operation | Dosing: 1 start, 2 stop. PC: 1 activate, 2 deactivate, 3 test, 4 replace, 5 circulation, 6 ground, 7 standby, 8 stop, 9 reset error. |
-| 3 | Selection | Dosing start: 0 all, 1–3 individual step. PC test/replace/circulation: 0 both, 1 A, 2 B. PC ground: 0 protein_a, 1 protein_b, 2 precip_respol, 3 precip_rsvb. Otherwise zero. |
+| 0 | Object | 1 Delivery. All other object IDs are reserved. |
+| 1 | Instance | 1 |
+| 2 | Operation | 1 start, 2 stop. |
+| 3 | Selection | Delivery start: 0 all, 1–3 individual step. Otherwise zero. |
 | 4–7 | Reserved | All zero. |
 
 **TM:** exactly 4 bytes: U32 LE system uptime in seconds at payload offset 0. This acknowledges submission/acceptance, not physical completion; no job ID is returned by this native command.
@@ -3597,7 +3555,7 @@ The implemented `tm_get` now follows the 57-byte source table. Units, unavailabl
 - The summary prints `sen_ cfg`; the detailed section prints `sen_cfg`. The current summary normalizes the name to `sen_cfg` at `01/05`; this note records the original spelling.
 - The summary lists “ACK” for `thp_en` and `mon_en`; their detailed TM tables specify LENGTH 1. The current summary labels `thp_en` as a one-byte profile status; `mon_en` remains unimplemented. The detailed frames follow the PDF TM tables.
 - The final PDF diagram shows `dat_sel <dtype> <dindex>`, but the TC table also requires Chunk size U16. Frames must include all three fields; the source diagram is preserved unchanged.
-- The `Data Description` table above follows the PDF. Current operational categories are HK = housekeeping, SCI1 = images (including thermal `.bin` frames), SCI2 = LWL/PC logs. This implementation classification does not alter the PDF format/size table. See [storage folders and file collection](obc-file-collection.md).
+- The `Data Description` table above follows the PDF. Current operational categories are HK = housekeeping, SCI1 = images (including thermal `.bin` frames), SCI2 = LWL logs. This implementation classification does not alter the PDF format/size table. See [storage folders and file collection](obc-file-collection.md).
 - `dat_lst` has TC LENGTH 1 with a mark filter; no payload-free TC variant is added.
 - The PDF defines `sen_cfg` as an opaque 0/8-byte TC payload and an 8-byte TM payload. Sensor masks, GET returning both BME/IMU configurations and readback packing belong to the [implementation mapping](icd-v1p2-console-mapping.md), not to fields defined by the PDF.
 - No behavior or fields beyond the source are assigned to Reserved or SFU commands. TYPE 0x05 appears only in the group list, without detailed command tables.

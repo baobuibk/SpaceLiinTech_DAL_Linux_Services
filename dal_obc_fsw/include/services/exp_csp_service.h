@@ -8,7 +8,7 @@
 
 /* All CSP I/O is owned by the worker. Submit never waits for CAN. */
 typedef enum { EXP_CSP_GET = 1, EXP_CSP_SET = 2, EXP_CSP_RUN = 3,
-               EXP_CSP_REFRESH = 4 } exp_csp_op_t;
+               EXP_CSP_REFRESH = 4, EXP_CSP_COLLECT = 5 } exp_csp_op_t;
 typedef enum { EXP_CSP_QUEUED = 1, EXP_CSP_RUNNING = 2,
                EXP_CSP_DONE = 3, EXP_CSP_FAILED = 4 } exp_csp_state_t;
 
@@ -18,9 +18,12 @@ int exp_csp_submit(exp_csp_op_t op, unsigned table, const char *field,
                    const char *value, uint32_t *ticket);
 int exp_csp_result(uint32_t ticket, exp_csp_state_t *state,
                    char *output, size_t output_size);
+/* Read a collect-only ticket. Nonterminal tickets have an empty output. */
+int exp_csp_collect_result(uint32_t ticket, exp_csp_state_t *state,
+                           char *output, size_t output_size);
 /* Copy a cached table 0, 2, 3, 6, or 12 snapshot as JSON; never performs CAN I/O. */
 int exp_csp_snapshot_json(unsigned table, char *output, size_t output_size);
-/* Groups 0..3: THM, FLD, RBA, PC. Fails if the group is stale or invalid. */
+/* Groups 0..2: THM, FLD, RBA. Fails if the group is stale or invalid. */
 int exp_csp_icd_status(unsigned group, uint8_t *output, size_t output_size);
 /* Copy profile telemetry without issuing a transport request. */
 int exp_csp_thermal_status(uint8_t out[8]);

@@ -1,9 +1,9 @@
-# EXP dosing: Primer → Dose → Delivery
+# EXP Delivery: Primer → Dose → Delivery
 
-Use **EXP → Dosing**. Hardware selectors map logical V1/V2, P1 (water), P2 (air)
-and F1 to the physical EXP outputs. Select different valve outputs and different
-pump outputs. Configure the U11 driver type first if used. Frequency/amplitude
-are hardware drive settings, separate from the process parameters below.
+Use **EXP → Delivery**. Hardware selectors map logical V1/V2, P1 (water), P2 (air),
+P4 (air) and F1 to the physical EXP outputs. Select different valve outputs and different
+pump outputs. Configure the U11 driver type first if used. Set frequency and amplitude in the Pump U11/U15 panels, not in Delivery.
+P4 defaults to U15 ch4 and runs with P1 during B1 and B2.
 
 ## Editable process parameters
 
@@ -24,13 +24,13 @@ Valve pulses use the existing 30 ms service operation.
 
 1. Edit settings and **Apply configuration**. Only Apply sends the draft; DALTUI
    reads back the actual EXP configuration. Applying resets the order to B1.
-2. **Start B1 – primer**: open V1 and V2, start P1. While F1 reports air, wait for
+2. **Start B1 – primer**: open V1 and V2, start P1 and P4. While F1 reports air, wait for
    water without counting volume. As soon as a valid sample reports liquid,
    begin measuring Vprime. If water is already present, a preceding air event
-   is not required. If air returns, pause integration and resume from the next liquid sample. Stop P1 at Vprime. Close both valves and wait for the
+   is not required. If air returns, pause integration and resume from the next liquid sample. Stop both pumps at Vprime. Close both valves and wait for the
    user's B2 request.
-3. **Start B2 – dose**: open V1 and V2, start P1 and integrate F1 volume from
-   confirmed pump enable. At Vdrop, stop P1, close V1, then close V2. Wait for B3.
+3. **Start B2 – dose**: open V1 and V2, start P1 and P4 and integrate F1 volume from
+   confirmed pump enable. At Vdrop, stop both pumps, close V1, then close V2. Wait for B3.
 4. **Start B3 – delivery**: issue and acknowledge both valve CLOSE commands before enabling P2.
    Run P2 for Delivery time, stop P2, then issue both close commands again. B3 does not
    require initialized or valid flow data.
@@ -55,7 +55,7 @@ reports `TIMEOUT`, requests pump OFF and valve closure, then reports `ERROR`.
 A normal shutdown that crosses the deadline also fails the step. Cleanup can
 finish after the deadline; each unacknowledged shutdown action is bounded by the
 same Timeout value. A failed pump-stop action does not skip the attempts to close
-V1 and V2. Dosing no longer forces the shared SLN_HD supply off on an operation
+V1 and V2. Delivery no longer forces the shared SLN_HD supply off on an operation
 or shutdown error. It reports FAULT/ERROR, resets the next step to B1, and releases
 its resources while preserving an already-on shared supply. The same keep-on
 policy applies to later releases by device jobs that were still finishing.
@@ -73,38 +73,40 @@ chemical identification of water.
 
 ## Console / RS-422
 
-The console aliases and `exp_run ...` use the existing `02/0C` ASCII gateway.
-The fixed ICD v1.2 frames are unchanged. Use the exp_run gateway for the optional delay and automatic start:
+The OBC console uses `exp_cfg delivery` (02/01) and `exp_ctl delivery` (02/02). The former `dosing` spelling is also accepted. The following commands are for the EXP firmware CLI, which retains its `dose_*` aliases.
+The fixed ICD v1.2 frame lengths are unchanged. The Delivery record now
+encodes P4 at byte 31 as output ID + 1. Zero omits P4 for legacy clients.
+Zero for both Hz and Vpp uses the manual pump-panel settings.
 
 ```text
-dose_config <V1:1-4> <V2:1-4> <P1:0-4> <P2:0-4> <F1:1-2> <Hz> <Vpp> <Vprime_uL> <Vdrop_uL> <delivery_ms> <timeout_ms> [delay_ms]
-dose_start <1|2|3|all>
-dose_status
-dose_stop
+delivery_config <V1:1-4> <V2:1-4> <P1:0-4> <P2:0-4> <F1:1-2> <Hz> <Vpp> <Vprime_uL> <Vdrop_uL> <delivery_ms> <timeout_ms> [delay_ms [P4:0-4]]
+delivery_start <1|2|3|all>
+delivery_status
+delivery_stop
 ```
 
 For an automatic run from the OBC console:
 
 ```sh
-dal_flight_console exp_run dose_config 1 2 0 1 1 200 100 100 23 1000 3000 10
-dal_flight_console exp_run dose_start all
-dal_flight_console exp_run dose_status
+dal_flight_console exp_cfg delivery set 1 2 0 1 1 0 0 100 23 1000 3000 10 4
+dal_flight_console exp_ctl delivery start all
+dal_flight_console exp_cfg delivery status
 ```
 
 Pump output IDs: 0=U11, 1–4=U15 channels. F1 selector 1/2 maps to Flow Service
 channel 0/1. Example on OBC:
 
 ```sh
-dal_flight_console dose_config 1 2 0 1 1 200 100 100 23 1000 3000
-dal_flight_console dose_start 1
-dal_flight_console dose_status
+dal_flight_console exp_cfg delivery set 1 2 0 1 1 0 0 100 23 1000 3000 10 4
+dal_flight_console exp_ctl delivery start 1
+dal_flight_console exp_cfg delivery status
 # Wait for B1=DONE and busy=0 before explicitly starting B2:
-dal_flight_console dose_start 2
+dal_flight_console exp_ctl delivery start 2
 # Wait for B2=DONE and busy=0 before explicitly starting B3:
-dal_flight_console dose_start 3
-dal_flight_console dose_status
+dal_flight_console exp_ctl delivery start 3
+dal_flight_console exp_cfg delivery status
 # Cancel the active step, or reset the waiting sequence:
-dal_flight_console dose_stop
+dal_flight_console exp_ctl delivery stop
 ```
 
 Status reports applied `prime`, `drop`, `delivery_ms`, `timeout_ms`, `delay_ms`, active `step`,

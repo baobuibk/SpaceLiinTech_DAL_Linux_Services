@@ -355,11 +355,11 @@ mod history_color_tests {
                 true,
                 Color::White,
             ),
-            ("exp_stat", "state 0 activated 0 error 0", true, Color::White),
-            ("pc_reset_error", "done", true, Color::Indexed(153)),
+            ("exp_stat", "Delivery idle error 0", true, Color::White),
+            ("delivery_status", "done", true, Color::Indexed(153)),
             ("rba_stat", "driver init 1 fault 1", true, Color::Red),
-            ("exp_stat", "state 5 activated 1 error 1", true, Color::Red),
-            ("exp_stat", "state 0 activated 0 error 0", false, Color::Red),
+            ("exp_stat", "Delivery fault error 1", true, Color::Red),
+            ("exp_stat", "Delivery idle error 0", false, Color::Red),
         ];
         for (command, summary, ok, expected) in cases {
             let mut st = State::new();

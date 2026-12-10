@@ -36,11 +36,8 @@ class ExpFirmware(unittest.TestCase):
     def test_orc_01_reply_literals_the_obc_matches_on(self):
         literals = [
             "DAL_EXP firmware v", " build ", "requested=", "observed=UNKNOWN", "REFUSED",
-            "Power %s %s: %s", "PC_STAT ", "OK pc_activate", "OK pc_deactivate",
-            "pc already activated", "pc already deactivated", "pc test sent", "pc replace sent",
-            "pc circulation sent", "pc onground preset sent", "pc standby sent", "pc stop sent",
-            "pc reset_error sent", "pc onground_control sent", "THP_CFG ", "THM_CTL ", "THM_STAT6 ",
-            "THM_CFG ", "FLD_STAT ", "RBA_STAT ", "Pump request QUEUED id=", "OK pc_valve_conf_pulse",
+            "Power %s %s: %s", "THP_CFG ", "THM_CTL ", "THM_STAT6 ",
+            "THM_CFG ", "FLD_STAT ", "RBA_STAT ", "Pump request QUEUED id=",
             "ERROR THP_CFG invalid record", "ERROR THP_CFG refused", "THP_CTL ",
             "ERROR THP_CTL invalid selector", "ERROR THP_CTL refused",
             "ERROR THM_CTL INVALID", "ERROR THM_CTL REFUSED", "ERROR thm_cfg: use thm_cfg [64 hex digits]",
@@ -53,9 +50,9 @@ class ExpFirmware(unittest.TestCase):
         self.assertEqual(missing, [], "reply text the OBC depends on no longer appears in the EXP firmware")
 
     def test_orc_02_wire_commands_registered(self):
-        names = ["thm_wire_ctl", "thm_wire_stat", "rba_wire_stat", "fld_wire_stat", "pc_wire_stat",
+        names = ["thm_wire_ctl", "thm_wire_stat", "rba_wire_stat", "fld_wire_stat",
                  "thp_wire_cfg", "thp_wire_ctl", "power_all_get", "power_exp12v_on", "power_sln_hd_off", "power_motor_on",
-                 "cfg_json_pc", "json_chunk", "thm_cfg", "pc_onground_control", "pump_enable", "pump_disable",
+                 "json_chunk", "thm_cfg", "pump_enable", "pump_disable",
                  "pump4_enable", "pump4_disable", "pump_set_freq", "pump4_set_freq", "pump_set_volt",
                  "pump4_set_volt", "pump_type_set", "pump_detect", "pump4_detect", "pump_result",
                  "motor", "motor5_move", "motor5_goto", "motor5_run", "motor5_home", "motor5_stop",

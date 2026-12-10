@@ -24,8 +24,7 @@ status from table 12. The EXP data worker watches table 6 and uses the MCU
 UART CLI's `data_ready_collect`, `data_read`, and `data_ready_done` commands
 to archive objects. It verifies length and CRC-32 before acknowledging the
 MCU. The default archive root is `/home/bee/data` (override with
-`DAL_EXP_DATA_DIR`); thermal camera frames are saved in `images/exp`, PC logs
-in `logs/pc`, and LWL data in `logs/lwl`. Use the same root for `DAL_DATA_DIR`
+`DAL_EXP_DATA_DIR`); thermal camera frames are saved in `images/exp` and LWL data in `logs/lwl`. Use the same root for `DAL_DATA_DIR`
 to make those files visible to `dat_*`.
 
 With CSP disabled, the UART worker caches legacy compact status only. Periodic
@@ -91,15 +90,14 @@ console command to its RS-422 TYPE/ADDRESS, binary TC payload, and TM reply.
 The [availability checklist](dal-extensions.md) lists operations without a public command.
 
 Thermal (`thm_*`), fluidic (`fld_*`), RBA motor (`rba_*`),
-PC experiment (`exp_*`) and thermal-profile (`thp_*`) commands are bridged to the EXP over
+Delivery (`exp_*`) and thermal-profile (`thp_*`) commands are bridged to the EXP over
 its UART CLI; the register lists each TYPE/ADDRESS.
 
-File types are `0` = HK housekeeping (`logs/hk`), `1` = SCI1 images, and `2` = SCI2 LWL/PC logs (`logs/lwl`, `logs/pc`). File indexes are
+File types are `0` = HK housekeeping (`logs/hk`), `1` = SCI1 images, and `2` = SCI2 LWL logs (`logs/lwl`). File indexes are
 zero-based and fit in a U16. `chunk_size` is 1–32768 bytes; `dat_get` uses a
 zero-based U32 chunk index. `dat_mrk` accepts 0–254; `0xFF` is reserved.
 `dat_lst` returns counts, so select files by type and index to obtain names.
-The logs list includes `HK0_YYYYMMDD.csv`, `HK1_YYYYMMDD.csv`, LWL logs,
-and PC experiment logs. See the [storage layout](icd1.2.md#current-data-storage).
+The logs list includes `HK0_YYYYMMDD.csv`, `HK1_YYYYMMDD.csv` and LWL logs. See the [storage layout](icd1.2.md#current-data-storage).
 
 ### Native command details
 

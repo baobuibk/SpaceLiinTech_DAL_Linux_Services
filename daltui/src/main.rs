@@ -1,5 +1,6 @@
 mod app;
 mod controls;
+mod collect;
 mod data_transfer;
 mod dose;
 mod flow;

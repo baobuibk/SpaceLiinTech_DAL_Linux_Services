@@ -78,7 +78,7 @@ typedef struct {
     uint16_t schema;
     uint32_t seq, tick_ms, boot_id, group_tick_ms[4];
     uint8_t layout_ver, valid_mask;
-    uint8_t thm_stat[6], fld_stat[16], rba_stat[16], pc_stat;
+    uint8_t thm_stat[6], fld_stat[16], rba_stat[16];
     HkIrProfile profile[2];
     char build_id[21];
 } HkExpIcdStatus;

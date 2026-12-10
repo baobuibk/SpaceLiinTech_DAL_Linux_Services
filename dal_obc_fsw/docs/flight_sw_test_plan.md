@@ -81,9 +81,9 @@ empty), little-endian fields, 32768-byte payload cap, `0xFE` debug ACK, 41-byte
 | `01/18` | `fld_stat [get]` | 0 | 16 | `01` reserved bits set / non-hex reply; `03` |
 | `01/1A` | `rba_ctl init\|move\|goto\|jog\|home\|stop\|disable\|result …` | 8 | 0, 4 (id) or 12 (result) | `01` bad opcode/motor/speed (>200)/zero move/jog value; `03` |
 | `01/1B` | `rba_stat [get]` | 0 | 16 | `01` inconsistent bytes (`out[4]/[5]>5`, speeds >200, …); `03` |
-| `02/00` | `exp_stat` (added 21:18, 2026-10-28) | 0 | 1 | `00` len≠0; `01` EXP reply lacks `PC_STAT <hex>` or the byte is impossible (state 7; bit 5 needs state 1–3; bit 6 needs state 3) |
-| `02/01` | `exp_cfg get\|…` (added 2026-10-28, after the first draft of this plan) | 0 or 32 | 32 | Same handler as `fld_cfg` (`01/16`) except sub-ops 8 (pump type) and 9 (pump detect), which return `01`. Console forms also list `datalog on\|off` and `defaults` in `help`; their wire encoding has not been reviewed yet |
-| `02/02` | `exp_ctl activate\|deactivate\|test\|replace\|circulation [both\|a\|b]\|ground <preset>\|standby\|stop\|reset_error` (added 21:11, 2026-10-28) | 8 | 0 | `00` len≠8; `01` bytes 2–7 nonzero, opcode ∉ 1–9, selector out of range for the opcode (0–2 for test/replace/circulation, 0–3 for ground, 0 otherwise), EXP answered `ERROR`/unexpected text; `03` UART failure |
+| `02/00` | `exp_stat` | 0 | 1 | Delivery summary, bits 5–7. |
+| `02/01` | `exp_cfg delivery` | 32 | 32 | Object 1 configuration and status. |
+| `02/02` | `exp_ctl delivery` | 8 | 4 | Start a step, start the sequence, or stop. |
 | `02/04` | `thp_en heater <0-3> start\|stop\|status\|resume`, `thp_en ir <0-1> start\|stop\|status` (added 22:21, 2026-10-28) | 1 | 1 | `00` len≠1; `01` reserved bits 5–7 set, IR channel > 1, IR resume, MCU refusal (`ERROR THP_CTL refused`), missing `THP_CTL <hex>`, phase out of range for the kind, or running bit inconsistent with the phase; `03` UART failure. TM byte: bits 0–2 phase, 3–5 fault reason, 6 configured, 7 running. Docs: `icd1.2.md#cmd-02-04-payload` |
 | `02/03` | `thp_cfg heater\|ir get\|set …` (added 22:09, 2026-10-28) | 32 | 32 | `00` len≠32; `01` action/kind/index out of range (heater 0–3, IR 0–1), get with bytes 3–31 non-zero, heater set with bytes 28–31 non-zero, or the EXP answers `ERROR THP_CFG …`, omits `THP_CFG <64 hex>`, or echoes different action/kind/index; `03` UART failure. Layout: docs `icd1.2.md#cmd-02-03-payload` |
 | `02/0A` | `exp_ping` | 0 | 3 + text | `00` if len≠0 |
@@ -176,7 +176,7 @@ unchanged. EXP firmware: new or changed since the last pass are the IR temperatu
 | Heater profile rules: NTC index < 4, delta > 0, cutoff > set point and ≤ 200.00 °C, set point ≥ −100.00 °C, timeout 1–60000 ms, slew 1–100 %/s, gains finite and ≥ 0; refused while the profile runs; persisted to MRAM | `profile_state.c` | same |
 | IR profile rules: camera 0–1, ROI inside 32×24, target < cutoff, rise > 0, duty 1–25 % (`IR_HARD_MAX_DUTY_PCT`), slew 1–100, period 250–10000 ms, timeout > period and ≤ 60000, gains ≥ 0; RAM only, lost on reboot; a get of an unconfigured IR profile is refused | `app_ir_temperature.c` | same; the OBC `thp_cfg ir` path has no way to know whether a profile survived a reboot |
 | Power status line is `Power <rail> requested=<ON\|OFF> observed=UNKNOWN phase=<…> last=<…> seq=<n>` followed by an `owners=…` line | `cli_power.c` | `ExpModel` now prints exactly that (it used to print `actual=`) |
-| Replies the OBC matches on (`PC_STAT`, `pc … sent`, `THM_CTL`, `FLD_STAT`, `RBA_STAT`, `Pump request QUEUED id=`, `DAL_EXP firmware v…`) | various `cli_*.c` | `test_oracle.py` fails if any literal disappears from the firmware source |
+| Replies the OBC matches on (`THM_CTL`, `FLD_STAT`, `RBA_STAT`, `Pump request QUEUED id=`, `DAL_EXP firmware v…`) | various `cli_*.c` | `test_oracle.py` fails if any literal disappears from the firmware source |
 
 The oracle checks need the reference checkout under `service/ref` and skip otherwise. They only prove that strings and registered
 commands exist; reply semantics are still checked by the fakes, so when the firmware changes behaviour the fake has to be updated
@@ -357,7 +357,7 @@ file; the sim run points the file backend at it with `DAL_DATA_DIR`.
 
 The fake EXP echoes the markers the handlers parse (`THM_CFG <64 hex>`, `THM_CTL s d id`,
 `THM_STAT6 <12 hex>`, `FLD_STAT <32 hex>`, `RBA_STAT <32 hex>`, `Pump request QUEUED id=N`,
-`<STATE> request=N position=P`, `OK pc_…`). Each case asserts both the wire reply and
+`<STATE> request=N position=P`). Each case asserts both the wire reply and
 the exact EXP command string generated.
 
 | ID | Case | Expected |
@@ -537,9 +537,9 @@ run with `make -C service/dal_obc_fsw fsw-sim-test`. Latest full run: **198 case
 | Negative/robustness | T-NEG-01, 02, 04 and a 32 KB garbage-payload pass over every command (T-NEG-02) |
 | Debug shell/handoff | T-SHL-01…07, T-DBG-01/02 (handoff runs against the stub `systemctl`) |
 | File transfer | T-DAT-01…08, 10…15 (new `DAL_DATA_DIR` override; production default unchanged) |
-| `exp_ctl` / `exp_cfg` | new T-PC-01…05 (every opcode → exact EXP command, rejects touch no UART), T-PC-10…12 |
+| `exp_ctl` / `exp_cfg` | Delivery object and reserved selector tests |
 | System and power | T-SYS-01…05, T-RTC-01/03, T-VOUT-01…07, T-PEN-01…07/10…12/20/21, T-PST-01…05/10…12, T-CON-07 (`gui_state`), against `FakePdu`, `ExpModel` and fake LED files |
-| `exp_stat` | T-PC-20…24 |
+| `exp_stat` | Delivery status bits and UART command check |
 | `thp_cfg` | T-THP-01…08 (wire, against `ThermalProfiles`, which copies the firmware's validation), T-THP-10…14 (console parser, D18) |
 | Thermal manual control | T-THM-01…06 (`thm_cfg` get/merge/ranges/lengths/refusal/bad replies), T-THM-10…15 (`thm_ctl` heater and IR, shape rules, power and ceiling refusals, `thm_stat` consistency) against `Actuators` in `fake_actuators.py` |
 | Fluidics | T-FLD-01…08 (valve mask, pump type gate, value ranges, `fld_stat` layout and malformed replies, pump detect/result tickets) |

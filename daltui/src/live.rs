@@ -95,7 +95,6 @@ pub struct Live {
     buffer_probe_at: f64,
     /// Pending asynchronous pump detect: (request id, target 0 = U11 / 1 = U15, sent at).
     pub pump_req: Option<(u32, u8, f64)>,
-    pub valve_verify_at: Option<f64>,
     /// MCU-confirmed heater duty while the periodic table-12 cache catches up.
     pub heater_pending: [Option<(u8, f64)>; 4],
     /// One cache read after the next FSW housekeeping cycle following profile control.
@@ -159,7 +158,6 @@ impl Live {
             buffer_probe_attempts: 0,
             buffer_probe_at: 0.0,
             pump_req: None,
-            valve_verify_at: None,
             heater_pending: [None; 4],
             gui_state_age: -1.0,
             burn_verify_until: None,
@@ -200,7 +198,6 @@ impl Live {
         self.cam_wait = [None; 2];
         self.cam_download_wait = [None; 2];
         self.pump_req = None;
-        self.valve_verify_at = None;
         self.heater_pending = [None; 4];
         self.update_req = false;
         self.round = None;
@@ -280,7 +277,7 @@ fn poll_set() -> Vec<Cmd> {
     vec![
         proto::ping(), proto::sys_info(), proto::sys_rtc_get(), proto::sen_temperature(),
         proto::sen_flow(), proto::tm_get(), proto::pwr_stat(), proto::pdu_vout_get(),
-        proto::uvc_stat(), proto::thm_stat(), proto::fld_stat(), proto::rba_stat(), proto::exp_stat(),
+        proto::uvc_stat(), proto::thm_stat(), proto::fld_stat(), proto::rba_stat(),
     ]
 }
 
@@ -289,6 +286,7 @@ impl Sim {
     pub fn enter_live(&mut self) {
         self.lev = crate::lev::Lev::default();
         self.exp.flows = crate::flow::Flow::default();
+        self.exp.collect = crate::collect::Collect::default();
         self.exp.dose.actual = None;
         self.exp.dose.status = None;
         self.exp.dose.seen = None;
@@ -390,10 +388,15 @@ impl Sim {
             self.live.self_test_poll = None;
             self.live.send(proto::self_test(false), Why::Action("system.self_test_status".into()));
         }
+        if self.live.pending == 0 {
+            if let Some(cmd) = self.exp.collect.poll(self.t) {
+                self.live.send(cmd, Why::Action("exp.collect_poll".into()));
+            }
+        }
         if self.exp.dose.watch && self.live.pending == 0 && self.t - self.exp.dose.queried >= 1.0 {
             self.exp.dose.queried = self.t;
             self.live.send(
-                proto::dosing_cfg(3,&self.exp.dose).expect("fixed status operation"),
+                proto::delivery_cfg(3,&self.exp.dose).expect("fixed status operation"),
                 Why::Action("dose follow-up".into()),
             );
         }
@@ -538,11 +541,6 @@ impl Sim {
                 self.live.send(proto::fld_pump_result(id), Why::Refresh);
             }
         }
-        if self.live.valve_verify_at.is_some_and(|at| self.t >= at) && self.live.pending == 0 {
-            self.live.valve_verify_at = None;
-            self.live.send(proto::fld_stat(), Why::Refresh);
-            self.live.send(proto::exp_stat(), Why::Refresh);
-        }
         if let Some(until) = self.live.burn_verify_until {
             if self.t >= until {
                 self.live.burn_verify_until = None;
@@ -626,6 +624,9 @@ impl Sim {
         }
         match plan(self, id, &act) {
             Ok(cmds) => {
+                if id.starts_with("exp.collect_") {
+                    self.exp.collect.begin(&cmds[0], self.t);
+                }
                 for command in &cmds {
                     note_exp_power_intent(self, command);
                 }
@@ -673,9 +674,6 @@ impl Sim {
                         self.live.cam_download_wait[camera] = Some(self.t);
                     }
                 }
-                if id == "exp.pc_profile_apply" {
-                    self.exp.pc_apply_pending = cmds.len();
-                }
                 if id == "obc.lev_cal_get" && self.live.link.is_some() {
                     self.lev.reading_offsets = true;
                     self.lev.offset_status = "Reading".into();
@@ -685,13 +683,6 @@ impl Sim {
                     self.live.send(c, Why::Action(id.to_string()));
                 }
                 // Re-read what the action may have changed.
-                if id == "exp.pc_flow_policy_apply" {
-                    self.live
-                        .send(proto::exp_run("pc_profile_show"), Why::Refresh);
-                }
-                if id == "exp.pc_manual_valves_apply" {
-                    self.live.valve_verify_at = Some(self.t + 1.2);
-                }
                 if !matches!(
                     id,
                     "obc.led_pwm" | "obc.usb_params_set"
@@ -713,7 +704,7 @@ impl Sim {
                         | "exp.mmap_read"
                 ) && !id.starts_with("exp.dose_")
                     && !id.starts_with("exp.flow_")
-                    && !id.starts_with("exp.pc_")
+                    && !id.starts_with("exp.collect_")
                     && !id.starts_with("exp.profile_")
                     && !id.starts_with("exp.cam_pi_")
                     && !id.starts_with("exp.ht_")
@@ -792,6 +783,9 @@ pub fn unwired(id: &str) -> Option<&'static str> {
 }
 
 pub fn unwired_in(mode: Mode, id: &str) -> Option<&'static str> {
+    if mode == Mode::Console && id.starts_with("exp.collect_") {
+        return Some("Collect requires RS-422 mode");
+    }
     if mode != Mode::Sim && !is_local(id) && (
         (id.starts_with("exp.cam_") && !id.starts_with("exp.cam_pi_") && !matches!(id,
             "exp.cam_apply" | "exp.cam_capture" | "exp.cam_status" | "exp.cam_init" | "exp.cam_buffer_on" | "exp.cam_buffer_off")) ||
@@ -800,7 +794,7 @@ pub fn unwired_in(mode: Mode, id: &str) -> Option<&'static str> {
             "pdu.fault_clear" | "pdu.heartbeat" | "pdu.led_on" | "pdu.led_off" |
             "exp.mlimits_apply" |
             "exp.mlevels_apply" |
-            "exp.pc_profile_read" | "exp.u11_init" | "exp.u15_init" | "exp.pc_manual_pump_init" |
+            "exp.u11_init" | "exp.u15_init" |
             "exp.ir_apply") ) {
         return Some("Unavailable through ICD v1.2");
     }
@@ -809,6 +803,7 @@ pub fn unwired_in(mode: Mode, id: &str) -> Option<&'static str> {
 
 /// Selectors and staged values only edit the draft; the matching Set action sends them.
 fn is_local(id: &str) -> bool {
+    if crate::collect::field(id).is_some() { return true; }
     if matches!(id, "exp.flow_channel" | "exp.flow_mode") {
         return true;
     }
@@ -823,9 +818,6 @@ fn is_local(id: &str) -> bool {
     }
     if let Some((_, field)) = crate::controls::ir_field(id) {
         return matches!(field, "max" | "duty" | "pwm" | "time");
-    }
-    if crate::sim::pc_field_index(id).is_some() {
-        return true;
     }
     matches!(
         id,
@@ -897,33 +889,6 @@ fn is_local(id: &str) -> bool {
             | "exp.cam_delta"
             | "exp.burn_sel"
             | "exp.burn_time"
-            | "exp.pc_v1"
-            | "exp.pc_v2"
-            | "exp.pc_v3"
-            | "exp.pc_v4"
-            | "exp.pc_pulse"
-            | "exp.pc_flow_ch"
-            | "exp.pc_log_ms"
-            | "exp.pc_route"
-            | "exp.pc_route_case"
-            | "exp.pc_rv1"
-            | "exp.pc_rv2"
-            | "exp.pc_rv3"
-            | "exp.pc_rv4"
-            | "exp.pc_manual_v1"
-            | "exp.pc_manual_v2"
-            | "exp.pc_manual_v3"
-            | "exp.pc_manual_v4"
-            | "exp.pc_target"
-            | "exp.pc_field"
-            | "exp.pc_value"
-            | "exp.pc_minflow"
-            | "exp.pc_flow_action"
-            | "exp.pc_flow_check"
-            | "exp.pc_flow_delay"
-            | "exp.pc_fail_samples"
-            | "exp.pc_case"
-            | "exp.pc_ground"
     )
 }
 
@@ -935,7 +900,6 @@ fn refresh_after(sub: Sub) -> Vec<Cmd> {
             proto::thm_stat(),
             proto::fld_stat(),
             proto::rba_stat(),
-            proto::exp_stat(),
         ],
         Sub::Pdu => vec![
             proto::pwr_stat(),
@@ -976,44 +940,6 @@ fn idx(id: &str) -> usize {
     id.chars().last().and_then(|c| c.to_digit(10)).unwrap_or(0) as usize
 }
 
-fn pc_profile_setting(target: usize, field: u8, value: u32, name: &str, display: String) -> Cmd {
-    let mut p = [0u8; 32];
-    p[1] = 6;
-    p[2] = target as u8;
-    p[3] = field;
-    p[4..8].copy_from_slice(&value.to_le_bytes());
-    let profile = ["global", "test", "replace", "circulation"][target];
-    proto::exp_cfg(format!("exp_cfg profile {profile} {name} {display}"), p)
-}
-
-fn pc_profile_name_setting(name: &str) -> Cmd {
-    let mut p = [0u8; 32];
-    p[1] = 6;
-    p[3] = 17;
-    p[4..4 + name.len()].copy_from_slice(name.as_bytes());
-    proto::exp_cfg(format!("exp_cfg profile global name {name}"), p)
-}
-
-fn sync_pc_field(exp: &mut crate::sim::Exp, target: usize, index: usize, value: i32) {
-    if !crate::sim::pc_field_allowed(target, index) {
-        return;
-    }
-    // pc_profile_show prints minflow/volume to two decimal places, while the
-    // command carries three. Keep the exact value confirmed by the set ACK.
-    let value = if matches!(index, 1 | 5) {
-        exp.pc_applied[target][index]
-            .filter(|old| (old - value).abs() <= 5)
-            .unwrap_or(value)
-    } else {
-        value
-    };
-    exp.pc_applied[target][index] = Some(value);
-    if exp.pc_dirty[target][index] {
-        exp.pc_dirty[target][index] = exp.pc_fields[target][index] != value;
-    } else {
-        exp.pc_fields[target][index] = value;
-    }
-}
 
 /// Control id + action -> flight commands. `Err` explains why nothing is sent.
 pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
@@ -1028,6 +954,7 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
 fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
     if let Some(action) = id.strip_prefix("obc.lev_") { return Ok(vec![s.lev.command(action)?]); }
     if id.starts_with("exp.flow_") { return s.exp.flows.plan(id); }
+    if id.starts_with("exp.collect_") { return s.exp.collect.plan(id); }
     if id.starts_with("obc.dat_") {
         return s.transfer.plan(id);
     }
@@ -1126,296 +1053,15 @@ fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             one(proto::uvc_capture(cam as u8 + 1, rid))
         }
 
-        "exp.dose_apply" => one(proto::dosing_cfg(1,&e.dose)?),
-        "exp.dose_status" => Ok(vec![proto::dosing_cfg(2,&e.dose)?,proto::dosing_cfg(3,&e.dose)?]),
-        "exp.dose_stop" => one(proto::dosing_ctl(2,0)),
+        "exp.dose_apply" => one(proto::delivery_cfg(1,&e.dose)?),
+        "exp.dose_status" => Ok(vec![proto::delivery_cfg(2,&e.dose)?,proto::delivery_cfg(3,&e.dose)?]),
+        "exp.dose_stop" => one(proto::delivery_ctl(2,0)),
         "exp.dose_b1" | "exp.dose_b2" | "exp.dose_b3" | "exp.dose_all" => {
-            if !e.dose.matches_actual() { return Err("Read or apply Dosing configuration first".into()); }
+            if !e.dose.matches_actual() { return Err("Read or apply Delivery configuration first".into()); }
             let step=match id { "exp.dose_b1"=>1,"exp.dose_b2"=>2,"exp.dose_b3"=>3,_=>0 };
-            one(proto::dosing_ctl(1,step))
+            one(proto::delivery_ctl(1,step))
         }
 
-        // PC experiment: native ICD 02/01 configuration and 02/02 operations.
-        "exp.pc_map_apply" => {
-            let v = e.pc_valves;
-            if v.iter().any(|x| *x > 3) || (0..4).any(|i| (i + 1..4).any(|j| v[i] == v[j])) {
-                return Err("V1–V4 must map to four unique channels 0–3".into());
-            }
-            let mut p = [0u8; 32];
-            p[1] = 1;
-            for i in 0..4 {
-                p[2 + i] = v[i] as u8;
-            }
-            one(proto::exp_cfg(
-                format!("exp_cfg valve map {} {} {} {}", v[0], v[1], v[2], v[3]),
-                p,
-            ))
-        }
-        "exp.pc_pulse_apply" => {
-            let mut p = [0u8; 32];
-            p[1] = 2;
-            p[4..8].copy_from_slice(&(e.pc_pulse as u32).to_le_bytes());
-            one(proto::exp_cfg(
-                format!("exp_cfg valve pulse {}", e.pc_pulse),
-                p,
-            ))
-        }
-        "exp.pc_route_apply" => {
-            let route = e.pc_route;
-            let selection = e.pc_route_case;
-            if (1..=3).contains(&route) && selection > 1 {
-                return Err("Test, Replace and Circulation routes only have cases A/B".into());
-            }
-            let mut p = [0u8; 32];
-            p[1] = 5;
-            p[2] = route as u8;
-            p[3] = selection as u8;
-            for i in 0..4 {
-                if e.pc_route_valves[i] {
-                    p[4] |= 1 << i;
-                }
-            }
-            let kind = ["standby", "test", "replace", "circulation", "ground"][route];
-            let selection_text = if route == 0 {
-                "".to_string()
-            } else if route == 4 {
-                format!(
-                    " {}",
-                    ["protein_a", "protein_b", "precip_respol", "precip_rsvb"][selection]
-                )
-            } else {
-                format!(" {}", ["a", "b"][selection])
-            };
-            let bits = e.pc_route_valves.map(|v| if v { 1 } else { 0 });
-            one(proto::exp_cfg(
-                format!(
-                    "exp_cfg route {kind}{selection_text} {} {} {} {}",
-                    bits[0], bits[1], bits[2], bits[3]
-                ),
-                p,
-            ))
-        }
-        "exp.pc_flow_apply" => {
-            let mut p = [0u8; 32];
-            p[1] = 3;
-            p[4] = e.pc_flow_ch as u8;
-            one(proto::exp_cfg(
-                format!("exp_cfg flow channel {}", e.pc_flow_ch),
-                p,
-            ))
-        }
-        "exp.pc_log_ms_apply" => {
-            let mut p = [0u8; 32];
-            p[1] = 4;
-            p[4..8].copy_from_slice(&(e.pc_log_ms as u32).to_le_bytes());
-            one(proto::exp_cfg(
-                format!("exp_cfg flow interval {}", e.pc_log_ms),
-                p,
-            ))
-        }
-        "exp.pc_flow_policy_apply" => {
-            let target = e.pc_target;
-            if target == 0 {
-                return Err("select Test, Replace or Circulation profile".into());
-            }
-            if e.pc_state != "STANDBY" {
-                return Err("stop PC and confirm STANDBY before changing flow policy".into());
-            }
-            let i = target - 1;
-            let minflow = e.pc_minflow_milli[i];
-            let delay = e.pc_flow_delay_ms[i];
-            if !(0..=1_000_000).contains(&minflow) || !(0..=1_000_000).contains(&delay) {
-                return Err("min flow or grace period is outside the configured range".into());
-            }
-            let action = e.pc_flow_action[i];
-            if action > 2 {
-                return Err("invalid low-flow action".into());
-            }
-            let mut commands = vec![
-                pc_profile_setting(
-                    target,
-                    2,
-                    minflow as u32,
-                    "minflow",
-                    format!("{}.{:03}", minflow / 1000, minflow % 1000),
-                ),
-                pc_profile_setting(target, 14, delay as u32, "flow_delay", delay.to_string()),
-            ];
-            if target < 3 {
-                let count = e.pc_fail_samples[i];
-                if !(1..=100).contains(&count) {
-                    return Err("fail samples must be 1–100".into());
-                }
-                commands.push(pc_profile_setting(
-                    target,
-                    15,
-                    count as u32,
-                    "fail_samples",
-                    count.to_string(),
-                ));
-            }
-            commands.push(pc_profile_setting(
-                target,
-                3,
-                action as u32,
-                "flow_action",
-                ["none", "warn", "stop"][action].into(),
-            ));
-            commands.push(pc_profile_setting(
-                target,
-                13,
-                e.pc_flow_check[i] as u32,
-                "flow_check",
-                (e.pc_flow_check[i] as u8).to_string(),
-            ));
-            Ok(commands)
-        }
-        "exp.pc_profile_apply" => {
-            if e.pc_state != "STANDBY" {
-                return Err("stop PC and confirm STANDBY before changing profile".into());
-            }
-            if e.pc_apply_pending != 0 {
-                return Err("profile Apply is still in progress".into());
-            }
-            let target = e.pc_target;
-            let mut commands = Vec::new();
-            for (i, name) in crate::sim::PC_FIELDS.iter().enumerate() {
-                if !crate::sim::pc_field_allowed(target, i) || !e.pc_dirty[target][i] {
-                    continue;
-                }
-                let value = e.pc_fields[target][i];
-                let max = if i == 5 { i32::MAX } else { 1_000_000 };
-                if !(0..=max).contains(&value)
-                    || (i == 14 && !(1..=100).contains(&value))
-                    || (i == 3 && !(8..=1_992).contains(&value))
-                    || (i == 4 && value > 250)
-                    || (i == 5 && value == 0)
-                    || (matches!(i, 12 | 15 | 10) && value > 1)
-                    || (i == 2 && value > 2)
-                {
-                    return Err(format!("{name} is outside its allowed range"));
-                }
-                let display = match i {
-                    1 | 5 => format!("{}.{:03}", value / 1000, value % 1000),
-                    2 => ["none", "warn", "stop"][value as usize].to_string(),
-                    10 => ["time", "volume"][value as usize].to_string(),
-                    _ => value.to_string(),
-                };
-                commands.push(pc_profile_setting(
-                    target,
-                    (i + 1) as u8,
-                    value as u32,
-                    name,
-                    display,
-                ));
-            }
-            if target == 0 && e.pc_name_dirty {
-                let name = &e.pc_name_draft;
-                if name.is_empty()
-                    || name.len() > 23
-                    || !name.bytes().all(|b| (0x21..=0x7e).contains(&b))
-                {
-                    return Err(
-                        "profile name must be 1–23 printable ASCII characters without spaces"
-                            .into(),
-                    );
-                }
-                commands.push(pc_profile_name_setting(name));
-            }
-            if commands.is_empty() {
-                return Err("no changed profile fields to apply".into());
-            }
-            Ok(commands)
-        }
-        "exp.pc_datalog" | "exp.pc_resume" => {
-            let mut p = [0u8; 32];
-            p[1] = if id == "exp.pc_datalog" { 10 } else { 7 };
-            p[4] = on as u8;
-            let text = if id == "exp.pc_datalog" {
-                format!("exp_cfg datalog {}", if on { "on" } else { "off" })
-            } else {
-                format!("exp_cfg resume {}", on as u8)
-            };
-            one(proto::exp_cfg(text, p))
-        }
-        "exp.pc_status" => {
-            let mut record=[0;32];
-            record[1]=12;
-            Ok(vec![proto::exp_stat(),proto::exp_cfg("exp_cfg pc status".into(),record)])
-        }
-        "exp.pc_activate" => one(proto::exp_ctl(1, 0, "exp_ctl activate".into())),
-        "exp.pc_deactivate" => one(proto::exp_ctl(2, 0, "exp_ctl deactivate".into())),
-        "exp.pc_test" | "exp.pc_replace" | "exp.pc_circulate" => {
-            let (op, verb) = match id {
-                "exp.pc_test" => (3, "test"),
-                "exp.pc_replace" => (4, "replace"),
-                _ => (5, "circulation"),
-            };
-            let choice = e.pc_case as u8;
-            one(proto::exp_ctl(
-                op,
-                choice,
-                format!("exp_ctl {verb} {}", ["both", "a", "b"][e.pc_case]),
-            ))
-        }
-        "exp.pc_ground_apply" => {
-            let route = ["protein_a", "protein_b", "precip_respol", "precip_rsvb"][e.pc_ground];
-            one(proto::exp_ctl(
-                6,
-                e.pc_ground as u8,
-                format!("exp_ctl ground {route}"),
-            ))
-        }
-        "exp.pc_standby" => one(proto::exp_ctl(7, 0, "exp_ctl standby".into())),
-        "exp.pc_stop" => one(proto::exp_ctl(8, 0, "exp_ctl stop".into())),
-        "exp.pc_reset_error" => one(proto::exp_ctl(9, 0, "exp_ctl reset_error".into())),
-        "exp.pc_manual_valves_apply" => {
-            if !e.pc_activated || !matches!(e.pc_state.as_str(), "STANDBY" | "ONGROUND") {
-                return Err(
-                    "activate PC and enter STANDBY/ONGROUND before manual valve control".into(),
-                );
-            }
-            if e.u11.en {
-                return Err("stop the pump before changing manual valve directions".into());
-            }
-            let mask = e
-                .pc_manual_valves
-                .iter()
-                .enumerate()
-                .fold(0u8, |bits, (i, &v)| bits | ((v as u8) << i));
-            one(proto::fld_valve_mask(mask))
-        }
-        "exp.pc_manual_pump_freq_set"
-        | "exp.pc_manual_pump_volt_set"
-        | "exp.pc_manual_pump_on"
-        | "exp.pc_manual_pump_off" => {
-            if e.pc_activated {
-                return Err("deactivate PC before manual U11 control".into());
-            }
-            if !e.sln {
-                return Err("turn on the SLN/HD rail first".into());
-            }
-            if !e.u11.inited && id != "exp.pc_manual_pump_off" {
-                return Err("initialize U11 before manual pump control".into());
-            }
-            match id {
-                "exp.pc_manual_pump_freq_set" => {
-                    if !(8..=1992).contains(&e.u11.freq_staged) {
-                        return Err("U11 frequency must be 8–1992 Hz".into());
-                    }
-                    one(proto::fld_pump(1, 2, 0, e.u11.freq_staged as u32))
-                }
-                "exp.pc_manual_pump_volt_set" => {
-                    if !(0..=150).contains(&e.u11.volt_staged) {
-                        return Err("U11 voltage must be 0–150 Vpp".into());
-                    }
-                    one(proto::fld_pump(1, 3, 0, e.u11.volt_staged as u32))
-                }
-                "exp.pc_manual_pump_on" => one(proto::fld_pump(1, 1, 0, 0)),
-                _ => one(proto::fld_pump(1, 0, 0, 0)),
-            }
-        }
-        "exp.pc_manual_pump_status" => one(proto::fld_stat()),
         // EXP rails: pwr_en EXP <output> on|off
         "exp.exp12v" => one(proto::pwr_en(Board::Exp, 0, on, false)),
         "exp.sln" => one(proto::pwr_en(Board::Exp, 1, on, false)),
@@ -1565,73 +1211,6 @@ mod pump_type_tests {
     use super::*;
 
     #[test]
-    fn pc_manual_valves_and_pump_use_existing_icd_with_mcu_ownership() {
-        let mut sim = Sim::new();
-        sim.exp.pc_manual_valves = [1, 0, 1, 0];
-        assert!(plan(&mut sim, "exp.pc_manual_valves_apply", &Act::Run).is_err());
-        sim.exp.pc_activated = true;
-        sim.exp.pc_state = "STANDBY".into();
-        let valve = plan(&mut sim, "exp.pc_manual_valves_apply", &Act::Run).unwrap();
-        assert_eq!(valve[0].text, "fld_ctl valve mask 5");
-        assert_eq!(valve[0].payload, [1, 1, 1, 5, 0, 0, 0, 0]);
-        assert!(plan(&mut sim, "exp.pc_manual_pump_on", &Act::Run).is_err());
-        sim.exp.pc_activated = false;
-        sim.exp.sln = true;
-        sim.exp.u11.ptype_configured = true;
-        sim.exp.u11.inited = true;
-        sim.exp.u11.freq_staged = 240;
-        assert_eq!(
-            plan(&mut sim, "exp.pc_manual_pump_freq_set", &Act::Run).unwrap()[0].text,
-            "fld_ctl pump u11 frequency 240"
-        );
-        assert_eq!(
-            plan(&mut sim, "exp.pc_manual_pump_on", &Act::Run).unwrap()[0].text,
-            "fld_ctl pump u11 on"
-        );
-        let pump = proto::fld_pump(1, 1, 0, 0);
-        let reply = Reply {
-            ack: 1,
-            code: 0x17,
-            payload: 42u32.to_le_bytes().to_vec(),
-            text: String::new(),
-            ok: true,
-            tx: String::new(),
-            rx: String::new(),
-            ms: 0,
-        };
-        decode(&mut sim, &pump, &reply);
-        assert!(sim.live.pump_req.is_none());
-    }
-
-    #[test]
-    fn fld_status_updates_valves_without_overwriting_manual_draft() {
-        let mut sim = Sim::new();
-        let cmd = proto::fld_stat();
-        let mut payload = vec![0; 16];
-        payload[0] = 0b1010;
-        payload[1] = 0x0f;
-        let reply = |payload: Vec<u8>| Reply {
-            ack: 1,
-            code: 0x18,
-            payload,
-            text: String::new(),
-            ok: true,
-            tx: String::new(),
-            rx: String::new(),
-            ms: 0,
-        };
-        decode(&mut sim, &cmd, &reply(payload.clone()));
-        assert_eq!(sim.exp.pc_manual_valves, [0, 1, 0, 1]);
-        sim.exp.pc_manual_valves[0] = 1;
-        sim.exp.pc_manual_edited = true;
-        decode(&mut sim, &cmd, &reply(payload.clone()));
-        assert_eq!(sim.exp.pc_manual_valves, [1, 1, 0, 1]);
-        payload[0] = 0b1011;
-        decode(&mut sim, &cmd, &reply(payload));
-        assert!(!sim.exp.pc_manual_edited);
-    }
-
-    #[test]
     fn fld_status_distinguishes_unconfigured_low_and_high_driver() {
         let mut sim = Sim::new();
         let cmd = proto::fld_stat();
@@ -1654,15 +1233,6 @@ mod pump_type_tests {
         }
     }
 
-    #[test]
-    fn simulated_pc_requires_pump_type_before_activation() {
-        let mut sim = Sim::new();
-        sim.run("exp.pc_activate");
-        assert!(!sim.exp.pc_activated);
-        sim.run("exp.u11_type_set");
-        sim.run("exp.pc_activate");
-        assert!(sim.exp.pc_activated);
-    }
 }
 
 #[cfg(test)]
@@ -3190,28 +2760,6 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
         (1, 0x18) => match proto::dec_fld_stat(p) {
             Some(f) => {
                 for i in 0..2 { s.exp.flows.summary(i,p[13+i]); }
-                s.exp.pc_manual_actual = f.valves & 0x0f;
-                s.exp.pc_manual_valid = f.valves_valid & 0x0f;
-                let staged = s
-                    .exp
-                    .pc_manual_valves
-                    .iter()
-                    .enumerate()
-                    .fold(0u8, |bits, (i, &v)| bits | ((v as u8) << i));
-                if s.exp.pc_manual_edited
-                    && s.exp.pc_manual_valid == 0x0f
-                    && staged == s.exp.pc_manual_actual
-                {
-                    s.exp.pc_manual_edited = false;
-                }
-                if !s.exp.pc_manual_edited {
-                    for i in 0..4 {
-                        if s.exp.pc_manual_valid & (1 << i) != 0 {
-                            s.exp.pc_manual_valves[i] =
-                                ((s.exp.pc_manual_actual >> i) & 1) as usize;
-                        }
-                    }
-                }
                 let u = &mut s.exp.u11;
                 if f.u11_type != 0 {
                     let actual = (f.u11_type - 1).min(1) as usize;
@@ -3294,40 +2842,11 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             }
             None => bad("rba_stat"),
         },
-        (2, 1) if cmd.text=="exp_cfg pc status" => {
-            if p.len()!=32 || p[..3]!=[2,1,12] {return bad("PC status");}
-            let bits=p[3];
-            (Level::Info,format!("PC state {} activated {} fault {} case {} circulation pump {} settling {}",
-                bits&7,(bits>>3)&1,(bits>>4)&1,if (1..=3).contains(&(bits&7)) {
-                    if bits&32!=0 {"B"} else {"A"}
-                } else {"-"},(bits>>6)&1,bits>>7))
-        }
         (2, 1) if cmd.payload.first()==Some(&1) => {
-            if s.exp.dose.receive_record(cmd.payload[2],p,s.t) {(Level::Ok,"Dosing record received".into())}
-            else {bad("Dosing record")}
+            if s.exp.dose.receive_record(cmd.payload[2],p,s.t) {(Level::Ok,"Delivery record received".into())}
+            else {bad("Delivery record")}
         }
-        (2, 0) => match proto::dec_pc_stat(p) {
-            Some((st, act, err)) => {
-                s.exp.pc_running = (1..=4).contains(&st);
-                s.exp.pc_state = [
-                    "STANDBY",
-                    "TEST",
-                    "REPLACE",
-                    "CIRCULATION",
-                    "STOPPING",
-                    "ERROR",
-                    "ONGROUND", "UNKNOWN",
-                ][st as usize]
-                .into();
-                s.exp.pc_activated = act;
-                s.exp.pc_error = if err { "flagged" } else { "NONE" }.into();
-                (
-                    Level::Info,
-                    format!("PC state {st} activated {} error {}; Dosing {}", act as u8, err as u8, ["idle","B1","B2","B3","done","fault","busy","unknown"][(p[0]>>5) as usize]),
-                )
-            }
-            None => bad("exp_stat"),
-        },
+        (2, 0) if p.len() == 1 => (Level::Info, format!("Delivery {}", ["idle", "B1", "B2", "B3", "done", "fault", "busy", "unknown"][(p[0] >> 5) as usize])),
         (1, 0x11) => {
             if p.len() == 4 { (Level::Ok, "capture accepted".into()) } else { bad("uvc_ctl") }
         }
@@ -3368,6 +2887,9 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                 if matches!(phase,3|4|7) { s.live.cam_download_wait[i]=None; }
             }
             update_mipi_summary(s, mipi)
+        }
+        (1, 0x16 | 0x17) if crate::collect::matches(cmd) => {
+            (Level::Ok, "Collect reply".into())
         }
         (1, 0x16) if cmd.payload.first()==Some(&4) && matches!(cmd.payload.get(2),Some(3..=6)) => {
             if s.exp.flows.read_record(cmd,p,s.t) {(Level::Ok,"Flow sensor readback".into())}
@@ -4148,6 +3670,13 @@ pub fn apply(s: &mut Sim, d: Done) {
         Some(c) => c,
         None => return,
     };
+    if crate::collect::matches(&cmd) {
+        let payload = d.result.as_ref().ok().filter(|r| r.ok && !r.is_err())
+            .map(|r| r.payload.as_slice());
+        if s.exp.collect.receive(&cmd, payload, s.t) {
+            s.live.send(proto::fld_stat(), Why::Action("exp.collect_readback".into()));
+        }
+    }
     if cmd.ty == 1 && cmd.addr == 0x20 && cmd.payload == [0] {
         s.lev.reading_offsets = false;
         s.lev.offset_status = "Read failed".into(); // replaced only after a valid readback
@@ -4288,9 +3817,6 @@ pub fn apply(s: &mut Sim, d: Done) {
             } else {
                 decode(s, &cmd, &r)
             };
-            if r.is_err() && matches!(&d.why, Why::Action(id) if id == "exp.pc_activate") {
-                summary.push_str("; check U11 pump type (Pump U11 → Set type) and MCU [PC] log");
-            }
             if r.is_err() && r.code == 1 && cmd.ty == 2 && cmd.addr == 4 {
                 let selector = cmd.payload.first().copied().unwrap_or(0);
                 summary.push_str(if selector >> 3 == 0 {
@@ -4335,207 +3861,6 @@ pub fn apply(s: &mut Sim, d: Done) {
                         camera.frame_mean_centi = None;
                         camera.result = "reset sent; read status".into();
                     }
-                }
-            }
-            if !r.is_err() && cmd.text == "exp_run pc_status" {
-                if let Some((0, report)) = proto::dec_exp_text(&r.payload) {
-                    for line in report.lines() {
-                        let Some((key, value)) = line.trim().split_once(':') else {
-                            continue;
-                        };
-                        let value = value.trim();
-                        match key.trim() {
-                            "state" => s.exp.pc_state = value.into(),
-                            "error" => s.exp.pc_error = value.into(),
-                            "activated" => s.exp.pc_activated = value == "YES",
-                            "datalog" => s.exp.pc_datalog = value == "ON",
-                            "auto_resume" => s.exp.pc_resume = value == "ON",
-                            "log_every" => {
-                                if let Some(ms) =
-                                    value.split_whitespace().next().and_then(|x| x.parse().ok())
-                                {
-                                    s.exp.pc_log_ms = ms;
-                                }
-                            }
-                            "case_mode" => {
-                                s.exp.pc_case = match value.to_ascii_uppercase().as_str() {
-                                    "A" => 1,
-                                    "B" => 2,
-                                    _ => 0,
-                                }
-                            }
-                            "meas_flow" => {
-                                if let Some(flow) =
-                                    value.split_whitespace().next().and_then(|x| x.parse().ok())
-                                {
-                                    s.exp.flow[s.exp.pc_flow_ch] = flow;
-                                }
-                            }
-                            "run_mode" => s.exp.pc_run_mode = value.into(),
-                            "volume" => s.exp.pc_volume = value.into(),
-                            "remaining" => s.exp.pc_remaining = value.into(),
-                            "pump_on" => s.exp.pc_detail = format!("pump_on: {value}"),
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            if !r.is_err() && cmd.text == "exp_run pc_profile_show" {
-                if let Some((0, report)) = proto::dec_exp_text(&r.payload) {
-                    let mut section = "";
-                    for line in report.lines() {
-                        let line = line.trim();
-                        if line.starts_with('[') && line.ends_with(']') {
-                            section = line;
-                            continue;
-                        }
-                        let Some((key, raw)) = line.split_once(':') else {
-                            continue;
-                        };
-                        let key = key.trim();
-                        let value = raw.trim();
-                        if key == "Name" {
-                            s.exp.pc_profile_name = value.into();
-                            s.exp.pc_name_applied = Some(value.into());
-                            if s.exp.pc_name_dirty {
-                                s.exp.pc_name_dirty = s.exp.pc_name_draft != value;
-                            } else {
-                                s.exp.pc_name_draft = value.into();
-                            }
-                        }
-                        let op = match section {
-                            "[Test]" => Some(0),
-                            "[Replace]" => Some(1),
-                            "[Circulation]" => Some(2),
-                            _ => None,
-                        };
-                        let target = match section {
-                            "[Global]" => Some(0),
-                            "[Test]" => Some(1),
-                            "[Replace]" => Some(2),
-                            "[Circulation]" => Some(3),
-                            _ => None,
-                        };
-                        if let Some(target) = target {
-                            if let Some(index) =
-                                crate::sim::PC_FIELDS.iter().position(|field| *field == key)
-                            {
-                                let first = value.split_whitespace().next().unwrap_or("");
-                                let parsed = match index {
-                                    1 | 5 => first
-                                        .parse::<f64>()
-                                        .ok()
-                                        .map(|n| (n * 1000.0).round() as i32),
-                                    2 => match first.to_ascii_uppercase().as_str() {
-                                        "NONE" => Some(0),
-                                        "WARN" | "WARNING" => Some(1),
-                                        "STOP" => Some(2),
-                                        _ => None,
-                                    },
-                                    10 => match first.to_ascii_uppercase().as_str() {
-                                        "TIME" => Some(0),
-                                        "VOLUME" => Some(1),
-                                        _ => None,
-                                    },
-                                    12 | 15 => match first.to_ascii_lowercase().as_str() {
-                                        "enabled" | "on" | "yes" => Some(1),
-                                        "disabled" | "off" | "no" => Some(0),
-                                        _ => first.parse::<i32>().ok(),
-                                    },
-                                    _ => first.parse::<i32>().ok(),
-                                };
-                                if let Some(v) = parsed {
-                                    sync_pc_field(&mut s.exp, target, index, v);
-                                }
-                            }
-                        }
-                        if let Some(i) = op {
-                            if key == "minflow" {
-                                if let Some(flow) = value
-                                    .split_whitespace()
-                                    .next()
-                                    .and_then(|x| x.parse::<f32>().ok())
-                                {
-                                    s.exp.pc_minflow_milli[i] = (flow * 1000.0).round() as i32;
-                                }
-                            } else if key == "flow_chk" {
-                                s.exp.pc_flow_check[i] = value.starts_with("enabled");
-                                sync_pc_field(
-                                    &mut s.exp,
-                                    i + 1,
-                                    12,
-                                    value.starts_with("enabled") as i32,
-                                );
-                                for token in value.split_whitespace() {
-                                    if let Some(v) = token
-                                        .strip_prefix("delay=")
-                                        .and_then(|x| x.strip_suffix("ms"))
-                                        .and_then(|x| x.parse::<i32>().ok())
-                                    {
-                                        s.exp.pc_flow_delay_ms[i] = v;
-                                        sync_pc_field(&mut s.exp, i + 1, 13, v);
-                                    } else if let Some(v) = token.strip_prefix("samples=") {
-                                        if i < 2 {
-                                            if let Ok(n) = v.parse::<i32>() {
-                                                s.exp.pc_fail_samples[i] = n;
-                                                sync_pc_field(&mut s.exp, i + 1, 14, n);
-                                            }
-                                        }
-                                    } else if let Some(v) = token.strip_prefix("action=") {
-                                        s.exp.pc_flow_action[i] = match v {
-                                            "NONE" => 0,
-                                            "WARNING" => 1,
-                                            "STOP" => 2,
-                                            _ => s.exp.pc_flow_action[i],
-                                        };
-                                        let action = s.exp.pc_flow_action[i] as i32;
-                                        sync_pc_field(&mut s.exp, i + 1, 2, action);
-                                    }
-                                }
-                            }
-                        }
-                        match (section, key) {
-                            ("[Valve]", "channels") => {
-                                let v: Vec<_> = value
-                                    .split_whitespace()
-                                    .take(4)
-                                    .filter_map(|x| x.parse::<usize>().ok())
-                                    .collect();
-                                if v.len() == 4 {
-                                    s.exp.pc_valves.copy_from_slice(&v);
-                                }
-                            }
-                            ("[Valve]", "time delay") => {
-                                if let Some(v) =
-                                    value.split_whitespace().next().and_then(|x| x.parse().ok())
-                                {
-                                    s.exp.pc_pulse = v;
-                                }
-                            }
-                            ("[Flow]", "channel") => {
-                                if let Some(v) = value.parse::<usize>().ok().filter(|v| *v < 2) {
-                                    s.exp.pc_flow_ch = v;
-                                }
-                            }
-                            ("[Global]", "log_every") => {
-                                if let Some(v) =
-                                    value.split_whitespace().next().and_then(|x| x.parse().ok())
-                                {
-                                    s.exp.pc_log_ms = v;
-                                }
-                            }
-                            ("[Global]", "run_mode") => s.exp.pc_run_mode = value.into(),
-                            ("[Global]", "datalog/resume") => {
-                                let flags: Vec<_> = value.split('/').collect();
-                                if flags.len() == 2 {
-                                    s.exp.pc_datalog = flags[0] == "ON";
-                                    s.exp.pc_resume = flags[1] == "ON";
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    s.exp.pc_config_seen = true;
                 }
             }
             if !r.is_err()
@@ -4638,7 +3963,7 @@ pub fn apply(s: &mut Sim, d: Done) {
             if r.is_err() && cmd.ty==2 && cmd.addr==1 && cmd.payload.first()==Some(&1) {
                 if cmd.payload[2]==2 {s.exp.dose.actual=None;}
                 if cmd.payload[2]==3 {s.exp.dose.seen=None; s.exp.dose.status=None;}
-                s.exp.dose.message="EXP rejected the Dosing request or its reply was unavailable".into();
+                s.exp.dose.message="EXP rejected the Delivery request or its reply was unavailable".into();
             }
             if r.is_err() && cmd.text.starts_with("rba_ctl burn_") {
                 s.exp.burn_armed_until = None;
@@ -4683,8 +4008,6 @@ pub fn apply(s: &mut Sim, d: Done) {
             if !r.is_err() && !mcu_error {
                 if let Why::Action(id) = &d.why {
                     match id.as_str() {
-                        "exp.pc_datalog" => s.exp.pc_datalog = cmd.payload.get(5) == Some(&1),
-                        "exp.pc_resume" => s.exp.pc_resume = cmd.payload.get(5) == Some(&1),
                         _ => {}
                     }
                     if cmd.ty == 1 && cmd.addr == 0x1a && r.payload.len() == 4 {
@@ -4723,43 +4046,10 @@ pub fn apply(s: &mut Sim, d: Done) {
                         }
                     }
                     if cmd.ty==2 && cmd.payload.first()==Some(&1) && (cmd.addr==2 || (cmd.addr==1 && cmd.payload[2]==1)) {
-                        if cmd.addr==1 {s.live.send(proto::dosing_cfg(2,&s.exp.dose).unwrap(),Why::Refresh);}
+                        if cmd.addr==1 {s.live.send(proto::delivery_cfg(2,&s.exp.dose).unwrap(),Why::Refresh);}
                         s.exp.dose.watch=true;
                         s.exp.dose.queried=s.t;
-                        s.live.send(proto::dosing_cfg(3,&s.exp.dose).unwrap(),Why::Refresh);
-                    } else if cmd.ty == 2 && cmd.addr == 2 {
-                        s.live.send(proto::exp_stat(), Why::Refresh);
-                    } else if cmd.ty == 2
-                        && cmd.addr == 1 && cmd.payload.first()==Some(&2) && cmd.payload.get(2)!=Some(&12)
-                        && !matches!(
-                            id.as_str(),
-                            "exp.pc_flow_policy_apply" | "exp.pc_profile_apply"
-                        )
-                    {
-                        s.live.send(proto::exp_stat(), Why::Refresh);
-                    }
-                }
-            }
-            if let Why::Action(id) = &d.why {
-                if id == "exp.pc_profile_apply" {
-                    if !r.is_err() && !mcu_error && cmd.payload.len() == 32 && cmd.payload[2] == 6 {
-                        let target = cmd.payload[3] as usize;
-                        let index = cmd.payload[4].saturating_sub(1) as usize;
-                        if target == 0 && index == 16 {
-                            let bytes = &cmd.payload[5..28];
-                            let len = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
-                            if let Ok(name) = std::str::from_utf8(&bytes[..len]) {
-                                s.exp.pc_name_applied = Some(name.into());
-                                s.exp.pc_name_dirty = s.exp.pc_name_draft != name;
-                            }
-                        } else if target < 4 && index < 16 {
-                            let value = i32::from_le_bytes(cmd.payload[5..9].try_into().unwrap());
-                            sync_pc_field(&mut s.exp, target, index, value);
-                        }
-                    }
-                    s.exp.pc_apply_pending = s.exp.pc_apply_pending.saturating_sub(1);
-                    if s.exp.pc_apply_pending == 0 {
-                        s.live.send(proto::exp_stat(), Why::Refresh);
+                        s.live.send(proto::delivery_cfg(3,&s.exp.dose).unwrap(),Why::Refresh);
                     }
                 }
             }
@@ -4924,145 +4214,6 @@ pub fn default_target(mode: Mode) -> String {
     }
 }
 
-#[cfg(test)]
-mod pc_panel_tests {
-    use super::*;
-    #[test]
-    fn pc_controls_use_native_icd_frames() {
-        let mut s = Sim::new();
-        s.live.mode = Mode::Rs422;
-        let map = plan(&mut s, "exp.pc_map_apply", &Act::Run)
-            .unwrap()
-            .remove(0);
-        assert_eq!((map.ty, map.addr, map.payload.len()), (2, 1, 32));
-        assert_eq!(&map.payload[..7], &[2, 1, 1, 0, 1, 2, 3]);
-        s.exp.pc_case = 2;
-        let run = plan(&mut s, "exp.pc_test", &Act::Run).unwrap().remove(0);
-        assert_eq!((run.ty, run.addr), (2, 2));
-        assert_eq!(&run.payload[..4], &[2, 1, 3, 2]);
-    }
-    #[test]
-    fn flow_policy_encodes_threshold_action_and_grace_in_exp_cfg() {
-        let mut s = Sim::new();
-        s.exp.pc_target = 1;
-        s.exp.pc_minflow_milli[0] = 12_500;
-        s.exp.pc_flow_delay_ms[0] = 800;
-        s.exp.pc_fail_samples[0] = 3;
-        s.exp.pc_flow_action[0] = 1;
-        let cmds = plan(&mut s, "exp.pc_flow_policy_apply", &Act::Run).unwrap();
-        assert_eq!(cmds.len(), 5);
-        assert_eq!(
-            cmds.iter().map(|c| c.payload[4]).collect::<Vec<_>>(),
-            [2, 14, 15, 3, 13]
-        );
-        assert!(cmds
-            .iter()
-            .all(|c| (c.ty, c.addr, c.payload[3]) == (2, 1, 1)));
-        assert_eq!(&cmds[0].payload[5..9], &12500u32.to_le_bytes());
-        assert_eq!(cmds[0].text, "exp_cfg profile test minflow 12.500");
-        assert_eq!(cmds[3].text, "exp_cfg profile test flow_action warn");
-        s.exp.pc_target = 3;
-        assert_eq!(
-            plan(&mut s, "exp.pc_flow_policy_apply", &Act::Run)
-                .unwrap()
-                .len(),
-            4
-        );
-        s.exp.pc_target = 0;
-        assert!(plan(&mut s, "exp.pc_flow_policy_apply", &Act::Run).is_err());
-    }
-
-    #[test]
-    fn invalid_pc_map_and_profile_are_rejected_before_send() {
-        let mut s = Sim::new();
-        s.exp.pc_valves = [0, 0, 2, 3];
-        assert!(plan(&mut s, "exp.pc_map_apply", &Act::Run).is_err());
-        s.exp.pc_target = 0;
-        s.exp.pc_field = 0;
-        assert!(plan(&mut s, "exp.pc_profile_apply", &Act::Run).is_err());
-    }
-
-    #[test]
-    fn profile_apply_sends_only_changed_fields_for_selected_profile() {
-        let mut s = Sim::new();
-        s.exp.pc_target = 1;
-        s.set_num("exp.pc_duration", 12_000);
-        s.set_num("exp.pc_minflow", 12_500);
-        s.set_idx("exp.pc_flow_action", 1);
-        let cmds = plan(&mut s, "exp.pc_profile_apply", &Act::Run).unwrap();
-        assert_eq!(
-            cmds.iter().map(|c| c.payload[4]).collect::<Vec<_>>(),
-            [1, 2, 3]
-        );
-        assert_eq!(cmds[1].text, "exp_cfg profile test minflow 12.500");
-        sync_pc_field(&mut s.exp, 1, 0, 12_000);
-        sync_pc_field(&mut s.exp, 1, 1, 12_500);
-        let cmds = plan(&mut s, "exp.pc_profile_apply", &Act::Run).unwrap();
-        assert_eq!(cmds.len(), 1);
-        assert_eq!(cmds[0].text, "exp_cfg profile test flow_action warn");
-        s.exp.pc_target = 2;
-        assert!(plan(&mut s, "exp.pc_profile_apply", &Act::Run).is_err());
-    }
-
-    #[test]
-    fn profile_readback_preserves_unapplied_draft() {
-        let mut s = Sim::new();
-        s.exp.pc_target = 1;
-        sync_pc_field(&mut s.exp, 1, 13, 500);
-        s.set_num("exp.pc_flow_delay", 800);
-        sync_pc_field(&mut s.exp, 1, 13, 500);
-        assert_eq!(s.exp.pc_fields[1][13], 800);
-        assert!(s.exp.pc_dirty[1][13]);
-        sync_pc_field(&mut s.exp, 1, 13, 800);
-        assert!(!s.exp.pc_dirty[1][13]);
-    }
-
-    #[test]
-    fn global_profile_name_is_sent_after_changed_numeric_fields() {
-        let mut s = Sim::new();
-        s.exp.pc_target = 0;
-        s.set_num("exp.pc_pump_off_settle", 800);
-        s.stage_pc_name("MISSION_A".into());
-        let cmds = plan(&mut s, "exp.pc_profile_apply", &Act::Run).unwrap();
-        assert_eq!(
-            cmds.iter().map(|c| c.payload[4]).collect::<Vec<_>>(),
-            [10, 17]
-        );
-        assert_eq!(cmds[1].text, "exp_cfg profile global name MISSION_A");
-        assert_eq!(&cmds[1].payload[5..15], b"MISSION_A\0");
-        s.stage_pc_name("bad name".into());
-        assert!(plan(&mut s, "exp.pc_profile_apply", &Act::Run).is_err());
-    }
-
-    #[test]
-    fn pump_and_volume_settings_are_configurable_for_each_pc_run() {
-        let mut s = Sim::new();
-        for (target, name) in [(1, "test"), (2, "replace"), (3, "circulation")] {
-            s.exp.pc_target = target;
-            s.set_num("exp.pc_pump_freq", 240);
-            s.set_num("exp.pc_pump_volt", 110);
-            s.set_num("exp.pc_volume", 1_500_250);
-            let cmds = plan(&mut s, "exp.pc_profile_apply", &Act::Run).unwrap();
-            assert_eq!(
-                cmds.iter().map(|c| c.payload[4]).collect::<Vec<_>>(),
-                [4, 5, 6]
-            );
-            assert!(cmds
-                .iter()
-                .all(|c| (c.ty, c.addr, c.payload[3]) == (2, 1, target as u8)));
-            assert_eq!(cmds[0].text, format!("exp_cfg profile {name} pump_freq 240"));
-            assert_eq!(cmds[1].text, format!("exp_cfg profile {name} pump_volt 110"));
-            assert_eq!(
-                cmds[2].text,
-                format!("exp_cfg profile {name} volume 1500.250")
-            );
-            assert_eq!(&cmds[2].payload[5..9], &1_500_250u32.to_le_bytes());
-        }
-        s.exp.pc_target = 1;
-        s.set_num("exp.pc_pump_freq", 2_000);
-        assert!(plan(&mut s, "exp.pc_profile_apply", &Act::Run).is_err());
-    }
-}
 
 #[cfg(test)]
 mod exp_reset_tests {

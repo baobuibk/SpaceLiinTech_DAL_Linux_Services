@@ -222,11 +222,9 @@ class Fluidic(ActuatorCase):
             time.sleep(0.05)
         self.fail("EXP status poll did not complete")
 
-    def test_fld_01_valve_mask_maps_to_onground_control(self):
-        self.tx(FLD_CTL, tc8(1, 1, 1, 0b0101)).expect_ack(1, FLD_CTL, 4)
-        self.assertEqual(self.sent(), ["pc_onground_control 1 0 1 0"])
-        st = self.refreshed_status().expect_ack(1, FLD_STAT, 16)
-        self.assertEqual(st[0], 0b0101)
+    def test_retired_valve_mask_is_rejected(self):
+        self.tx(FLD_CTL, tc8(1, 1, 1, 5)).expect_err(1)
+        self.assertFalse(any(command.startswith("pc_") for command in self.sent()))
 
     def test_fld_02_pump_needs_a_configured_type(self):
         self.tx(FLD_CTL, tc8(2, 1, 1, 0)).expect_err(0x01)                          # "Pump type unconfigured"
@@ -246,21 +244,10 @@ class Fluidic(ActuatorCase):
         struct.pack_into("<I", p, 3, value)
         return bytes(p)
 
-    def test_fld_configuration_header_and_full_route(self):
-        examples = [
-            ("01 01 01 01 02 03 04", "pc_valve_conf_channel 0 1 2 3"),
-            ("04 02 01", "pc_flow_conf_channel 1"),
-            ("a5 02 02 05", "pc_test_conf_dir b 1 0 1 0"),
-        ]
-        for head, command in examples:
-            self.exp_responder.extra[command] = "OK " + command
-            self.addCleanup(self.exp_responder.extra.pop, command)
-            wire = bytes.fromhex(head).ljust(32, bytes(1))
-            self.assertEqual(self.tx(FLD_CFG, wire).expect_ack(1, FLD_CFG, 32), wire)
-            self.assertIn(command, self.sent())
-        for head in ("a5 00 01 01", "a5 01 02 01", "01 01 01 01 01 03 04",
-                     "04 02 01 00 00 00 00 01"):
-            self.tx(FLD_CFG, bytes.fromhex(head).ljust(32, bytes(1))).expect_err(1)
+    def test_retired_fluidic_selectors(self):
+        for header in ("01 01 01 01 02 03 04", "04 02 01", "a5 02 02 05", "06 01 01", "07 01 01"):
+            self.tx(FLD_CFG, bytes.fromhex(header).ljust(32, bytes(1))).expect_err(1)
+        self.assertFalse(any(command.startswith("pc_") for command in self.sent()))
 
     def test_fld_03_pump_values_and_ranges(self):
         self.tx(FLD_CFG, self.cfg(8, 0)).expect_ack(1, FLD_CFG, 32)                 # lowdriver

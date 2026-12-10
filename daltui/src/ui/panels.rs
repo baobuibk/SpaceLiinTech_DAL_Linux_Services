@@ -411,25 +411,6 @@ fn exp(s: &Sim, rail_line: RailFn, page: usize) -> (Vec<Panel>, Vec<Panel>) {
         ),
         kv("Burn wire", 9, vec![burn]),
     ];
-    let state = if e.pc_running {
-        txt("RUNNING", Color::Green)
-    } else if e.pc_progress >= 100.0 {
-        txt("DONE", Color::Cyan)
-    } else {
-        txt("INACTIVE", Color::DarkGray)
-    };
-    let step = (e.pc_progress / 100.0 * 7.0).ceil().clamp(0.0, 7.0) as u32;
-    let pc = vec![
-        kv(
-            "State",
-            9,
-            vec![
-                state,
-                txt(format!("   runs {}", e.pc_runs), Color::DarkGray),
-            ],
-        ),
-        bar_line("Progress", e.pc_progress, 8, &format!(" V{step}/7")),
-    ];
     (
         vec![
             p("Link / status", status),
@@ -440,7 +421,6 @@ fn exp(s: &Sim, rail_line: RailFn, page: usize) -> (Vec<Panel>, Vec<Panel>) {
             p("Heaters", heaters),
             p("Pumps / flow", pumps),
             p("Actuators", act),
-            p("PC experiment", pc),
         ],
     )
 }

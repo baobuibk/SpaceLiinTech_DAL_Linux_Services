@@ -77,29 +77,39 @@ unsigned dose_wire_cfg(const uint8_t p[32], uint8_t out[32])
 {
     uint32_t v[12];
     char reply[2048], cmd[112];
+    unsigned p4;
     out[0]=1; out[1]=1; out[2]=p[2];
     if (p[2]==2 || p[2]==3) {
         if (memcmp(p+3,(uint8_t[29]){0},29)) return BEE_DAL_ERR_DATA;
         if (p[2]==3) return dose_wire_status(out);
         if (exp_uart_sensor_command("dose_status",reply,sizeof(reply))) return BEE_DAL_ERR_UNKNOWN;
         const char *cfg=find_line(reply,"v1=");
-        if (!cfg || sscanf(cfg,"v1=%u v2=%u pump=%u air=%u flow=%u Hz=%u Vpp=%u prime=%u drop=%u delivery_ms=%u timeout_ms=%u delay_ms=%u",
-            v,v+1,v+2,v+3,v+4,v+5,v+6,v+7,v+8,v+9,v+10,v+11)!=12 ||
-            v[0]>4 || v[1]>4 || v[2]>4 || v[3]>4 || v[4]>2 || v[5]>65535 || v[6]>255) return BEE_DAL_ERR_DATA;
+        int fields = cfg ? sscanf(cfg,"v1=%u v2=%u pump=%u air=%u flow=%u Hz=%u Vpp=%u prime=%u drop=%u delivery_ms=%u timeout_ms=%u delay_ms=%u p4=%u",
+            v,v+1,v+2,v+3,v+4,v+5,v+6,v+7,v+8,v+9,v+10,v+11,&p4) : 0;
+        if (fields < 12 || (fields == 13 && p4 > 4) ||
+            v[0]>4 || v[1]>4 || v[2]>4 || v[3]>4 || v[4]>2 || v[5]>65535 || v[6]>255)
+            return BEE_DAL_ERR_DATA;
+        out[31] = fields == 13 ? p4 + 1 : 0;
         dose_pack_config(out,v);
         return 0;
     }
-    if (p[2]!=1 || p[31]) return BEE_DAL_ERR_DATA;
+    if (p[2]!=1 || p[31]>5) return BEE_DAL_ERR_DATA;
     size_t pos=3;
     for (unsigned i=0;i<5;++i) v[i]=p[pos++];
     v[5]=bee_dal_get_u16(p,&pos); v[6]=p[pos++];
     for (unsigned i=7;i<12;++i) v[i]=bee_dal_get_u32(p,&pos);
     if (!v[0] || v[0]>4 || !v[1] || v[1]>4 || v[0]==v[1] ||
         v[2]>4 || v[3]>4 || v[2]==v[3] || !v[4] || v[4]>2 ||
-        !v[5] || !v[6] || !v[7] || !v[8] || !v[9] || v[9]>=v[10] ||
+        (!!v[5] != !!v[6]) || !v[7] || !v[8] || !v[9] || v[9]>=v[10] ||
         v[10]>86400000 || v[11]>86400000) return BEE_DAL_ERR_DATA;
     snprintf(cmd,sizeof(cmd),"dose_config %u %u %u %u %u %u %u %u %u %u %u %u",
         v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],v[11]);
+    if (p[31]) {
+        p4 = p[31] - 1;
+        if (p4 == v[2] || p4 == v[3]) return BEE_DAL_ERR_DATA;
+        size_t len = strlen(cmd);
+        snprintf(cmd + len, sizeof(cmd) - len, " %u", p4);
+    }
     if (exp_uart_sensor_command(cmd,reply,sizeof(reply))) return BEE_DAL_ERR_UNKNOWN;
     if (!find_line(reply,"OK dose OK")) return BEE_DAL_ERR_DATA;
     memcpy(out,p,32);

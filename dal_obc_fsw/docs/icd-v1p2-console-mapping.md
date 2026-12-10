@@ -368,7 +368,7 @@ A TC is `A5 03 ADDR LENGTH_U16 PAYLOAD CRC16_U16`. A successful TM is `A5 03 ADD
 
 The generic ACK for `dat_des`/`dat_mrk` is `A5 03 ADDR 04 00 [uptime LE, 4 bytes] [CRC16 LE]`, 11 bytes total. Counts and metadata are command-specific TM replies, not generic ACK packages. Short and overlong TCs are rejected, including old five-byte `dat_sel` requests.
 
-The operational category mapping is **0 = housekeeping only, 1 = images, 2 = LWL and PC logs**. Numeric IDs and frame layouts are unchanged. Console type aliases: `hk`/`housekeeping` → 0, `images`/`sci1` → 1, `logs`/`sci2` → 2 (`data` remains a legacy alias for 2). The `logs` alias now means SCI2; re-list after upgrading. Files remain in their original folders; `data/lev` and `data/other` are no longer scanned. The current storage layout is listed in the [ICD v1.2 reference](icd1.2.md#current-data-storage).
+The operational category mapping is **0 = housekeeping only, 1 = images, 2 = LWL logs**. Numeric IDs and frame layouts are unchanged. Console type aliases: `hk`/`housekeeping` → 0, `images`/`sci1` → 1, `logs`/`sci2` → 2 (`data` remains a legacy alias for 2). The `logs` alias now means SCI2; re-list after upgrading. Files remain in their original folders; `data/lev` and `data/other` are no longer scanned. The current storage layout is listed in the [ICD v1.2 reference](icd1.2.md#current-data-storage).
 
 ### Selection metadata (03/01)
 
@@ -392,7 +392,7 @@ The OBC reads existing files under `DAL_DATA_DIR` (default `/home/bee/data`):
 | --- | --- | --- |
 | 0 | HK / housekeeping | `logs/hk/` |
 | 1 | SCI1 / images | `images/exp/`, `images/usb/`, `images/mipi/` |
-| 2 | SCI2 / LWL and PC logs | `logs/lwl/`, `logs/pc/` |
+| 2 | SCI2 / LWL logs | `logs/lwl/` |
 
 See [file names and storage folders](flight-command-register.md#file-types-and-storage-folders-on-the-obc) for naming conventions. TYPE 03 transfers stored files; it does not capture a camera image or collect an EXP object into the OBC. EXP collection must finish before that image appears in the OBC listing. Active daily HK CSV files cannot be deleted. If file size changes between listing and selection, selection fails: re-list and select again. CRC32 detects content changes during download; retry using a stable file.
 

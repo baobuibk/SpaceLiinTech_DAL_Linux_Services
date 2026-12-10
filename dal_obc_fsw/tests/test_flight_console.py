@@ -202,15 +202,6 @@ def main():
                         if not exp_version_enabled[0]:
                             continue
                         reply = "DAL_EXP firmware v1.4.2 (release) build abc1234"
-                    elif command == "cfg_json_pc":
-                        reply = json.dumps({"status": "CHUNK_REQUIRED", "report_id": 7,
-                                            "total": 112, "next": 0}, separators=(",", ":"))
-                    elif command.startswith("json_chunk 7 "):
-                        offset = int(command.split()[2])
-                        sample = '{"section":"config.pc","data":' + '"' + 'x' * 77 + '"}'
-                        reply = json.dumps({"report_id": 7, "offset": offset,
-                                            "next": offset + 64, "total": 112,
-                                            "data": sample[offset:offset+64]}, separators=(",", ":"))
                     elif command == "pump_detect":
                         reply = "Pump request QUEUED id=42; query pump_result 42"
                     elif command == "pump4_detect":
@@ -221,32 +212,6 @@ def main():
                         reply = "Pump request 43 IO_ERROR (r=5)"
                     elif command == "pump_state":
                         reply = "U11 rail=1 init=1 enabled=1 frequency=500 Hz\nvoltage=120 Vpp"
-                    elif command == "pc_datalog_enable":
-                        reply = "OK pc_datalog: ON (takes effect on next run)"
-                    elif command == "pc_datalog_disable":
-                        reply = "OK pc_datalog: OFF (takes effect on next run)"
-                    elif command == "pc_profile_load_default":
-                        reply = "OK pc_profile_load default"
-                    elif command == "pc_activate":
-                        reply = "OK pc_activate"
-                    elif command == "pc_deactivate":
-                        reply = "OK pc_deactivate"
-                    elif command.startswith("pc_test "):
-                        reply = "pc test sent"
-                    elif command.startswith("pc_replace "):
-                        reply = "pc replace sent"
-                    elif command.startswith("pc_circulation "):
-                        reply = "pc circulation sent"
-                    elif command.startswith("pc_onground "):
-                        reply = "pc onground preset sent"
-                    elif command == "pc_standby":
-                        reply = "pc standby sent"
-                    elif command == "pc_stop":
-                        reply = "pc stop sent"
-                    elif command == "pc_reset_error":
-                        reply = "pc reset_error sent"
-                    elif command == "pc_wire_stat":
-                        reply = "PC_STAT 29"  # activated Test, Case B
                     elif command == "pump4_state":
                         reply = "U15 rail=1 init=1 enabled=0 frequency=400 Hz\nchannel 0: 25 Vpp\nchannel 1: 50 Vpp\nchannel 2: 75 Vpp\nchannel 3: 100 Vpp"
                     elif command == "fld_wire_stat":
@@ -267,14 +232,10 @@ def main():
                                   (123).to_bytes(4, "little", signed=True) +
                                   (-12).to_bytes(4, "little", signed=True) + bytes((80, 0)))
                         reply = "RBA_STAT " + status.hex()
-                    elif command.startswith("pc_onground_control "):
-                        reply = "pc onground_control sent"
                     elif command.startswith(("pump_enable", "pump_disable", "pump_set_",
                                              "pump4_enable", "pump4_disable", "pump4_set_")):
                         reply = "Pump request QUEUED id=44; query pump_result 44"
-                    elif command.startswith(("pc_valve_conf_", "pc_flow_conf_", "pc_standby_conf_",
-                                             "pc_test_conf_", "pc_replace_conf_", "pc_circulation_conf_",
-                                             "pc_onground_conf", "pc_profile_set", "pc_resume_cfg")) or command.startswith("pump_type_set "):
+                    elif command.startswith("pump_type_set "):
                         reply = ("Pump type: highdriver" if command == "pump_type_set highdriver"
                                  else "Pump type: lowdriver" if command == "pump_type_set lowdriver"
                                  else "OK " + command.split()[0])
@@ -659,66 +620,12 @@ def main():
                 assert not json.loads(call(path, "--json", *retired.split()))["ok"]
             output = json.loads(call(path, "--json", "thm_cfg", "get"))
             assert output["ok"] and output["length"] == 32, output
-            output = json.loads(call(path, "--json", "fld_cfg", "get"))
-            assert output["ok"] and output["length"] == 32 and "config JSON offset=0" in output["text"], output
-            output = json.loads(call(path, "--json", "fld_cfg", "get", "1"))
-            assert not output["ok"], output
-            assert "configuration accepted" in call(path, "fld_cfg", "valve", "map", "0", "1", "2", "3")
-            assert exp_commands[-1] == "pc_valve_conf_channel 0 1 2 3"
-            for obsolete in ("pc_cfg", "sys_rtc", "pdu_vout", "pc_stat", "pc_ctl", "thp_ctl", "dat_mark", "rba_job", "fld_job", "uvc_job"):
-                assert "invalid command" in json.loads(call(path, "--json", obsolete))["error"]
-            native = json.loads(call(path, "--json", "exp_cfg", "get"))
-            assert native["ok"] and native["type"] == 2 and native["address"] == 1, native
-            assert native["length"] == 32 and "config JSON offset=0" in native["text"], native
-            pc = json.loads(call(path,"--json","exp_cfg","profile","test","flow_check","1"))
-            assert pc["ok"] and pc["length"] == 32 and exp_commands[-1] == "pc_profile_set test flow_check 1", pc
-            pc = json.loads(call(path,"--json","exp_cfg","profile","global","name","PC_TEST"))
-            assert pc["ok"] and exp_commands[-1] == "pc_profile_set global name PC_TEST", pc
-            pc = json.loads(call(path,"--json","exp_cfg","datalog","on"))
-            assert pc["ok"] and exp_commands[-1] == "pc_datalog_enable", pc
-            pc = json.loads(call(path,"--json","exp_cfg","defaults"))
-            assert pc["ok"] and exp_commands[-1] == "pc_profile_load_default", pc
-            pc = json.loads(call(path,"--json","exp_cfg","get","1"))
-            assert not pc["ok"], pc
-            assert not json.loads(call(path,"--json","exp_cfg","pump","detect","u11"))["ok"]
-            for name in ("thp_cfg", "thp_en"):
-                assert not json.loads(call(path, "--json", name, "get"))["ok"]
-            pc_payload = bytes((2, 1, 6, 1, 13, 1)) + bytes(26)
-            os.write(master, bytes.fromhex("a5 02 01 20 00") + pc_payload +
-                     binascii.crc_hqx(pc_payload, 0xffff).to_bytes(2, "little"))
-            assert read_exact(master, 5) == bytes.fromhex("a5 02 01 20 00")
-            pc_reply = read_exact(master, 34)
-            assert pc_reply[:32] == pc_payload
-            assert binascii.crc_hqx(pc_reply[:32], 0xffff) == int.from_bytes(pc_reply[32:], "little")
-            for console_args, expected_cli in (("activate", "pc_activate"),
-                    ("test a", "pc_test a"), ("replace both", "pc_replace both"),
-                    ("circulation b", "pc_circulation b"),
-                    ("ground precip_rsvb", "pc_onground precip_rsvb"),
-                    ("standby", "pc_standby"), ("stop", "pc_stop"),
-                    ("reset_error", "pc_reset_error"), ("deactivate", "pc_deactivate")):
-                ctl = json.loads(call(path,"--json","exp_ctl",*console_args.split()))
-                assert ctl["ok"] and ctl["length"] == 4 and exp_commands[-1] == expected_cli, ctl
-            assert not json.loads(call(path,"--json","exp_ctl","ground","unknown"))["ok"]
-            ctl_payload = bytes((2, 1, 3, 1)) + bytes(4)
-            os.write(master, bytes.fromhex("a5 02 02 08 00") + ctl_payload +
-                     binascii.crc_hqx(ctl_payload, 0xffff).to_bytes(2, "little"))
-            assert read_exact(master, 5) == bytes.fromhex("a5 02 02 04 00")
-            ctl_ack = read_exact(master, 6)
-            assert binascii.crc_hqx(ctl_ack[:4], 0xffff) == int.from_bytes(ctl_ack[4:], 'little')
-            pc_status = json.loads(call(path,"--json","exp_stat"))
-            assert pc_status["ok"] and pc_status["length"] == 1 and pc_status["payload_hex"] == "e9", pc_status
-            assert "PC=test activated=1" in pc_status["text"], pc_status
-            assert "pc_wire_stat" in exp_commands, exp_commands
-            assert not json.loads(call(path,"--json","exp_stat","extra"))["ok"]
-            os.write(master, bytes.fromhex("a5 02 00 00 00 ff ff"))
-            assert read_exact(master, 5) == bytes.fromhex("a5 02 00 01 00")
-            pc_status_frame = read_exact(master, 3)
-            assert pc_status_frame[:1] == bytes.fromhex("e9")
-            assert binascii.crc_hqx(pc_status_frame[:1], 0xffff) == int.from_bytes(pc_status_frame[1:], "little")
-            assert "configuration accepted" in call(path, "fld_cfg", "route", "test", "b", "1", "0", "1", "0")
-            assert exp_commands[-1] == "pc_test_conf_dir b 1 0 1 0"
-            assert "configuration accepted" in call(path, "fld_cfg", "profile", "test", "minflow", "0.5")
-            assert exp_commands[-1] == "pc_profile_set test minflow 0.500"
+            for retired in ("fld_cfg get", "fld_cfg valve map 0 1 2 3", "exp_cfg get",
+                            "exp_cfg profile test flow_check 1", "exp_ctl activate",
+                            "exp_ctl circulation b", "exp_cfg pc status"):
+                assert not json.loads(call(path, "--json", *retired.split()))["ok"], retired
+            for command in ("thp_cfg", "thp_en"):
+                assert not json.loads(call(path, "--json", command, "get"))["ok"]
             output = json.loads(call(path, "--json", "fld_cfg", "pump", "detect", "u11"))
             assert output["ok"] and "state=queued request_id=42" in output["text"], output
             assert exp_commands[-1] == "pump_detect"
@@ -731,7 +638,7 @@ def main():
             assert not json.loads(call(path, "--json", "fld_cfg", "pump", "detect", "u12"))["ok"]
             assert not json.loads(call(path, "--json", "fld_cfg", "valve", "map", "0", "0", "2", "3"))["ok"]
             output = json.loads(call(path, "--json", "fld_ctl", "valve", "mask", "5"))
-            assert output["ok"] and exp_commands[-1] == "pc_onground_control 1 0 1 0", output
+            assert not output["ok"], output
             output = json.loads(call(path, "--json", "fld_ctl", "pump", "u11", "frequency", "500"))
             assert output["ok"] and output["length"] == 4 and exp_commands[-1] == "pump_set_freq 500", output
             output = json.loads(call(path, "--json", "fld_ctl", "pump", "u15", "voltage", "2", "100"))

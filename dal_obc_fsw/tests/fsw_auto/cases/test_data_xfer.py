@@ -93,10 +93,10 @@ class DataTransfer(FswTestCase):
         for name in ("ST_0101123456.csv", "IR0_0101123456.bin", "LWL_0101123456.bin",
                      "PC_0101123456.bin", ".exp_objects.sqlite", "unrelated.bin"):
             (root / name).write_bytes(name.encode())
-        self.assertEqual(self.lst(), (6, 1, 2))
+        self.assertEqual(self.lst(), (6, 1, 1))
         self.assertEqual(self.sel(0, 64, type_=1)["name"], "IR0_0101123456.bin")
         self.assertEqual(self.get(0).expect_ack(3, GET), b"IR0_0101123456.bin")
-        self.assertEqual(self.sel(1, 64, type_=2)["name"], "PC_0101123456.bin")
+        self.assertEqual(self.sel(0, 64, type_=2)["name"], "LWL_0101123456.bin")
 
     def test_dat_02_mark_filter_and_strict_payload_length(self):
         i = self.index_of("HK0_20250101.csv")
@@ -265,15 +265,15 @@ class DataTransfer(FswTestCase):
             self.assertFalse(reply["ok"])
             self.assertEqual(reply["code"], 1)
 
-    def test_dat_17_categories_hk_images_lwl_pc(self):
+    def test_dat_17_categories_hk_images_lwl(self):
         import json
         for rel, data in [("logs/lwl/LWL.bin", b"lwl"), ("logs/pc/PC.bin", b"pc"),
                           ("images/exp/IR.bin", b"image"), ("data/other/old.bin", b"excluded")]:
             path = self.fsw.data_dir / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-        self.assertEqual(self.lst(), (5, 1, 2))
-        for index, name, content in [(0, "LWL.bin", b"lwl"), (1, "PC.bin", b"pc")]:
+        self.assertEqual(self.lst(), (5, 1, 1))
+        for index, name, content in [(0, "LWL.bin", b"lwl")]:
             meta = self.sel(index, 32, type_=2)
             self.assertEqual(meta["name"], name)
             self.assertEqual(self.get(0).expect_ack(3, GET), content)

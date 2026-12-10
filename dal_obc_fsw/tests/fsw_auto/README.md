@@ -39,7 +39,7 @@ implementation of the framing/CRC; do not import `tool/pc_client` or `lib/bee_da
 | `cases/test_negative.py` | T-NEG: unimplemented sweep, length rules, seeded fuzz |
 | `cases/test_data_xfer.py` | T-DAT: list, select, chunk download, marks, delete, length rules |
 | `cases/test_system_power.py` | T-SYS, T-RTC, T-VOUT, T-PEN, T-PST, `gui_state` (needs `FakePdu`, `ExpModel`, LED files) |
-| `cases/test_pc.py` | `pc_stat` / `exp_cfg` / `pc_ctl` |
+| `cases/test_delivery.py` | Delivery status, configuration and control |
 | `cases/test_actuators.py` | manual thermal (`thm_*`), fluidic (`fld_*`) and motor (`rba_*`) commands against `fake_actuators.py` |
 | `cases/test_mipi.py` | MIPI path: the real `capture_ar2020.sh` and `--gui-hw mipi-*` against stub `media-ctl`/`v4l2-ctl`/`uname`, fake LED and sysfs files |
 | `cases/test_thp.py` | `thp_cfg` heater/IR PID profiles and `thp_ctl` start/stop/status, wire and console parser |

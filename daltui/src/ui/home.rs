@@ -247,11 +247,6 @@ fn obc(s: &Sim) -> Vec<Line<'static>> {
 fn exp(s: &Sim) -> Vec<Line<'static>> {
     let e = &s.exp;
     let hot = e.ntc.iter().cloned().fold(0.0, f32::max);
-    let pc = if e.pc_running {
-        format!("RUNNING {:.0}%", e.pc_progress)
-    } else {
-        "INACTIVE".into()
-    };
     let mut l = vec![
         kv(
             "Link",
@@ -353,16 +348,6 @@ fn exp(s: &Sim) -> Vec<Line<'static>> {
                 }
             ),
             Color::White,
-        ),
-        kv1(
-            "PC exp.",
-            9,
-            pc,
-            if e.pc_running {
-                Color::Green
-            } else {
-                Color::DarkGray
-            },
         ),
     ];
     if e.burn_left > 0.0 {

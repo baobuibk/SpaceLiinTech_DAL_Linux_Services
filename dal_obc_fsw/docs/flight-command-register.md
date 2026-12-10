@@ -65,8 +65,8 @@ For commands whose TM payload is listed as **4-byte uptime ACK**, the complete f
 | [`thm_cfg get\|heater\|ir ...`](icd1.2.md#cmd-01-13-payload) | `01/13` | 0 bytes (get) or 32 bytes (set) | 32-byte manual heater and IR limits | Bridged to EXP `thm_cfg`; [payload layout](icd1.2.md#cmd-01-13-payload). |
 | [`thm_ctl heater\|ir ...`](icd1.2.md#cmd-01-14-payload) | `01/14` | 8 bytes | 4-byte uptime ACK | Manual heater/IR control; [layout](icd1.2.md#cmd-01-14-payload). |
 | [`thm_stat [get]`](icd-v1p2-console-mapping.md#thm_stat-0115-native-v12) | `01/15` | 0 bytes | 8 bytes (6 channels + 2 IR profile states) | Thermal status; CRC at byte 13, total frame 15 bytes. |
-| [`fld_cfg ...`](icd1.2.md#cmd-01-16-payload) | `01/16` | 0 bytes (get) or 32 bytes | 32 bytes | Fluidic valve, flow, route, profile and pump-detect configuration; [pump detection](icd1.2.md#cmd-01-16-payload). |
-| [`fld_ctl valve\|pump ...`](icd1.2.md#cmd-01-17-payload) | `01/17` | 8 bytes | U32 uptime ACK (4 bytes) | Manual valve and pump control. |
+| `fld_cfg` | `01/16` | 32 bytes | 32 bytes | Pump type, detection and results, flow sensor configuration and Collect records. |
+| `fld_ctl` | `01/17` | 8 bytes | U32 uptime | Pump, flow and Collect control. |
 | [`fld_stat [get]`](icd1.2.md#cmd-01-18-payload) | `01/18` | 0 bytes | 16 bytes | Valve and pump actuator status. |
 | [`rba_cfg get / set`](icd1.2.md#cmd-01-19-payload) | `01/19` | 0 / 32 bytes | 32 bytes | Read both motors or update one field of one motor. |
 | [`rba_ctl init\|move\|goto\|jog\|home\|stop\|disable ...`](icd1.2.md#cmd-01-1a-payload) | `01/1A` | 8 bytes | U32 uptime ACK (4 bytes) | Manual motor control. |
@@ -75,11 +75,12 @@ For commands whose TM payload is listed as **4-byte uptime ACK**, the complete f
 | [`lev_cfg`](LEV_ICD.md) | `01/21` | 0/32 bytes | 32 bytes | Static or trajectory configuration. |
 | [`lev_ctl`](LEV_ICD.md) | `01/22` | 8 / 12 bytes | uptime | Submit control to the LEV worker. |
 | [`lev_stat`](LEV_ICD.md) | `01/23` | 0 bytes | 16 bytes | Cached state, frame, commit and readback age. |
-| [`exp_stat [get]`](icd1.2.md#cmd-02-00-payload) | `02/00` | 0 bytes | U8 status | PC state and flags plus Dosing run summary. |
-| [`exp_cfg get\|valve\|flow\|route\|profile\|resume\|datalog\|defaults ...`](icd1.2.md#cmd-02-01-payload) | `02/01` | 0 bytes (get) or 32 bytes | 32 bytes | Dosing configuration and status (object 1), PC configuration/status (object 2); for PC, sub-operations 8 and 9 (pump detect/result) are rejected with data error `01`. |
-| [`exp_ctl activate\|deactivate\|test\|replace\|circulation\|ground\|standby\|stop\|reset_error`](icd1.2.md#cmd-02-02-payload) | `02/02` | 8 bytes (object, instance, operation, selector, four zero bytes) | U32 uptime ACK (4 bytes) | Dosing step/sequence/stop (1) or PC operations (2). |
+| `exp_stat` | `02/00` | 0 bytes | U8 | Delivery summary in bits 5–7. |
+| `exp_cfg delivery get/set/status` | `02/01` | 32 bytes | 32 bytes | Delivery object 1, instance 1. |
+| `exp_ctl delivery start/stop` | `02/02` | 8 bytes | U32 uptime | Start a step or sequence, or stop Delivery. |
+| [Collect via `fld_ctl` / `fld_cfg` / `fld_stat`](dal-extensions.md#exp-collect-via-fluidic-commands-011618) | `01/17`, `01/16`, `01/18` | 8, 32, 0 bytes respectively | 4, 32, 16 bytes respectively | Binary RS-422. Existing Delivery payloads are unchanged. |
 | [`dat_lst <mark>`](icd1.2.md#cmd-03-00-payload) | `03/00` | Exactly 1 byte: U8 Mark filter | U32 HK count, U32 SCI1 count, U32 SCI2 count (12 bytes) | Mark is required: `0xFF` = all files, `0x00` = unmarked, `0x01`–`0xFE` = matching mark. Missing or extra payload bytes are rejected. The image count includes collected EXP thermal frames in `images/exp`. A new list invalidates the current selection. |
-| [`dat_sel <type> <index> <chunk_size>`](icd-v1p2-console-mapping.md#selection-metadata-0301) | `03/01` | U8 type, U32 index, U16 chunk size (7 bytes) | File metadata (41 bytes) | Type 0 housekeeping, 1 images, 2 LWL/PC logs; index 0–4294967295; chunk size 1–32768. |
+| [`dat_sel <type> <index> <chunk_size>`](icd-v1p2-console-mapping.md#selection-metadata-0301) | `03/01` | U8 type, U32 index, U16 chunk size (7 bytes) | File metadata (41 bytes) | Type 0 housekeeping, 1 images, 2 LWL logs; index 0–4294967295; chunk size 1–32768. |
 | [`dat_get <chunk>`](icd1.2.md#cmd-03-02-payload) | `03/02` | U32 zero-based chunk index (4 bytes) | Raw file chunk (up to selected size) | Requires a current `dat_sel`. |
 | [`dat_des`](icd1.2.md#cmd-03-03-payload) | `03/03` | 0 bytes | U32 uptime (4 bytes) | Releases selected file. |
 | [`dat_del <type> <index>`](icd1.2.md#cmd-03-04-payload) | `03/04` | U8 type, U32 index (5 bytes) | Three U32 file counts (12 bytes) | Active day's CSV files cannot be deleted. |
@@ -107,7 +108,7 @@ numeric type is passed to `dat_sel` and `dat_del`:
 | ---: | --- | --- | --- |
 | `0` | **Housekeeping** | Housekeeping files only | HK |
 | `1` | **Images** | USB, MIPI, and EXP IR camera images, including raw thermal `.bin` frames | SCI1 |
-| `2` | **Logs** | LWL firmware logs and PC experiment logs | SCI2 |
+| `2` | **Logs** | LWL firmware logs | SCI2 |
 
 Default storage root on the OBC: **`/home/bee/data`**.
 
@@ -115,7 +116,6 @@ Default storage root on the OBC: **`/home/bee/data`**.
 | ---: | --- | --- |
 | `0` HK | `/home/bee/data/logs/hk/` | Housekeeping CSV: `HK0_YYYYMMDD.csv` (OBC), `HK1_YYYYMMDD.csv` (EXP) |
 | `2` SCI2 | `/home/bee/data/logs/lwl/` | LWL firmware diagnostic logs; collected EXP objects: `LWL_1203143522.bin` |
-| `2` SCI2 | `/home/bee/data/logs/pc/` | PC experiment logs; collected EXP objects: `PC_1203143522.bin` |
 | `1` Images | `/home/bee/data/images/usb/` | USB camera images, e.g. `USB0_MMDDHHMMSS.jpg` |
 | `1` Images | `/home/bee/data/images/mipi/` | MIPI camera `.raw` frames and converted `.png` images, e.g. `M00_1203143522.raw` |
 | `1` Images | `/home/bee/data/images/exp/` | EXP IR camera frames, e.g. `IR1_1203143522.bin` |
@@ -126,7 +126,7 @@ Timestamps are UTC MMDDHHMMSS. Self-test JPEGs share the report timestamp. MIPI 
 
 These are the directories scanned by the file-transfer backend. A directory may
 not exist until a producer creates its first file. An EXP thermal `.bin` belongs
-to **Images (type 1)**, while an EXP LWL/PC `.bin` belongs to **SCI2 logs (type 2)**.
+to **Images (type 1)**, while an EXP LWL `.bin` belongs to **SCI2 logs (type 2)**.
 `dat_lst` returns counts, not a list of filenames; use `dat_sel` to inspect each
 file's metadata. Indexes start at zero within each type and combine all folders
 of that type, sorted by relative path.

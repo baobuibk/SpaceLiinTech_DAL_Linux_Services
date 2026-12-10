@@ -100,7 +100,7 @@ Camera errors, stopped monitoring, feedback timeout, power faults and overheatin
 turn output off. Profiles are RAM-only. Closing DALTUI or stopping OBC FSW does
 not stop heating; send Stop to each active pair.
 
-## EXP → Dosing: Primer / Dose / Delivery
+## EXP → Delivery: Primer / Dose / Delivery
 
 The step parameters are Vprime (default 100 uL), Vdrop
 (default 23 uL), Delivery time (default 1000 ms), and common per-step Timeout

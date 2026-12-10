@@ -576,9 +576,6 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
             while (op<4 && strcasecmp(arg,ops[op])) ++op;
             if (op==4) return -1;
             payload[0]=4; payload[1]=a+1; payload[2]=op;
-        } else if (!strcasecmp(device,"valve")) {
-            if (strcasecmp(action,"mask") || number(token(&save),15,&a) || token(&save)) return -1;
-            payload[0]=1;payload[1]=1;payload[2]=1;payload[3]=(uint8_t)a;
         } else if (!strcasecmp(device,"pump")) {
             arg=token(&save);
             if (!arg) return -1;
@@ -615,7 +612,7 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         if (!action) return -1;
         *type=2;*addr=0x02;*length=8;
         memset(payload,0,8);
-        if (!strcasecmp(action,"dosing")) {
+        if (!strcasecmp(action,"delivery") || !strcasecmp(action,"dosing")) {
             action=token(&save);
             if (!action) return -1;
             payload[0]=1; payload[1]=1;
@@ -631,40 +628,13 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
             } else return -1;
             return token(&save) ? -1 : 0;
         }
-        if (!strcasecmp(action,"pc")) action=token(&save);
-        if (!action) return -1;
-        payload[0]=2; payload[1]=1;
-        if (!strcasecmp(action,"activate")) payload[2]=1;
-        else if (!strcasecmp(action,"deactivate")) payload[2]=2;
-        else if (!strcasecmp(action,"test")) payload[2]=3;
-        else if (!strcasecmp(action,"replace")) payload[2]=4;
-        else if (!strcasecmp(action,"circulation")) payload[2]=5;
-        else if (!strcasecmp(action,"ground")) payload[2]=6;
-        else if (!strcasecmp(action,"standby")) payload[2]=7;
-        else if (!strcasecmp(action,"stop")) payload[2]=8;
-        else if (!strcasecmp(action,"reset_error")) payload[2]=9;
-        else return -1;
-        if (payload[2]>=3 && payload[2]<=6) {
-            selection=token(&save);
-            if (payload[2]==6) {
-                static const char *const routes[]={"protein_a","protein_b","precip_respol","precip_rsvb"};
-                unsigned i;
-                for (i=0;i<4;i++) if (selection && !strcasecmp(selection,routes[i])) break;
-                if (i==4) return -1;
-                payload[3]=(uint8_t)i;
-            } else if (!selection || !strcasecmp(selection,"both")) payload[3]=0;
-            else if (!strcasecmp(selection,"a")) payload[3]=1;
-            else if (!strcasecmp(selection,"b")) payload[3]=2;
-            else return -1;
-        }
-        if (token(&save)) return -1;
+        return -1;
     }
     else if (!strcmp(cmd,"fld_cfg") || !strcmp(cmd,"exp_cfg")) {
         char *group=token(&save),*name;
-        bool pc=strcmp(cmd,"fld_cfg")!=0;
-        *type=pc?2:1;*addr=pc?0x01:0x16;
-        if (pc && group && !strcasecmp(group,"pc")) group=token(&save);
-        else if (pc && group && !strcasecmp(group,"dosing")) {
+        bool delivery=strcmp(cmd,"fld_cfg")!=0;
+        *type=delivery?2:1;*addr=delivery?0x01:0x16;
+        if (delivery && group && (!strcasecmp(group,"delivery") || !strcasecmp(group,"dosing"))) {
             name=token(&save);
             if (!name) return -1;
             *length=32; memset(payload,0,32); payload[0]=1; payload[1]=1;
@@ -677,34 +647,21 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
                     if (number(token(&save),max,&v[i])) return -1;
                 }
                 payload[2]=1; dose_pack_config(payload,v);
+                char *p4 = token(&save);
+                if (p4) {
+                    uint32_t output;
+                    if (number(p4, 4, &output)) return -1;
+                    payload[31] = output + 1;
+                }
             } else return -1;
             return token(&save) ? -1 : 0;
         }
-        if (group && !strcasecmp(group,"get")) {
-            if (token(&save)) return -1;
-            return 0;
-        }
-        if (!group) return -1;
-        memset(payload,0,32);payload[0]=pc ? 2 : 1;*length=32;
-        if (pc && !strcasecmp(group,"status")) { payload[1]=1; payload[2]=12; return token(&save) ? -1 : 0; }
-        if (!strcasecmp(group,"valve")) {
+        if (delivery || !group) return -1;
+        memset(payload,0,32); payload[0]=1; *length=32;
+        if (!strcasecmp(group,"flow")) {
             name=token(&save);
             if (!name) return -1;
-            if (!strcasecmp(name,"map")) {
-                payload[1]=1;
-                for (unsigned i=0;i<4;i++) {
-                    if (number(token(&save),3,&a)) return -1;
-                    payload[2+i]=(uint8_t)a;
-                }
-            } else if (!strcasecmp(name,"pulse")) {
-                if (number(token(&save),100,&a) || !a) return -1;
-                payload[1]=2;
-                for (unsigned i=0;i<4;i++) payload[4+i]=(uint8_t)(a>>(8*i));
-            } else return -1;
-        } else if (!strcasecmp(group,"flow")) {
-            name=token(&save);
-            if (!name) return -1;
-            if (!pc && !number(name,1,&a)) {
+            if (!number(name,1,&a)) {
                 const char *op=token(&save);
                 if (!op) return -1;
                 payload[0]=4; payload[1]=a+1;
@@ -718,82 +675,8 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
                 else return -1;
                 return token(&save) ? -1 : 0;
             }
-            if (!strcasecmp(name,"channel")) {
-                if (number(token(&save),1,&a)) return -1;
-                payload[1]=3;
-            } else if (!strcasecmp(name,"interval")) {
-                if (number(token(&save),UINT32_MAX,&a) || !a) return -1;
-                payload[1]=4;
-            } else return -1;
-            for (unsigned i=0;i<4;i++) payload[4+i]=(uint8_t)(a>>(8*i));
-        } else if (!strcasecmp(group,"route")) {
-            static const char *const routes[]={"standby","test","replace","circulation","ground"};
-            name=token(&save);if (!name) return -1;
-            unsigned route=5;
-            for (unsigned i=0;i<5;i++) if (!strcasecmp(name,routes[i])) route=i;
-            if (route==5) return -1;
-            payload[1]=5;payload[2]=(uint8_t)route;
-            if (route>=1) {
-                name=token(&save);if (!name) return -1;
-                if (route==4) {
-                    static const char *const presets[]={"protein_a","protein_b","precip_respol","precip_rsvb"};
-                    unsigned preset=4;
-                    for (unsigned i=0;i<4;i++) if (!strcasecmp(name,presets[i])) preset=i;
-                    if (preset==4) return -1;
-                    payload[3]=(uint8_t)preset;
-                } else if (!strcasecmp(name,"a")) payload[3]=0;
-                else if (!strcasecmp(name,"b")) payload[3]=1;
-                else return -1;
-            }
-            for (unsigned i=0;i<4;i++) {
-                if (number(token(&save),1,&a)) return -1;
-                payload[4]|=(uint8_t)(a<<i);
-            }
-        } else if (!strcasecmp(group,"profile")) {
-            static const char *const targets[]={"global","test","replace","circulation"};
-            static const char *const fields[]={"","duration","minflow","flow_action",
-                "pump_freq","pump_volt","volume","pump_on","pump_off","cycles",
-                "pump_off_settle","run_mode","max_pump_on","flow_check","flow_delay",
-                "fail_samples","pump_enable","name"};
-            name=token(&save);if (!name) return -1;
-            unsigned target=4;
-            for (unsigned i=0;i<4;i++) if (!strcasecmp(name,targets[i])) target=i;
-            if (target==4) return -1;
-            payload[1]=6;payload[2]=(uint8_t)target;
-            name=token(&save);if (!name) return -1;
-            unsigned field=18;
-            for (unsigned i=1;i<18;i++) if (!strcasecmp(name,fields[i])) field=i;
-            if (field==18 || (!pc && field>=13)) return -1;
-            payload[3]=(uint8_t)field;
-            char *value=token(&save);if (!value) return -1;
-            if (field==17) {
-                size_t len=strlen(value);
-                if (target!=0 || !len || len>23) return -1;
-                memcpy(payload+4,value,len);
-            } else if (field==2 || field==6) {
-                char *end;errno=0;double v=strtod(value,&end);
-                if (errno || *end || v<0 || v>4294967.0) return -1;
-                a=(uint32_t)(v*1000.0+0.5);
-            } else if (field==3) {
-                if (!strcasecmp(value,"none")) a=0;
-                else if (!strcasecmp(value,"warn")) a=1;
-                else if (!strcasecmp(value,"stop")) a=2;
-                else return -1;
-            } else if (field==11) {
-                if (!strcasecmp(value,"time")) a=0;
-                else if (!strcasecmp(value,"volume")) a=1;
-                else return -1;
-            } else if (number(value,UINT32_MAX,&a)) return -1;
-            if (field!=17) for (unsigned i=0;i<4;i++) payload[4+i]=(uint8_t)(a>>(8*i));
-        } else if (pc && !strcasecmp(group,"datalog")) {
-            name=token(&save);
-            if (!name) return -1;
-            payload[1]=10;
-            if (!strcasecmp(name,"on")) payload[4]=1;
-            else if (strcasecmp(name,"off")) return -1;
-        } else if (pc && !strcasecmp(group,"defaults")) {
-            payload[1]=11;
-        } else if (!pc && !strcasecmp(group,"pump")) {
+            return -1;
+        } else if (!strcasecmp(group,"pump")) {
             name=token(&save);
             if (!name) return -1;
             payload[1]=9;
@@ -808,24 +691,18 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
                 payload[2]=1;payload[3]=0xff;
                 for (unsigned i=0;i<4;i++) payload[4+i]=(uint8_t)(a>>(8*i));
             } else return -1;
-        } else if (!strcasecmp(group,"resume") || (!pc && !strcasecmp(group,"pump_type"))) {
-            name=token(&save);if (!name) return -1;
-            payload[1]=!strcasecmp(group,"resume")?7:8;
-            if (payload[1]==7) {if (number(name,1,&a)) return -1;}
-            else if (!strcasecmp(name,"lowdriver")) a=0;
+        } else if (!strcasecmp(group,"pump_type")) {
+            name=token(&save); if (!name) return -1;
+            payload[1]=8;
+            if (!strcasecmp(name,"lowdriver")) a=0;
             else if (!strcasecmp(name,"highdriver")) a=1;
             else return -1;
             payload[4]=(uint8_t)a;
         } else return -1;
         if (token(&save)) return -1;
-        if (!pc) {
-            uint8_t wire[32];
-            if (!fluid_cfg_encode(payload, wire)) return -1;
-            memcpy(payload, wire, 32);
-        } else {
-            memmove(payload+2,payload+1,30);
-            payload[1]=1;
-        }
+        uint8_t wire[32];
+        if (!fluid_cfg_encode(payload, wire)) return -1;
+        memcpy(payload, wire, 32);
     }
     else if (!strcmp(cmd,"thm_cfg")) {
         char *kind=token(&save);
@@ -1294,20 +1171,17 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
         }
     }
     else if (type==2 && addr==0x00 && reply->length==1) {
-        static const char *const states[]={"standby","test","replace","circulation",
-            "stopping","error","onground"};
         uint8_t p=reply->payload[0];
         static const char *const dose[]={"idle","B1","B2","B3","done","fault","busy","unknown"};
-        append(info,sizeof(info),&used,"PC=%s activated=%u error=%u Dosing=%s",
-            (p&7)<7?states[p&7]:"unknown",(p>>3)&1,(p>>4)&1,dose[p>>5]);
+        append(info,sizeof(info),&used,"Delivery=%s",dose[p>>5]);
     }
     else if (((type==1 && addr==0x16) || (type==2 && addr==0x01)) && reply->length==32) {
-        if (type==2 && !strncmp(command,"exp_cfg dosing ",15)) {
+        if (type==2 && reply->payload[0]==1 && reply->payload[1]==1 && reply->payload[2]>=1 && reply->payload[2]<=3) {
             const uint8_t *p=reply->payload;
             if (p[2]==3) {
                 size_t off=13;
                 unsigned id=bee_dal_get_u32(p,&off), elapsed=bee_dal_get_u32(p,&off);
-                append(info,sizeof(info),&used,"Dosing id=%u phase=%u error=%u busy=%u step=%u next=%u B1=%u B2=%u B3=%u elapsed_ms=%u",
+                append(info,sizeof(info),&used,"Delivery id=%u phase=%u error=%u busy=%u step=%u next=%u B1=%u B2=%u B3=%u elapsed_ms=%u",
                     id,p[3],p[4],p[5]&1,p[6],p[7],p[9],p[10],p[11],elapsed);
             } else {
                 size_t off=8;
@@ -1315,11 +1189,9 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
                 off=11;
                 uint32_t values[5];
                 for (unsigned i=0;i<5;++i) values[i]=bee_dal_get_u32(p,&off);
-                append(info,sizeof(info),&used,"Dosing v1=%u v2=%u P1=%u P2=%u flow=%u Hz=%u Vpp=%u prime_uL=%u drop_uL=%u delivery_ms=%u timeout_ms=%u delay_ms=%u",
+                append(info,sizeof(info),&used,"Delivery v1=%u v2=%u P1=%u P2=%u flow=%u Hz=%u Vpp=%u prime_uL=%u drop_uL=%u delivery_ms=%u timeout_ms=%u delay_ms=%u",
                     p[3],p[4],p[5],p[6],p[7],hz,p[10],values[0],values[1],values[2],values[3],values[4]);
             }
-        } else if (type==2 && (!strcmp(command,"exp_cfg pc status") || !strcmp(command,"exp_cfg status"))) {
-            append(info,sizeof(info),&used,"PC status=0x%02X",reply->payload[3]);
         } else if (type==1 && !strncmp(command,"fld_cfg flow ",13) && reply->payload[0]==4 && reply->payload[2]>=3) {
             const uint8_t *p=reply->payload;
             size_t off=3;
@@ -1349,16 +1221,7 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
             append(info,sizeof(info),&used,"pump %s target=%s state=%s request_id=%" PRIu32 " driver_error=%" PRIu32,
                 p[0]==8?"result":"detect",p[0]==2?"u11":p[0]==3?"u15":"unspecified",
                 p[8]<12?states[p[8]]:"invalid",id,error);
-        } else if (strncmp(command,"fld_cfg get",11)!=0 &&
-            strncmp(command,"exp_cfg get",11)!=0 && strncmp(command,"exp_cfg pc get",14)!=0)
-            append(info,sizeof(info),&used,"configuration accepted");
-        else {
-            unsigned total=reply->payload[0]|((unsigned)reply->payload[1]<<8);
-            unsigned offset=reply->payload[2]|((unsigned)reply->payload[3]<<8);
-            append(info,sizeof(info),&used,"config JSON offset=%u total=%u data=",offset,total);
-            for (unsigned i=0;i<28 && offset+i<total;i++)
-                append(info,sizeof(info),&used,"%c",reply->payload[4+i]);
-        }
+        } else append(info,sizeof(info),&used,"configuration accepted");
     }
     else if (type == 1 && addr == 0x19 && reply->length == 32) {
         size_t off = 0;
@@ -1520,16 +1383,12 @@ static void handle_client(int fd)
                            "thm_stat [get] (all four heaters and both IR LEDs)\n"
                            "fld_cfg flow <0|1> mode water|ipa | status | get | id\n"
                            "fld_ctl flow <0|1> disable|enable|init|sample\n"
-                           "fld_cfg get | valve map <v1> <v2> <v3> <v4> | valve pulse <ms>\n"
-                           "fld_cfg flow channel <0|1> | flow interval <ms> | route <standby|test|replace|circulation|ground> [case|preset] <v1> <v2> <v3> <v4>\n"
-                           "fld_cfg profile <global|test|replace|circulation> <field> <value> | resume <0|1> | pump_type <lowdriver|highdriver>\n"
+                           "fld_cfg pump_type <lowdriver|highdriver>\n"
                            "fld_cfg pump detect <u11|u15> | pump result <request_id>\n"
-                           "exp_cfg dosing get|status|set <v1 v2 p1 p2 flow Hz Vpp prime drop delivery timeout delay> | exp_cfg pc status\n"
-                           "exp_cfg get | valve map/pulse ... | flow channel/interval ... | route ... | profile <global|test|replace|circulation> <field> <value> | resume <0|1> | datalog on|off | defaults\n"
-                           "exp_ctl dosing start <1|2|3|all> | exp_ctl dosing stop\n"
-                           "exp_ctl [pc] activate|deactivate|test [a|b|both]|replace [a|b|both]|circulation [a|b|both]|ground <preset>|standby|stop|reset_error\n"
-                           "exp_stat [get] (one-byte PC experiment state and flags)\n"
-                           "fld_ctl valve mask <0-15> | pump <u11|u15> on|off|frequency <Hz>|voltage [channel] <Vpp>\n"
+                           "exp_cfg delivery get|status|set <v1 v2 p1 p2 flow Hz Vpp prime drop delivery timeout delay [p4]>\n"
+                           "exp_ctl delivery start <1|2|3|all> | exp_ctl delivery stop\n"
+                           "exp_stat [get] (Delivery summary)\n"
+                           "fld_ctl pump <u11|u15> on|off|frequency <Hz>|voltage [channel] <Vpp>\n"
                            "fld_stat [get] (valves and U11/U15 pump actuator state)\n"
                            "rba_cfg get | rba_cfg set <0|1> <max_speed_sps|drive_pct|pwm_freq_hz|mode|burn_time_ms> <value>\n"
                            "rba_ctl burn_arm|burn_fire <0|1> | rba_ctl burn_abort\n"

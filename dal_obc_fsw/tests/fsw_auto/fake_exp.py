@@ -1,7 +1,7 @@
 """Scripted EXP UART0 CLI (DAL_EXP firmware) for the commands dal_obc_fsw uses.
 
 Reply formats are copied from the firmware source in service/ref (cli_power.c, cli_command.c,
-cli_pc_exp.c, cli_temperature.c); test_oracle.py re-checks every literal against that source.
+cli_temperature.c); test_oracle.py re-checks every literal against that source.
 """
 import math
 import re

@@ -463,7 +463,7 @@ int hk_can_parse_icd_status(const char *text, HkExpIcdStatus *out)
         {"layout_ver", "U8", 14, 1, 8}, {"valid_mask", "U8", 15, 1, 8},
         {"group_tick_ms", "U32", 16, 4, 32},
         {"thm_stat", "U8", 32, 6, 8}, {"fld_stat", "U8", 38, 16, 8},
-        {"rba_stat", "U8", 54, 16, 8}, {"pc_stat", "U8", 70, 1, 8},
+        {"rba_stat", "U8", 54, 16, 8},
         {"build_id", "STR", 71, 1, 0},
         {"ir_pi0", "U32", 91, 4, 32}, {"ir_pi1", "U32", 107, 4, 32}
     };
@@ -486,7 +486,7 @@ int hk_can_parse_icd_status(const char *text, HkExpIcdStatus *out)
         if (i == sizeof(rows)/sizeof(rows[0])) continue;
         if (addr != rows[i].addr || strcmp(type, rows[i].type) || (seen & (1u << i)))
             goto fail_status;
-        if (i == 11) {
+        if (i == 10) {
             const char *s = line + used;
             size_t n = strlen(s);
             while (n && (s[n-1] == ' ' || s[n-1] == '\r' || s[n-1] == '\t')) n--;
@@ -510,11 +510,10 @@ int hk_can_parse_icd_status(const char *text, HkExpIcdStatus *out)
             case 7: for (int j=0;j<6;j++) out->thm_stat[j]=(uint8_t)v[j]; break;
             case 8: for (int j=0;j<16;j++) out->fld_stat[j]=(uint8_t)v[j]; break;
             case 9: for (int j=0;j<16;j++) out->rba_stat[j]=(uint8_t)v[j]; break;
-            case 10: out->pc_stat=(uint8_t)v[0]; break;
-            case 12:
-            case 13: {
+            case 11:
+            case 12: {
                 uint32_t flags = (uint32_t)v[0];
-                HkIrProfile *pi = &out->profile[i-12];
+                HkIrProfile *pi = &out->profile[i-11];
                 pi->state = (uint8_t)flags;
                 pi->valid = (uint8_t)(flags >> 8);
                 pi->x = (uint8_t)(flags >> 16);
@@ -533,8 +532,8 @@ int hk_can_parse_icd_status(const char *text, HkExpIcdStatus *out)
     }
     free(copy);
     if (out->schema != 6 ||
-        !((out->layout_ver == 1 && seen == 0x0fff) ||
-          (out->layout_ver == 2 && seen == 0x3fff)) ||
+        !((out->layout_ver == 1 && seen == 0x07ff) ||
+          (out->layout_ver == 2 && seen == 0x1fff)) ||
         (out->valid_mask & ~0x1fU)) goto invalid_status;
     return 0;
 fail_status:

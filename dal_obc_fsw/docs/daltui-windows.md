@@ -38,9 +38,9 @@ $env:DAL_TUI_DOWNLOAD_DIR = "$env:USERPROFILE\Downloads\DAL"
 .\daltui.exe --rs422 COM3 --baud 921600 --poll
 ```
 
-Without this variable, the destination root is `data` under the current working directory. Source-relative folders are preserved (`logs/hk`, `images/exp`, `images/usb`, `images/mipi`, `logs/lwl`, `logs/pc`), with the exact source basename and no added prefix/suffix. Existing files are rejected rather than renamed or overwritten. Use matching FSW and DALTUI builds for short filenames. Use a **local NTFS folder**: the existing transfer implementation publishes a verified file using a hard link, so a filesystem that does not support hard links will leave the transfer incomplete.
+Without this variable, the destination root is `data` under the current working directory. Source-relative folders are preserved (`logs/hk`, `images/exp`, `images/usb`, `images/mipi`, `logs/lwl`), with the exact source basename and no added prefix/suffix. Existing files are rejected rather than renamed or overwritten. Use matching FSW and DALTUI builds for short filenames. Use a **local NTFS folder**: the existing transfer implementation publishes a verified file using a hard link, so a filesystem that does not support hard links will leave the transfer incomplete.
 
-Open **OBC → Data transfer**, then List → Select → Download. Wait for **DONE: saved, CRC32 verified**; inspect **Local file** for the actual path. Partial/failed downloads retain `.part`. Types are HK (0) housekeeping, SCI1 (1) images, and SCI2 (2) LWL/PC logs. Only one client may control the OBC file selection at a time. See [the collection workflow](obc-file-collection.md).
+Open **OBC → Data transfer**, then List → Select → Download. Wait for **DONE: saved, CRC32 verified**; inspect **Local file** for the actual path. Partial/failed downloads retain `.part`. Types are HK (0) housekeeping, SCI1 (1) images, and SCI2 (2) LWL logs. Only one client may control the OBC file selection at a time. See [the collection workflow](obc-file-collection.md).
 
 ## Cross-build on Linux
 

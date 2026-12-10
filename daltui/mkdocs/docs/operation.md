@@ -61,44 +61,6 @@ Use **EXP → Burn wire** to select wire 0 or 1. The three persisted configurati
 **Persist config** sends `burn_cfg_set` for all three fields; **Read status** verifies what EXP stored. The MCU rejects old ten-field FRAM configurations after upgrade, so configure each wire again. Turn the **MOTOR** rail on, select the wire, then **Arm selected**. It expires after five seconds. The burn confirmation uses CANCEL and FIRE buttons; **Abort** switches both outputs off. Burn control uses the MOTOR rail and fresh PAC feed measurements; the MCU retains a fixed 8–16 V motor-rail check. `COMPLETED` means the timed pulse ended and does not prove the wire separated. The rig models these steps without driving hardware.
 The Burn page's left panels show the MOTOR rail, arm/fire state, active wire, configuration status and last result for both wires. Entering the page reads `burn_status` once; arm, fire, abort and persist actions refresh it again. Heater and pump panels remain on the EXP Overview page.
 
-### EXP crystallization
-
-Open **EXP → Crystallization**. The left side shows `pc_status` and settings; the right side sends
-operations. Set the U11 pump type first. Stage unique valve channels 0–3, valve pulse, flow sensor
-0/1 and logging interval, then use the corresponding **Apply** action. The route editor stores
-Standby, Test, Replace, Circulation or ONGROUND valve positions for the selected case or preset.
-The profile editor gives each field its own control. Select Test, Replace, or Circulation, then
-set **Pump frequency** (Hz), **Pump voltage** (Vpp), and **Target volume** (µL) near the top of
-the settings panel. They are stored separately for each run profile. The frequency editor accepts
-8–1992 Hz and the voltage editor accepts 0–250 Vpp; the MCU also checks the configured U11
-pump type. Target volume must be positive and is used to end the run when Global **Run mode** is
-Volume. Fields outside the selected profile show `n/a`. The Global profile also has an editable ASCII name
-(1–23 characters, no spaces). Enter `minflow` and `volume` in 0.001 µL units. A `*`
-marks a changed field; `?` means its prior MCU value has not been confirmed. The MCU's
-`pc_profile_show` does not report `pump_enable`, so it stays `?` until a successful Apply.
-**Apply changed fields** sends one `exp_cfg profile` command per changed
-field and clears its mark after a successful reply. Failed fields remain staged for retry; this
-operation is not atomic. **Read MCU profile** refreshes fields reported by the MCU without
-discarding unapplied edits. Select Both/A/B before starting Test, Replace or Circulation. The `exp_ctl` ACK confirms
-submission; the TUI then reads `pc_status` to show the actual state.
-
-Select **Test**, **Replace**, or **Circulation** in PC profile to edit the flow
-policy: minimum flow, check enable, grace period, and action (`none`, `warn`, `stop`). Test and
-Replace permit 1–100 failing samples; Circulation uses one. Apply sends only changed fields
-for the selected profile. The MCU waits for valve-route completion
-and sensor readiness before enabling the pump; there is no configurable valve-to-pump pause.
-In current MCU code, `none` and `warn` both continue the run and update `last_error`; only
-`stop` initiates shutdown. `flow_delay` (default 500 ms) starts when the pump runs and delays threshold checking, not
-sensor sampling. The global `pump_off_settle` (default 500 ms) waits after pump OFF before the
-next valve movement. The PCLG sample interval (default 1000 ms) is separate.
-
-Datalog is a separate persisted setting. At a run start the MCU builds PCLG v3 objects in PSRAM;
-`log_pc` only enables a UART trace. Downloaded PC files belong under
-`/home/bee/data/logs/pc/PC_NNNNNNNN.bin`, which the panel shows as a destination. The current
-flight software does not yet collect the MCU's `data_list`/`data_read` objects, so the panel marks
-file download as unconfirmed. These controls use ICD `02/01` (`exp_cfg`), `02/02` (`exp_ctl`), and
-`02/0C` (`exp_run pc_status`/`pc_profile_show`) through either Console or RS-422.
-
 ### 1.3 Sandbox with the real flight software
 
 The rig starts the host build of `dal_obc_fsw` with a scripted EXP and a fake PDU, so the UI can be tried against real command handling without hardware. Everything lives in a temp directory and `systemctl` is stubbed.
@@ -269,7 +231,7 @@ On a serial console, set the size first: `stty rows 40 cols 120`.
 2. Open CFG and read the command history. Each line is one command with its TC and TM.
 3. Switch to AUTO (HOME, `h`) for continuous monitoring. The poll interval is on CFG (0.5 to 10 s).
 4. Controls are real: rails, pumps, motors, burn wire and heaters act on the hardware. Frequency, voltage and speed are staged and only sent by the matching Set / Jog action; `[ ! ]` actions open a confirmation dialog with CANCEL selected.
-5. Controls shown as `[ n/a ]` have no command on the selected transport; MIPI route/capture require Console mode, while reboot and EXP reset are not wired. PC crystallization commands are on the dedicated EXP page. The UI never sends `reboot`.
+5. Controls shown as `[ n/a ]` have no command on the selected transport; MIPI route/capture require Console mode, while reboot and EXP reset are not wired. The UI never sends `reboot`.
 
 ### 2.6 RS-422 on the board
 

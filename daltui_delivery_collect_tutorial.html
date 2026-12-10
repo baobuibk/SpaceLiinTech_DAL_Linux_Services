@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Test thủ công Delivery và Collect bằng DALTUI</title>
+  <style>
+    :root { color-scheme: light; font: 17px/1.55 system-ui, sans-serif; color: #172c37; background: #f1f5f5; }
+    * { box-sizing: border-box; }
+    body { max-width: 850px; margin: auto; padding: 2rem 1rem 3rem; }
+    header, section { background: white; border: 1px solid #cbd9da; border-radius: .7rem; padding: 1.3rem clamp(1rem, 4vw, 2rem); margin-bottom: 1rem; }
+    h1, h2, h3 { line-height: 1.2; }
+    h1 { font-size: clamp(1.7rem, 4vw, 2.4rem); margin: 0 0 .7rem; }
+    h2 { color: #12565a; font-size: 1.4rem; margin: 0 0 .8rem; }
+    h3 { font-size: 1.05rem; margin: 0 0 .25rem; }
+    nav { display: flex; flex-wrap: wrap; gap: .5rem 1.4rem; }
+    a { color: #12565a; }
+    ol { padding-inline-start: 1.7rem; }
+    li { padding-inline-start: .25rem; margin: .85rem 0; }
+    li::marker { color: #12565a; font-weight: 700; }
+    p { margin: .45rem 0 .8rem; }
+    code { font-size: .9em; overflow-wrap: anywhere; }
+    .check { border-inline-start: .25rem solid #28766e; background: #edf6f2; padding: .6rem .9rem; }
+    @media print { :root { font-size: 10pt; background: white; color: black; } body { max-width: none; padding: 0; } header, section { border: 0; padding: 0; } nav { display: none; } li, .check { break-inside: avoid; } h2, h3 { break-after: avoid; } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Test thủ công Delivery và Collect bằng DALTUI</h1>
+    <p>Delivery tạo một giọt nước và đưa giọt đến điểm giữ. Collect bắt đầu sau khi Delivery hoàn tất và dùng RBA để hút lại chính giọt đó.</p>
+    <nav aria-label="Các phần"><a href="#setup">1. Chuẩn bị</a><a href="#delivery">2. Delivery Experiment</a><a href="#collect">3. Collect Experiment</a></nav>
+  </header>
+
+  <section id="setup">
+    <h2>1. Chuẩn bị phần cứng</h2>
+    <p>Trên máy Windows dùng COM30, mở DALTUI bằng <code>.&#92;daltui.exe --rs422 COM30 --baud 921600 --control-only</code>. Xác nhận có phản hồi từ OBC và EXP trước khi điều khiển.</p>
+    <ol>
+      <li><h3>EXP → Pump U11</h3>Khi <b>SLN / HD rail</b> đang OFF, chọn đúng <b>Fitted driver</b> và nhấn <b>Set type</b>. Bật rail, chọn <b>Detect</b> rồi <b>Initialize</b>. Nhập tần số và điện áp theo cấu hình thử, gửi bằng <b>Set frequency</b> và <b>Set voltage</b>. Chọn <b>Read state</b> để kiểm tra.</li>
+      <li><h3>EXP → Pump U15</h3>Giữ rail ON, chọn <b>Detect</b> rồi <b>Initialize</b>. Gửi tần số chung bằng <b>Set frequency</b>. Với mỗi kênh sẽ dùng, chọn <b>Output channel</b>, nhập điện áp và nhấn <b>Set voltage</b>. Kiểm tra bằng <b>Read state</b>.</li>
+      <li><h3>EXP → Flow sensors</h3>Chọn <b>Flow channel</b> dùng cho Delivery, nhấn <b>Enable sensor</b>, chờ hoàn tất rồi nhấn <b>Initialize sensor</b>. Với nước, chọn <b>water → Set calibration</b>. Chọn <b>Read status + data</b> và kiểm tra mẫu hợp lệ. Chuẩn bị cả F2 nếu Delivery dùng cảm biến khác; Collect dùng F2.</li>
+      <li><h3>EXP → Motor</h3>Bật <b>MOTOR rail</b>, nhấn <b>Initialize driver</b> rồi <b>Driver status</b>. Kiểm tra ánh xạ công tắc HOME/MIN/MAX của RBA. Khi motor đã dừng, chọn <b>OPERATION → Set mode</b>. Nhấn <b>HOME</b> và chờ RBA dừng tại HOME.</li>
+      <li><h3>OBC → LEV</h3>Trong <b>LEV settings</b>, bật <b>Power FPGA</b> nếu đang OFF. Chọn <b>Read status</b>. Trước khi tạo bẫy, kiểm tra <b>IDLE · Online 1 · Valid 1</b>.</li>
+    </ol>
+    <p class="check"><b>Hai loại tọa độ cần chuẩn bị.</b> Với RBA, ghi khoảng cách từ HOME đến điểm tạo giọt và từ HOME đến điểm hút, kèm chiều đi. Với LEV, ghi bộ tọa độ X/Y/Z của điểm tạo giọt, điểm giữ sau Delivery và điểm hút. Khoảng cách RBA là độ dịch chuyển tương đối; tọa độ LEV tính bằng mm từ tâm giữa hai mảng.</p>
+  </section>
+
+  <section id="delivery">
+    <h2>2. Delivery Experiment — tạo và đưa giọt đến điểm giữ</h2>
+    <ol>
+      <li><h3>Đưa RBA từ HOME đến điểm tạo giọt</h3>Vào <b>EXP → Motor</b>. Chọn <b>Direction</b>, đặt <b>Speed</b>, nhập khoảng cách HOME → điểm tạo giọt ở <b>Move dimensions (mm)</b> rồi nhấn <b>Move with limits</b>. Chờ RBA dừng đúng vị trí.</li>
+      <li><h3>Tạo bẫy tĩnh tại điểm tạo giọt</h3>Vào <b>OBC → LEV → Static trap</b>, nhập <b>X, Y, Z</b> của điểm tạo giọt rồi nhấn <b>Start trap</b>. Dùng <b>Read status</b> để xác nhận <b>ACTIVE · Valid 1</b>. Giữ bẫy hoạt động trong các bước tiếp theo.</li>
+      <li><h3>Tạo giọt từng bước</h3>Vào <b>EXP → Delivery</b>. Kiểm tra ánh xạ van, bơm và cảm biến trong <b>Hardware</b>, cùng các giá trị <b>Vprime</b>, <b>Vdrop</b>, <b>Delivery time</b> và timeout của lần thử. Trong <b>Run</b>, nhấn <b>Apply configuration</b> một lần trước B1. Dùng <b>Read status</b> sau mỗi bước.
+        <ol type="a">
+          <li><b>Start B1 - primer</b> để mồi đường nước. Chờ <b>B1 = DONE</b>.</li>
+          <li><b>Start B2 - dose</b> để định lượng giọt theo <b>Vdrop</b>. Chờ <b>B2 = DONE</b>.</li>
+          <li><b>Start B3 - delivery</b> để đưa giọt ra bẫy. Chờ <b>B3 = DONE</b> và quan sát thấy giọt được bẫy giữ.</li>
+        </ol>
+      </li>
+      <li><h3>Đưa RBA về HOME</h3>Trong <b>EXP → Motor</b>, nhấn <b>HOME</b>. Chờ RBA về HOME và xác nhận giọt vẫn nằm trong bẫy.</li>
+      <li><h3>Đưa giọt đến điểm giữ</h3>Trong <b>OBC → LEV → Move trap</b>, nhập X/Y/Z của điểm giữ ở <b>Destination</b>. Đặt <b>Points per segment</b> và <b>Time between frames (ms)</b> theo lần thử, rồi nhấn <b>Start move</b>. Chờ LEV về <b>ACTIVE</b> và quan sát giọt ở đích.</li>
+    </ol>
+    <p class="check"><b>Delivery hoàn tất khi</b> B3 đã DONE, RBA ở HOME và giọt đang được giữ tại điểm đích. Giữ LEV hoạt động để tiếp tục Collect.</p>
+  </section>
+
+  <section id="collect">
+    <h2>3. Collect Experiment — đưa giọt tới RBA và hút lại</h2>
+    <p>Chỉ bắt đầu sau khi đã hoàn tất phần chuẩn bị và đạt đủ các điều kiện kết thúc Delivery ở trên.</p>
+    <ol>
+      <li><h3>Đưa RBA đến điểm hút trước</h3>Trong <b>EXP → Motor</b>, chọn chiều đi, tốc độ và nhập khoảng cách <b>HOME → điểm hút</b> ở <b>Move dimensions (mm)</b>. Nhấn <b>Move with limits</b>. Chờ RBA dừng và giữ nguyên tại điểm hút.</li>
+      <li><h3>Đưa giọt tới nơi RBA đang chờ</h3>Trong <b>OBC → LEV → Move trap</b>, nhập X/Y/Z của <b>điểm hút</b> ở <b>Destination</b>, rồi nhấn <b>Start move</b>. Chờ LEV về <b>ACTIVE</b> và quan sát thấy giọt ở đầu hút.</li>
+      <li><h3>EXP → Collect — hút giọt</h3>Chọn <b>Read status</b>. Khi EXP ở <b>STANDBY</b> và Delivery đã dừng, kiểm tra <b>Valve 3</b>, <b>Valve 4</b>, <b>Pump 3 (water pump)</b> và <b>Pump 5 (air pump)</b>. Chọn <b>Auto-stop after</b> theo lần thử, nhấn <b>Apply configuration</b> rồi <b>Read configuration</b> để đối chiếu. Nhấn <b>Start collection</b>, xác nhận và đọc trạng thái đến <b>COLLECTING</b>. Quan sát giọt được hút vào.</li>
+      <li><h3>Dừng hút rồi đưa RBA về HOME</h3>Nếu <b>Auto-stop after = 0</b>, nhấn <b>Stop collection</b> sau khi hút xong. Nếu đã đặt thời gian, chờ EXP tự dừng; thời gian tính từ <b>COLLECTING</b>. Dùng <b>Read status</b> để xác nhận về <b>STANDBY</b>, rồi vào <b>EXP → Motor → HOME</b> và chờ RBA về đến HOME.</li>
+    </ol>
+    <p class="check"><b>Collect hoàn tất khi</b> đã quan sát thấy giọt được thu vào, Collect đã dừng và RBA đã về HOME.</p>
+    <p>Nếu DALTUI báo <b>no reply</b> khi gửi lệnh, hãy đọc lại trạng thái và xác nhận vị trí thực tế trước khi gửi lại lệnh chạy.</p>
+  </section>
+</main>
+</body>
+</html>

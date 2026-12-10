@@ -24,7 +24,7 @@ int main(void)
     d.source = 1;
     assert(!object_name(&d, folder, name) && !strcmp(name,"IR1_0102000000.bin"));
     d.type = 2; d.object++;
-    assert(!object_name(&d, folder, name) && !strcmp(name,"PC_0102000000.bin"));
+    assert(object_name(&d, folder, name) != 0);
     d.type = 1; d.object++;
     assert(!object_name(&d, folder, name) && !strcmp(name,"LWL_0102000000.bin"));
     char path[128];

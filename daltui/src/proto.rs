@@ -538,17 +538,6 @@ pub fn uvc_stat() -> Cmd {
     cmd("uvc_stat", 1, 0x12, vec![], 5)
 }
 
-/// `fld_ctl valve mask <0..15>` (01/17); all four logical V1–V4 directions.
-pub fn fld_valve_mask(mask: u8) -> Cmd {
-    cmd(
-        format!("fld_ctl valve mask {}", mask & 0x0f),
-        1,
-        0x17,
-        vec![1, 1, 1, mask & 0x0f, 0, 0, 0, 0],
-        20,
-    )
-}
-
 /// `fld_ctl pump <u11|u15> ...` (01/17). `dev` 1 = U11, 2 = U15.
 /// `op`: 0 off, 1 on, 2 frequency (Hz), 3 voltage (Vpp; `ch` selects the U15 channel).
 pub fn fld_pump(dev: u8, op: u8, ch: u8, value: u32) -> Cmd {
@@ -1106,10 +1095,6 @@ pub fn dec_rba_stat(p: &[u8]) -> Option<RbaStat> {
     })
 }
 
-/// `exp_stat`: (state 0-6, activated, error).
-pub fn dec_pc_stat(p: &[u8]) -> Option<(u8, bool, bool)> {
-    (p.len() == 1).then(|| (p[0] & 7, p[0] & 8 != 0, p[0] & 16 != 0))
-}
 
 /// `exp_run` / `exp_tlm` gateway reply: (status, text).
 pub fn dec_exp_text(p: &[u8]) -> Option<(u8, String)> {
@@ -1152,8 +1137,6 @@ mod tests {
         assert_eq!(rba_init().payload, [0xA1, 1, 1, 0, 0, 0, 0, 0]);
         assert_eq!(rba_stop(None).payload, [0xA1, 1, 6, 0, 0, 0, 0, 0]);
         assert_eq!(fld_pump(1, 1, 0, 0).addr, 0x17);
-        assert_eq!(fld_valve_mask(5).addr, 0x17);
-        assert_eq!(fld_valve_mask(5).payload.len(), 8);
         assert!(rba_init().text.starts_with("rba_ctl "));
         assert!(uvc_capture(2, 19).text.starts_with("uvc_ctl "));
     }
@@ -1311,20 +1294,8 @@ mod tests {
     }
 }
 
-/// PC experiment configuration, ICD 02/01. Set replies echo all 32 bytes.
-pub fn exp_cfg(text: String, mut payload: [u8; 32]) -> Cmd {
-    payload.copy_within(1..31,2);
-    payload[0] = 2;
-    payload[1] = 1;
-    cmd(text, 2, 1, payload.to_vec(), 30)
-}
 
-/// PC experiment operation, ICD 02/02.
-pub fn exp_ctl(op: u8, choice: u8, text: String) -> Cmd {
-    cmd(text, 2, 2, vec![2, 1, op, choice, 0, 0, 0, 0], 30)
-}
-
-pub fn dosing_cfg(op: u8, dose: &crate::dose::Dose) -> Result<Cmd, String> {
+pub fn delivery_cfg(op: u8, dose: &crate::dose::Dose) -> Result<Cmd, String> {
     let mut p = [0u8; 32];
     p[0] = 1;
     p[1] = 1;
@@ -1344,19 +1315,20 @@ pub fn dosing_cfg(op: u8, dose: &crate::dose::Dose) -> Result<Cmd, String> {
             for (bytes, v) in p[11..31].chunks_exact_mut(4).zip(&values[7..]) {
                 bytes.copy_from_slice(&v.to_le_bytes());
             }
+            p[31] = values[12] as u8 + 1;
             format!(
-                "exp_cfg dosing set {}",
+                "exp_cfg delivery set {}",
                 values.map(|v| v.to_string()).join(" ")
             )
         }
-        2 => "exp_cfg dosing get".into(),
-        3 => "exp_cfg dosing status".into(),
-        _ => return Err("Invalid dosing configuration operation".into()),
+        2 => "exp_cfg delivery get".into(),
+        3 => "exp_cfg delivery status".into(),
+        _ => return Err("Invalid delivery configuration operation".into()),
     };
     Ok(cmd(text, 2, 1, p.to_vec(), 30))
 }
 
-pub fn dosing_ctl(op: u8, step: u8) -> Cmd {
+pub fn delivery_ctl(op: u8, step: u8) -> Cmd {
     let text = if op == 2 {
         "stop".into()
     } else if step == 0 {
@@ -1365,7 +1337,7 @@ pub fn dosing_ctl(op: u8, step: u8) -> Cmd {
         format!("start {step}")
     };
     cmd(
-        format!("exp_ctl dosing {text}"),
+        format!("exp_ctl delivery {text}"),
         2,
         2,
         vec![1, 1, op, step, 0, 0, 0, 0],

@@ -24,18 +24,18 @@ static atomic_bool snapshot_running;
 static char snapshot_sections[3][16384];
 static time_t snapshot_time[3];
 static const char *const status_commands[] = {
-    "thm_wire_stat all", "fld_wire_stat", "rba_wire_stat", "pc_wire_stat"
+    "thm_wire_stat all", "fld_wire_stat", "rba_wire_stat"
 };
-static char status_replies[4][1024];
-static time_t status_time[4];
+static char status_replies[3][1024];
+static time_t status_time[3];
 
 uint8_t exp_uart_cached_command(const char *command, char *output, size_t capacity)
 {
     if (!command || !output || !capacity) return 1;
     size_t index;
-    for (index = 0; index < 4; ++index)
+    for (index = 0; index < 3; ++index)
         if (!strcmp(command, status_commands[index])) break;
-    if (index == 4) return 1;
+    if (index == 3) return 1;
     pthread_mutex_lock(&snapshot_lock);
     time_t now = time(NULL);
     int fresh = status_time[index] && now >= status_time[index] &&
@@ -231,7 +231,7 @@ uint8_t exp_uart_param_show(unsigned table, char *output, size_t capacity)
 uint8_t exp_uart_telemetry(const char *section, char *output, size_t capacity)
 {
     static const char *sections[] = {
-        "system", "sensors", "power", "pc", "heaters", "pump", "valves",
+        "system", "sensors", "power", "heaters", "pump", "valves",
         "motors", "burn", "ir", "cameras", "data", "all"
     };
     int valid = 0;
@@ -309,7 +309,7 @@ static void *poll_snapshots(void *unused)
                 status_time[index] = time(NULL);
             } else status_time[index] = 0;
             pthread_mutex_unlock(&snapshot_lock);
-            index = (index + 1) % 4;
+            index = (index + 1) % 3;
         }
         const char *poll_json = getenv("DAL_EXP_UART_POLL");
         if (poll_json && !strcmp(poll_json, "1")) {

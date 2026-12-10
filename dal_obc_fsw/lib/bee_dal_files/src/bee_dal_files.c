@@ -279,7 +279,7 @@ static void scan_add_file(uint8_t type, const char *relpath, const char *name,
 static const char *const source_dirs[3][5] = {
     {"self_test", "logs/hk", NULL},
     {"images/usb", "images/mipi", "images/exp", "self_test", NULL},
-    {"logs/lwl", "logs/pc", NULL}
+    {"logs/lwl", NULL}
 };
 
 /* Only published mission products belong in the flat downlink catalog. */
@@ -289,7 +289,7 @@ static bool flat_product(uint8_t type, const char *name)
         {"HK[0-2]_*.csv", "HK[0-2]E_*.csv", "ST_*.csv", NULL},
         {"USB[0-3]_*.jpg", "ST_*U[1-4].jpg", "M[01][0-3]_*.raw",
          "M[01][0-3]_*.png", "IR[01]_*.bin", "[AB]??????????????.bin", NULL},
-        {"LWL_*.bin", "PC_*.bin", "[LP]??????????????.bin", NULL}
+        {"LWL_*.bin", "L??????????????.bin", NULL}
     };
     for (unsigned i = 0; patterns[type][i]; i++)
         if (fnmatch(patterns[type][i], name, 0) == 0) return true;

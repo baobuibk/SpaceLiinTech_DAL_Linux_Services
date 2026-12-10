@@ -195,7 +195,6 @@ static void run_sequence(const HkDataReadyCfg *dr_cfg, const HkCanCfg *can_cfg,
 
         const char *folder = "data/other", *prefix = "OTHER";
         if (!strncmp(type_name, "LWL", 3)) { folder = "logs/lwl"; prefix = "LWL"; }
-        else if (!strncmp(type_name, "PC", 2)) { folder = "logs/pc"; prefix = "PC"; }
         else if (!strncmp(type_name, "LEV", 3)) { folder = "data/lev"; prefix = "LEV"; }
         char category_dir[300], source_dir[300];
         snprintf(category_dir, sizeof(category_dir), "%s/%s", dr_cfg->data_dir,

@@ -30,7 +30,7 @@ Lengths below are **payload bytes**, excluding the five-byte header and two-byte
 | 01/13 | thm_cfg | 0 / 32 | 32 | [Thermal limit records](icd1.2.md#cmd-01-13-payload) |
 | 01/14 | thm_ctl | 8 | 4 | [Manual thermal control](icd1.2.md#cmd-01-14-payload); uptime ACK |
 | 01/15 | thm_stat | 0 | 8 | [Thermal status](icd-v1p2-console-mapping.md#thm_stat-0115-native-v12) |
-| 01/16 | fld_cfg | 0 / 32 | 32 | [Fluidic configuration](#fluidic-and-experiment-configuration) |
+| 01/16 | fld_cfg | 32 | 32 | [Fluidic configuration](#fluidic-and-experiment-configuration) |
 | 01/17 | fld_ctl | 8 | 4 | [Valve/pump/flow request](icd1.2.md#cmd-01-17-payload); uptime ACK |
 | 01/18 | fld_stat | 0 | 16 | [Fluidic status](icd1.2.md#cmd-01-18-payload) |
 | 01/19 | rba_cfg | 0 / 32 | 32 | [Effective motor settings](icd1.2.md#cmd-01-19-payload) |
@@ -40,8 +40,8 @@ Lengths below are **payload bytes**, excluding the five-byte header and two-byte
 | 01/21 | lev_cfg | 0 / 32 | 32 | [LEV service](LEV_ICD.md) |
 | 01/22 | lev_ctl | 8 / 12 | 4 | [LEV service](LEV_ICD.md) |
 | 01/23 | lev_stat | 0 | 16 | [LEV service](LEV_ICD.md) |
-| 02/00 | exp_stat | 0 | 1 | [Dosing and PC experiment state](icd1.2.md#cmd-02-00-payload) |
-| 02/01 | exp_cfg | 0 / 32 | 32 | [Experiment configuration](#fluidic-and-experiment-configuration) |
+| 02/00 | exp_stat | 0 | 1 | [Delivery state](icd1.2.md#cmd-02-00-payload) |
+| 02/01 | exp_cfg | 32 | 32 | [Experiment configuration](#fluidic-and-experiment-configuration) |
 | 02/02 | exp_ctl | 8 | 4 | [Experiment operation](icd1.2.md#cmd-02-02-payload); uptime ACK |
 | 02/03 | thp_cfg | 0 / 32 | 32 | [Thermal profiles](#thermal-profiles) |
 | 02/04 | thp_en | 0 / 1 | 1 | [Thermal profile enable/status](#thermal-profiles); detailed PDF TM table takes precedence over summary “ACK” wording |
@@ -112,7 +112,7 @@ All three camera families use the common order **family → camera/board → sen
 
 ## Fluidic and experiment configuration
 
-`fld_cfg` (`01/16`) and `exp_cfg` (`02/01`) have empty GET and 32-byte SET. Fluidic SET starts with device and one-based channel, followed by operation or full-route parameters. Experiment records start with object 1 (Dosing) or 2 (PC) followed by instance 1 and an object-specific operation. See [fluidic fields](icd1.2.md#cmd-01-16-payload) and [experiment fields](icd1.2.md#cmd-02-01-payload). Responses are always 32 bytes: a SET echo/result, a Dosing configuration/status record, a PC status record, a channel-specific flow record, or the first configuration JSON page for GET. A JSON page has total length U16 at 0, byte offset U16 at 2 and up to 28 JSON bytes at 4 (zero padding). Subsequent pages cannot be selected through this command.
+`fld_cfg` (`01/16`) and `exp_cfg` (`02/01`) accept 32-byte requests. Read and write operations both carry a selector. Delivery uses object 1, instance 1. Collect uses fluidic device 9. See [fluidic records](icd1.2.md#cmd-01-16-payload) and [Delivery records](icd1.2.md#cmd-02-01-payload).
 
 Native `fld_ctl` uses an eight-byte device/channel/operation/valve-mask/value request; successful response is always uptime ACK, including queued pump operations. Flow sensor requests use device 04 and channel 01/02. FSW checks the EXP sensor or flow owner ticket through DONE before returning the uptime ACK. `exp_ctl` retains an eight-byte object/instance/operation/selector/reserved request and also returns uptime ACK.
 

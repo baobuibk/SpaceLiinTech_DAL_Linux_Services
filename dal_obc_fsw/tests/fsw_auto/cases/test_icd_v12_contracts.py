@@ -23,7 +23,7 @@ class IcdV12Contracts(FswTestCase):
         super().setUp()
         self.exp_responder.__init__()
         self.exp_responder.power.update(exp12v=True, sln_hd=True, motor=True)
-        self.exp_responder.extra['pc_activate'] = 'OK pc_activate'
+        self.exp_responder.extra['dose_stop'] = 'OK dose stop requested; query dose_status'
 
     def ack_uptime(self, ty, addr, payload):
         before = struct.unpack('<I', self.link.txrx(0, 0).expect_ack(0, 0, 4))[0]
@@ -270,10 +270,10 @@ class IcdV12Contracts(FswTestCase):
         self.link.txrx(1, 0x31, struct.pack("<BI", 2, request_id)).expect_err(3)
 
     def test_icd12_fluid_motor_and_experiment_ack_are_uptime(self):
-        self.ack_uptime(1, 0x17, bytes([1, 1, 1, 5, 0, 0, 0, 0]))
+        self.link.txrx(1, 0x17, bytes([1, 1, 1, 5, 0, 0, 0, 0])).expect_err(1)
         self.ack_uptime(1, 0x1a, bytes.fromhex("a101010000000000"))
         self.ack_uptime(1, 0x1a, bytes.fromhex("a101060000000000"))
-        self.ack_uptime(2, 2, control(1))
+        self.ack_uptime(2, 2, bytes([1, 1, 2]) + bytes(5))
         self.link.txrx(1, 0x1a, control(8, 2, 100)).expect_err(1)
 
     def test_icd12_unimplemented_profile_commands(self):

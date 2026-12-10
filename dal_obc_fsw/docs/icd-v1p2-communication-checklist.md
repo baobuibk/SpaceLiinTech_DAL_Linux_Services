@@ -122,9 +122,9 @@ opaque payload semantics remain subject to the findings elsewhere on this page.
 | `01/21` | lev_cfg | 0/32 | 32 | 23 | [LEV service](LEV_ICD.md) |
 | `01/22` | lev_ctl | 8 / 12 | ACK4 | 23–24 | [LEV service](LEV_ICD.md) |
 | `01/23` | lev_stat | 0 | 16 | 24 | [LEV service](LEV_ICD.md) |
-| `02/00` | [exp_stat](icd1.2.md#cmd-02-00) | 0 | 1 | 24–25 | PASS envelope; bound to EXP PC status via `handle_pc_stat` |
-| `02/01` | [exp_cfg](icd1.2.md#cmd-02-01) | 0/32 | 32 | 25 | PASS envelope; `handle_pc_cfg`; native empty GET, DAL first-page config response |
-| `02/02` | [exp_ctl](icd1.2.md#cmd-02-02) | 8 | ACK4 | 25 | PASS envelope; DAL PC actions; backend acceptance parsed |
+| `02/00` | [exp_stat](icd1.2.md#cmd-02-00) | 0 | 1 | 24–25 | Delivery run summary, upper three bits |
+| `02/01` | [exp_cfg](icd1.2.md#cmd-02-01) | 0/32 | 32 | 25 | Delivery configuration and status use 32-byte requests |
+| `02/02` | [exp_ctl](icd1.2.md#cmd-02-02) | 8 | ACK4 | 25 | Delivery start/stop, acceptance parsed |
 | `02/03` | thp_cfg | 0/32 | 32 | 26 | **MISSING**; `ERR 03` |
 | `02/04` | thp_en | 0/1 | **1** | 26–27 | **MISSING**; `ERR 03` |
 | `02/05` | mon_cfg | 0/32 | 32 | 27 | **MISSING**; `ERR 03` |
@@ -175,7 +175,7 @@ broader than the PDF's file-format description.
 | --- | --- | --- | --- |
 | `0` HK | Binary, 10 KB/file | `logs/hk/`; collectors write CSV | **Format difference**: CSV is not the described housekeeping binary encoding |
 | `1` SCI1 | Image `.JPG`, 1–2 MB/file | `images/usb/`, `images/mipi/`, `images/exp/`; includes raw thermal `.bin` as well as images | **Format difference**: raw thermal BIN is not JPG |
-| `2` SCI2 | Binary, 100 KB/file | `logs/lwl/`, `logs/pc/`; raw LWL BIN and PC log files | PARTIAL: raw binary supported; file scanner does not enforce binary encoding or the described size |
+| `2` SCI2 | Binary, 100 KB/file | `logs/lwl/`; raw LWL BIN files | PARTIAL: raw binary supported; file scanner does not enforce binary encoding or the described size |
 
 Default root is `/home/bee/data`. The scanner classifies regular files by folder,
 not by file content or extension. The PDF does not specify these paths or a
@@ -281,7 +281,7 @@ known decoder/telemetry limitations. Missing-command and limitation tests are
 `make check` passed. The final full simulation run executed **252 methods**:
 **228 passed, 24 failed**, with **59 assertion/subtest failure records**.
 **The full simulation suite is not green**. The failing groups include cached status/readback
-expectations (thermal, fluidic, PC and power), changed console-number parsing,
+expectations (thermal, fluidic and power), changed console-number parsing,
 and EXP firmware oracle expectations (including a previous 25% IR duty ceiling).
 Some assertions assume a fresh hardware transaction on every status read, while
 the current code can return cached samples. These failures still need individual
