@@ -303,14 +303,18 @@ class CameraTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "camera reports 60/1"):
                     cam.uvc_readback("/dev/video2", 1, profile)
                 cam.capture("/dev/video2", output, 1920, 1080, 1)
-                self.assertEqual(output.read_bytes(), frame(*expected))
+                published = output.read_bytes()
+                end = 4 + int.from_bytes(published[4:6], "big")
+                self.assertEqual(published[2:4], b"\xff\xe1")
+                self.assertEqual(published[:2] + published[end:], frame(*expected))
+                self.assertIn(b'"fps":"60/1"', published[6:end])
                 with self.assertRaises(FileExistsError):
                     cam.capture("/dev/video2", output, 1920, 1080, 1)
-                self.assertEqual(output.read_bytes(), frame(*expected))
+                self.assertEqual(output.read_bytes(), published)
                 rates = {**cam.MJPG_FPS, (1920, 1080): 60}
                 fresh = root / "first-hd.jpg"
                 cam.capture("video", fresh, *cam.DEFAULT_SIZE, 1, rates=rates)
-                self.assertEqual(fresh.read_bytes(), frame(*expected))
+                self.assertEqual(cam.jpeg_size(fresh.read_bytes()), expected)
                 expected = (3264, 2448)
                 updated = cam.mode_profile(bytes([2, 1]) + bytes(30), *expected)
                 with self.assertRaisesRegex(RuntimeError, "JPEG is 1920x1080, expected 3264x2448"):

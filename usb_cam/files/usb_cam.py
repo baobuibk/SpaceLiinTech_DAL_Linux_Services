@@ -347,12 +347,12 @@ def configure_format(device, width, height):
         raise RuntimeError("Camera did not accept the requested MJPG size:\n" + actual)
 
 
-def jpeg_size(data):
-    """Read SOF dimensions from the JPEG header, skipping length-delimited metadata."""
+def jpeg_segments(data):
+    """Yield marker, marker start and payload bounds up to the start of scan."""
     offset = 2
-    size = None
     while data.startswith(b"\xff\xd8") and data[offset:offset + 1] == b"\xff":
-        while data[offset:offset + 1] == b"\xff":  # Optional marker fill bytes
+        start = offset
+        while data[offset:offset + 1] == b"\xff":
             offset += 1
         if offset + 3 > len(data):
             break
@@ -361,21 +361,118 @@ def jpeg_size(data):
         end = offset + 1 + length
         if length < 2 or end > len(data):
             break
-        if marker in (0xc0, 0xc1, 0xc2) and length >= 8:  # MJPG frame header
-            height, width = struct.unpack_from(">HH", data, offset + 4)
+        yield marker, start, offset + 3, end
+        if marker == 0xda:
+            return
+        offset = end
+
+
+def jpeg_size(data):
+    size = None
+    for marker, _, payload, end in jpeg_segments(data):
+        if marker in (0xc0, 0xc1, 0xc2) and end - payload >= 6:  # MJPG frame header
+            height, width = struct.unpack_from(">HH", data, payload + 1)
             size = width, height
         if marker == 0xda:  # Start of scan, followed by compressed image data
             if size and data.find(b"\xff\xd9", end) >= 0:
                 return size
             break
-        offset = end
     raise RuntimeError("Capture did not produce a complete MJPG JPEG frame")
+
+
+def capture_metadata(requested, readback, stream_start_utc):
+    """Describe the settings applied for this shot and the pre-stream UVC readback."""
+    def controls(blob):
+        mask = int.from_bytes(blob[2:4], "little")
+        num, den = struct.unpack_from("<HH", blob, 12)
+        return {
+            "fps": f"{num}/{den}",
+            "exposure_mode": ("manual" if blob[16] else "auto") if mask & (1 << 4) else None,
+            "exposure_100us": struct.unpack_from("<I", blob, 17)[0] if mask & (1 << 5) else None,
+            "gain": struct.unpack_from("<H", blob, 21)[0] if mask & (1 << 6) else None,
+            "autofocus": bool(blob[23]) if mask & (1 << 7) else None,
+            "focus": struct.unpack_from("<H", blob, 24)[0] if mask & (1 << 8) else None,
+        }
+
+    width, height = struct.unpack_from("<HH", requested, 8)
+    return {
+        "camera": f"CAM{requested[0]}", "stream_start_utc": stream_start_utc,
+        "width": width, "height": height,
+        "requested": controls(requested), "pre_stream_readback": controls(readback),
+        "led_pwm_requested_pct": requested[31] if requested[3] & 0x10 else None,
+    }
+
+
+def exif_description(tiff, metadata):
+    # Append a new IFD0. Existing camera tags, sub-IFDs and thumbnail data keep
+    # their offsets relative to the original TIFF header (including MakerNotes).
+    if not tiff:
+        tiff = b"II\x2a\0\x08\0\0\0\0\0\0\0\0\0"
+    order = {b"II": "<", b"MM": ">"}.get(tiff[:2])
+    if not order or len(tiff) < 8:
+        raise ValueError("Invalid camera EXIF header")
+    magic, root = struct.unpack_from(order + "HI", tiff, 2)
+    if magic != 42 or root < 8 or root + 2 > len(tiff):
+        raise ValueError("Invalid camera EXIF directory")
+    count, = struct.unpack_from(order + "H", tiff, root)
+    limit = root + 2 + count * 12
+    if limit + 4 > len(tiff):
+        raise ValueError("Truncated camera EXIF directory")
+    entries = {}
+    for pos in range(root + 2, limit, 12):
+        tag, kind, length = struct.unpack_from(order + "HHI", tiff, pos)
+        if tag == 0x010e and kind == 2:
+            start = pos + 8 if length <= 4 else struct.unpack_from(order + "I", tiff, pos + 8)[0]
+            if start + length > len(tiff):
+                raise ValueError("Truncated camera EXIF description")
+            description = tiff[start:start + length].rstrip(b"\0").decode("ascii", "replace")
+            metadata = {**metadata, "camera_description": description}
+        entries[tag] = tiff[pos:pos + 12]
+
+    value = json.dumps(metadata, separators=(",", ":")).encode("ascii") + b"\0"
+    out = bytearray(tiff)
+    if len(out) % 2:
+        out.append(0)
+    entries[0x010e] = struct.pack(order + "HHII", 0x010e, 2, len(value), len(out))
+    out.extend(value)
+    if len(out) % 2:
+        out.append(0)
+    struct.pack_into(order + "I", out, 4, len(out))
+    out.extend(struct.pack(order + "H", len(entries)))
+    for tag in sorted(entries):
+        out.extend(entries[tag])
+    out.extend(tiff[limit:limit + 4])
+    return b"Exif\0\0" + out
+
+
+def tag_jpeg(data, metadata):
+    start = end = 2
+    tiff = None
+    for marker, offset, payload, limit in jpeg_segments(data):
+        if marker == 0xe0 and offset == end:
+            start = end = limit  # Keep a leading JFIF/AVI1 segment first.
+        elif marker == 0xe1 and data.startswith(b"Exif\0\0", payload, limit):
+            start, end = offset, limit
+            tiff = data[payload + 6:limit]
+            break
+    try:
+        segment = exif_description(tiff, metadata)
+        if len(segment) + 2 > 65535:
+            raise ValueError("EXIF exceeds the JPEG segment limit")
+        marker = b"\xff\xe1"
+    except ValueError as exc:
+        # Preserve oversized or malformed camera EXIF and the valid photograph.
+        print(f"usb_cam: {exc}; storing capture metadata in JPEG Comment", file=sys.stderr)
+        segment = json.dumps(metadata, separators=(",", ":")).encode("ascii")
+        marker = b"\xff\xfe"
+        start = end
+    return data[:start] + marker + struct.pack(">H", len(segment) + 2) + segment + data[end:]
 
 
 def capture(device, output, width, height, timeout, profile=None, *, rates=MJPG_FPS):
     effective = mode_profile(profile or bytes([1, 1]) + bytes(30), width, height, rates=rates)
     uvc_apply(device, effective, rates=rates)
-    uvc_readback(device, effective[0], effective, single_frame=True)
+    readback = uvc_readback(device, effective[0], effective, single_frame=True)
     fd, name = tempfile.mkstemp(prefix=".usb-cam-", dir=output.parent)
     os.close(fd)
     temporary = Path(name)
@@ -384,11 +481,14 @@ def capture(device, output, width, height, timeout, profile=None, *, rates=MJPG_
         # Only 05a3:4689 selects 1080p60 in camera_rates(). Its first MJPG
         # buffer can contain a duplicated header; keep the next frame instead.
         skip = ["--stream-skip=1"] if (width, height) == HD_USB_1080P and fps == 60 else []
+        started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         run("v4l2-ctl", "-d", device, mjpg_format(width, height), f"--set-parm={fps}",
             "--stream-mmap", *skip, "--stream-count=1", f"--stream-to={temporary}", timeout=timeout)
-        actual = jpeg_size(temporary.read_bytes())
+        data = temporary.read_bytes()
+        actual = jpeg_size(data)
         if actual != (width, height):
             raise RuntimeError(f"JPEG is {actual[0]}x{actual[1]}, expected {width}x{height}")
+        temporary.write_bytes(tag_jpeg(data, capture_metadata(effective, readback, started)))
         # Publish without overwriting an existing file, even if created during capture.
         os.link(temporary, output)
     finally:
