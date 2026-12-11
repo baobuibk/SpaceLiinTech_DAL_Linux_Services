@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -20,11 +21,32 @@
 
 #define UVC_HISTORY 8
 typedef struct { uint32_t id; uint8_t state, error; } job_state_t;
-typedef struct { uint8_t camera, pwm_duty; uint32_t id; char path[512], directory[512]; } job_arg_t;
+typedef struct { uint8_t camera, pwm_duty, seconds; int recorder_fd; uint32_t id; char path[512], directory[512]; } job_arg_t;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static job_state_t history[4][UVC_HISTORY];
 static unsigned next_slot[4];
 static bool busy;
+static int video_control = -1;
+static uint8_t video_camera;
+static uint32_t video_id;
+
+bool uvc_video_active(void)
+{
+    pthread_mutex_lock(&lock);
+    bool active = video_control >= 0;
+    pthread_mutex_unlock(&lock);
+    return active;
+}
+
+int uvc_record_stop(uint8_t camera, uint32_t request_id)
+{
+    pthread_mutex_lock(&lock);
+    int result = -1;
+    if (video_control >= 0 && camera == video_camera && (!request_id || request_id == video_id))
+        result = send(video_control, "S", 1, MSG_NOSIGNAL | MSG_DONTWAIT) == 1 ? 0 : -1;
+    pthread_mutex_unlock(&lock);
+    return result;
+}
 
 static int profile_pwm(uint8_t camera, uint8_t *duty)
 {
@@ -45,14 +67,14 @@ static int profile_pwm(uint8_t camera, uint8_t *duty)
     return 0;
 }
 
-static bool capture_path(const char *directory, uint8_t camera, char *path, size_t capacity)
+static bool capture_path(const char *directory, uint8_t camera, const char *ext, char *path, size_t capacity)
 {
     /* A second capture in the same second may use the next actual UTC second. */
     for (unsigned attempt = 0; attempt < 2; ++attempt) {
         time_t now = time(NULL);
         char stamp[11];
         if (!capture_stamp(now, stamp)) return false;
-        int n = snprintf(path, capacity, "%s/USB%u_%s.jpg", directory, camera - 1, stamp);
+        int n = snprintf(path, capacity, "%s/USB%u_%s.%s", directory, camera - 1, stamp, ext);
         if (n < 0 || (size_t)n >= capacity) return false;
         struct stat st;
         if (lstat(path, &st) < 0) return errno == ENOENT;
@@ -76,21 +98,51 @@ static void *capture_worker(void *opaque)
     if (!tool || !*tool) tool = "/home/root/tools/bin/usb_cam";
     pthread_mutex_lock(&lock);
     job_state_t *entry = find_job(job->camera, job->id);
-    if (entry) entry->state = 2;
+    if (entry && !job->seconds) entry->state = 2;
     pthread_mutex_unlock(&lock);
 
-    bool path_ok = capture_path(job->directory, job->camera, job->path, sizeof(job->path));
+    bool path_ok = capture_path(job->directory, job->camera, job->seconds ? "avi" : "jpg", job->path, sizeof(job->path));
     bool lit = path_ok && job->pwm_duty > 0;
     bool led_ok = !lit || gui_hw_set_led(job->pwm_duty) == 0;
+    char seconds[4], control[16];
+    snprintf(seconds, sizeof(seconds), "%u", job->seconds);
+    snprintf(control, sizeof(control), "%d", job->recorder_fd);
     pid_t pid = path_ok && led_ok ? fork() : -1;
     int status = 0;
     if (pid == 0) {
         int fd = open("/dev/null", O_WRONLY);
-        if (fd >= 0) { dup2(fd, STDOUT_FILENO); dup2(fd, STDERR_FILENO); close(fd); }
+        if (fd >= 0) {
+            dup2(fd, STDOUT_FILENO);
+            if (!job->seconds) dup2(fd, STDERR_FILENO);
+            close(fd);
+        }
+        if (job->seconds) {
+            if (fcntl(job->recorder_fd, F_SETFD, 0) < 0) _exit(127);
+            execl(tool, tool, camera_arg, "-o", job->path, "--record", seconds,
+                  "--control-fd", control, (char *)NULL);
+            _exit(127);
+        }
         execl(tool, tool, camera_arg, "-o", job->path, (char *)NULL);
         _exit(127);
     }
-    if (pid < 0 || waitpid(pid, &status, 0) < 0) status = -1;
+    if (job->seconds) {
+        close(job->recorder_fd);
+        char notice;
+        for (;;) {
+            ssize_t n = recv(video_control, &notice, 1, 0);
+            if (n < 0 && errno == EINTR) continue;
+            if (n != 1) break;
+            pthread_mutex_lock(&lock);
+            if (notice == 'R') entry->state = UVC_RECORDING;
+            if (notice == 'F') entry->state = UVC_FINALIZING;
+            pthread_mutex_unlock(&lock);
+        }
+    }
+    if (pid > 0) {
+        pid_t waited;
+        do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
+        if (waited < 0) status = -1;
+    } else status = -1;
     bool led_off_ok = !lit || gui_hw_set_led(0) == 0;
     bool ok = led_ok && led_off_ok && status >= 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
     struct stat st;
@@ -99,8 +151,12 @@ static void *capture_worker(void *opaque)
     pthread_mutex_lock(&lock);
     entry = find_job(job->camera, job->id);
     if (entry) {
-        entry->state = saved ? 3 : 4;
+        entry->state = job->seconds ? (saved ? UVC_VIDEO_SAVED : UVC_VIDEO_FAILED) : (saved ? 3 : 4);
         entry->error = saved ? 0 : ok ? 2 : 1;
+    }
+    if (job->seconds) {
+        close(video_control);
+        video_control = -1;
     }
     busy = false;
     pthread_mutex_unlock(&lock);
@@ -108,13 +164,14 @@ static void *capture_worker(void *opaque)
     return NULL;
 }
 
-int uvc_capture_queue(uint8_t camera, uint32_t request_id)
+int uvc_capture_queue(uint8_t camera, uint32_t request_id, uint8_t video_seconds)
 {
-    if (camera < 1 || camera > 4 || !request_id) return -2;
+    if (camera < 1 || camera > 4 || !request_id || video_seconds > 60) return -2;
     job_arg_t *job = calloc(1, sizeof(*job));
     if (!job) return -1;
     job->camera = camera; job->id = request_id;
-    if (dal_camera_directory(16 * DAL_MIB, job->directory, sizeof(job->directory)) ||
+    job->seconds = video_seconds;
+    if (dal_camera_directory((video_seconds ? 16 + 6 * video_seconds : 16) * DAL_MIB, job->directory, sizeof(job->directory)) ||
         profile_pwm(camera, &job->pwm_duty)) {
         free(job);
         return -1;
@@ -123,15 +180,29 @@ int uvc_capture_queue(uint8_t camera, uint32_t request_id)
     if (busy || find_job(camera, request_id)) {
         pthread_mutex_unlock(&lock); free(job); return -2;
     }
-    unsigned slot = next_slot[camera - 1]++ % UVC_HISTORY;
-    history[camera - 1][slot] = (job_state_t){.id = request_id, .state = 1};
-    busy = true;
+    if (video_seconds) {
+        int pair[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair)) {
+            pthread_mutex_unlock(&lock); free(job); return -1;
+        }
+        video_control = pair[0];
+        job->recorder_fd = pair[1];
+        video_camera = camera;
+        video_id = request_id;
+    }
+    unsigned slot = next_slot[camera - 1] % UVC_HISTORY;
     pthread_t thread;
     if (pthread_create(&thread, NULL, capture_worker, job) != 0) {
-        history[camera - 1][slot] = (job_state_t){0};
-        busy = false;
+        if (video_seconds) {
+            close(video_control);
+            close(job->recorder_fd);
+            video_control = -1;
+        }
         pthread_mutex_unlock(&lock); free(job); return -1;
     }
+    history[camera - 1][slot] = (job_state_t){.id = request_id, .state = video_seconds ? UVC_VIDEO_STARTING : 1};
+    next_slot[camera - 1]++;
+    busy = true;
     pthread_detach(thread);
     pthread_mutex_unlock(&lock);
     return 0;

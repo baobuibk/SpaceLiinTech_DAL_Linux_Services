@@ -395,6 +395,26 @@ def capture(device, output, width, height, timeout, profile=None, *, rates=MJPG_
         temporary.unlink(missing_ok=True)
 
 
+def record_video(device, output, width, height, fps, seconds, control_fd):
+    recorder = os.environ.get("DAL_USB_VIDEO_TOOL", "/home/root/tools/bin/usb_video")
+    fd, name = tempfile.mkstemp(prefix=".usb-video-", suffix=".part", dir=output.parent)
+    os.close(fd)
+    temporary = Path(name)
+    try:
+        subprocess.run([recorder, device, name, str(width), str(height), str(fps), str(seconds),
+                        str(control_fd if control_fd is not None else -1)],
+                       pass_fds=(() if control_fd is None else (control_fd,)),
+                       check=True, timeout=seconds + 25)
+        with temporary.open("rb") as stream:
+            header = stream.read(12)
+            if header[:4] != b"RIFF" or header[8:12] != b"AVI ":
+                raise RuntimeError("Recorder did not finalize an AVI")
+            os.fsync(stream.fileno())
+        os.link(temporary, output)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 @contextmanager
 def camera_session(lock, camera, self_test):
     def acquire():
@@ -428,6 +448,9 @@ def camera_session(lock, camera, self_test):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("camera", type=int, choices=range(1, 5))
+    parser.add_argument("--record", type=int, choices=range(1, 61), metavar="SECONDS",
+                        help="record MJPEG AVI for 1 to 60 seconds")
+    parser.add_argument("--control-fd", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--self-test", action="store_true", help="wait for camera access and restore routing and power after capture")
     parser.add_argument("--uvc-get", action="store_true", help="return verified effective 32-byte configuration as hex")
     parser.add_argument("--uvc-set", metavar="HEX", help="apply and save a 32-byte configuration")
@@ -441,6 +464,10 @@ def main():
     parser.add_argument("--config", type=Path,
                         help="optional JSON override of the bundled camera map")
     args = parser.parse_args()
+    if args.record and (args.list_formats or args.uvc_set or args.uvc_get or args.self_test):
+        parser.error("--record requires a dedicated capture session")
+    if args.control_fd is not None and (not args.record or args.control_fd < 3):
+        parser.error("invalid recording control descriptor")
     if args.uvc_set:
         try:
             requested = bytes.fromhex(args.uvc_set)
@@ -465,7 +492,7 @@ def main():
     if not shutil.which("v4l2-ctl"):
         raise RuntimeError("v4l2-ctl is required")
     output = args.output or Path(
-        f"camera{args.camera}-{time.strftime('%Y%m%d-%H%M%S')}.jpg")
+        f"camera{args.camera}-{time.strftime('%Y%m%d-%H%M%S')}.{'avi' if args.record else 'jpg'}")
     if not args.list_formats:
         if output.exists():
             raise ValueError(f"Output already exists: {output}")
@@ -511,6 +538,12 @@ def main():
             effective = mode_profile(saved, *default_size, rates=rates)
             uvc_apply(device, effective, rates=rates)
             print(uvc_readback(device, args.camera, effective).hex())
+        elif args.record:
+            effective = mode_profile(saved, args.width or default_size[0], args.height or default_size[1], rates=rates)
+            uvc_apply(device, effective, rates=rates)
+            verified = uvc_readback(device, args.camera, effective)
+            width, height, num, den = struct.unpack_from("<HHHH", verified, 8)
+            record_video(device, output, width, height, num // den, args.record, args.control_fd)
         else:
             print(f"Camera {args.camera}: SEL0={sel0}, SEL1={sel1}, {device}", flush=True)
             capture(device, output, args.width or default_size[0], args.height or default_size[1],

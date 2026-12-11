@@ -1293,6 +1293,7 @@ static void handle_uvc_cfg(const bee_dal_tc_frame_t *f)
          (f->payload[31] && !(mask & (1u << 12)))))) {
         send_err(BEE_DAL_ERR_DATA); return;
     }
+    if (uvc_video_active()) { send_err(BEE_DAL_ERR_DATA); return; }
     const char *tool = getenv("DAL_USB_CAM_TOOL");
     if (!tool || !*tool) tool = "/home/root/tools/bin/usb_cam";
     char camera_arg[2] = {(char)('0' + camera), 0};
@@ -1355,7 +1356,11 @@ static void handle_uvc_ctl(const bee_dal_tc_frame_t *f)
     uint32_t id = bee_dal_get_u32(p, &off);
     int rc;
     if (p[0]==1 && !p[2] && p[3]==1)
-        rc = uvc_capture_queue(p[1], id);
+        rc = uvc_capture_queue(p[1], id, 0);
+    else if (p[0]==1 && p[3]==2 && p[2]>=1 && p[2]<=60)
+        rc = uvc_capture_queue(p[1], id, p[2]);
+    else if (p[0]==1 && p[3]==3 && !p[2])
+        rc = uvc_record_stop(p[1], id);
     else if (p[0]==2 && p[3]==1)
         rc = mipi_job_request(1,p[1],p[2],id);
     else if (p[0]==3 && !p[2])
@@ -1374,7 +1379,7 @@ static void handle_uvc_stat(const bee_dal_tc_frame_t *f)
     /* USB: one nibble per camera; 4 capture failure, 5 missing output. */
     for (unsigned i=0;i<4;++i) {
         unsigned shift=(i%2)*4;
-        if (((summary[2+i/2]>>shift)&15)==2) summary[i/2] |= 1u<<shift;
+        if (((summary[2+i/2]>>shift)&15)==2 && ((summary[i/2]>>shift)&15)==4) summary[i/2] |= 1u<<shift;
     }
     summary[2]=(uint8_t)mipi;
     summary[3]=(uint8_t)(mipi>>8);

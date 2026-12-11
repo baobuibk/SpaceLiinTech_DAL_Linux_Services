@@ -41,8 +41,17 @@ fn simulated_usb_fps(resolution: &str) -> &'static str {
 pub enum ShotState {
     Idle,
     Capturing,
+    VideoStarting,
+    Recording,
+    Finalizing,
     Saved,
     Failed,
+}
+
+impl ShotState {
+    pub fn video_active(self) -> bool {
+        matches!(self, Self::VideoStarting | Self::Recording | Self::Finalizing)
+    }
 }
 
 /// Result of the last camera capture.
@@ -229,6 +238,7 @@ pub struct Obc {
     pub usb_led_pwm: [i32; 4],
     pub usb_sel: usize,
     pub usb_shot: [Shot; 4],
+    pub video_seconds: i32,
     pub mipi_sel: usize,
     pub mipi_sensor: [usize; 2],
     pub mipi_route: Option<(usize, usize)>,
@@ -726,6 +736,7 @@ impl Sim {
             usb_focus: [330; 4],
             usb_params_actual: [None; 4],
             usb_sel: 0,
+            video_seconds: 10,
             usb_shot: [Shot::new(), Shot::new(), Shot::new(), Shot::new()],
             mipi_sel: 0,
             mipi_sensor: [0; 2],
@@ -981,7 +992,14 @@ impl Sim {
         let mut done: Vec<String> = Vec::new();
         let o = &mut self.obc;
         for (i, sh) in o.usb_shot.iter_mut().enumerate() {
-            if sh.state == ShotState::Capturing {
+            if sh.state == ShotState::Recording {
+                sh.left -= dt;
+                if sh.left <= 0.0 { sh.state = ShotState::Finalizing; }
+            } else if sh.state == ShotState::Finalizing {
+                sh.state = ShotState::Saved;
+                sh.note = "Video saved".into();
+                done.push(format!("USB {} video saved {}", i + 1, sh.path));
+            } else if sh.state == ShotState::Capturing {
                 sh.left -= dt;
                 if sh.left <= 0.0 {
                     sh.state = ShotState::Saved;
@@ -1383,6 +1401,7 @@ impl Sim {
             "obc.fpga_power" | "obc.fpga_efuse" => Val::Bool(o.fpga_efuse),
             "obc.usb0" | "obc.usb1" | "obc.usb2" | "obc.usb3" => Val::Bool(o.usb[idx(id)]),
             "obc.usb_sel" => Val::Idx(o.usb_sel),
+            "obc.video_seconds" => Val::Num(o.video_seconds),
             "obc.usb_fps" => self.live.usb_fps[o.usb_sel].map_or(Val::None, Val::Idx),
             "obc.usb_resolution" => Val::Idx(
                 self.live.usb_resolution[o.usb_sel].unwrap_or(crate::controls::USB_DEFAULT_RESOLUTION),
@@ -1797,6 +1816,10 @@ impl Sim {
     }
 
     pub fn set_num(&mut self, id: &str, v: i32) {
+        if id == "obc.video_seconds" {
+            self.obc.video_seconds = v.clamp(1, 60);
+            return;
+        }
         if self.lev.edit(id, v as i64) { return; }
         if let Some(i) = crate::collect::field(id) {
             self.exp.collect.draft[i] = v;
@@ -2435,9 +2458,19 @@ impl Sim {
                 o.usb_params_actual[i] = Some((o.usb_exposure[i] as u32, o.usb_focus[i] as u16));
                 self.log(Sub::Obc, Level::Ok, "USB exposure and focus set (simulated)");
             }
-            "obc.capture" => {
+            "obc.video_stop" => {
                 let cam = self.obc.usb_sel;
-                if self.obc.usb_shot[cam].state == ShotState::Capturing {
+                let state = &mut self.obc.usb_shot[cam].state;
+                if state.video_active() {
+                    *state = ShotState::Finalizing;
+                } else {
+                    self.log(Sub::Obc, Level::Warn, "No active recording on this camera");
+                }
+            }
+            "obc.capture" | "obc.video_record" => {
+                let cam = self.obc.usb_sel;
+                let video = id == "obc.video_record";
+                if self.obc.usb_shot.iter().any(|shot| shot.state.video_active() || shot.state == ShotState::Capturing) {
                     return self.log(
                         Sub::Obc,
                         Level::Warn,
@@ -2449,13 +2482,14 @@ impl Sim {
                 self.obc.led_pwm = self.obc.usb_led_pwm[cam];
                 let utc = civil(unix_now() + self.obc.rtc_offset);
                 let stamp: String = utc[5..].chars().filter(char::is_ascii_digit).collect();
-                let path = format!("/home/bee/data/USB{cam}_{stamp}.jpg");
+                let ext = if video { "avi" } else { "jpg" };
+                let path = format!("/home/bee/data/USB{cam}_{stamp}.{ext}");
                 let sh = &mut self.obc.usb_shot[cam];
                 *sh = Shot {
-                    state: ShotState::Capturing,
+                    state: if video { ShotState::Recording } else { ShotState::Capturing },
                     path: path.clone(),
                     bytes: 0,
-                    left: 2.0,
+                    left: if video { self.obc.video_seconds as f64 } else { 2.0 },
                     note: format!(
                         "{} MJPG",
                         crate::controls::USB_RESOLUTIONS[self.live.usb_resolution[cam]

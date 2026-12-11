@@ -1174,11 +1174,13 @@ TC is exactly 8 bytes. Multi-byte fields use little-endian order.
 |---|---|---|---|
 | 0 · family | 01 | 02 | 03 |
 | 1 · device | USB camera 1–4 | board 1–2 | IR camera 0–1 |
-| 2 · sensor | 00 | sensor 0–3 | 00 |
-| 3 · action | 01 capture JPEG | 01 apply route and capture RAW + PNG | 01 capture, 02 initialize, 03 enable buffer, 04 disable buffer |
-| 4–7 · request ID | Nonzero U32 | Nonzero U32 | Nonzero U32 |
+| 2 · sensor / seconds | 1–60 seconds for record, otherwise 00 | sensor 0–3 | 00 |
+| 3 · action | 01 capture JPEG, 02 record MJPEG AVI, 03 stop recording | 01 apply route and capture RAW + PNG | 01 capture, 02 initialize, 03 enable buffer, 04 disable buffer |
+| 4–7 · request ID | Nonzero U32. Stop accepts the original recording ID or 0 for the current recording on this camera | Nonzero U32 | Nonzero U32 |
 
-For request 1001, use `01 02 00 01 E9 03 00 00` for USB 2, `02 02 03 01 E9 03 00 00` for MIPI 2 sensor 3, or `03 00 00 01 E9 03 00 00` for IR 0. TM is the four-byte uptime ACK. Read 01/12 for completion. Use a new ID for each new operation. Only the most recent identical MIPI request or per-camera IR request can be replayed idempotently.
+For request 1001, use `01 02 00 01 E9 03 00 00` for USB 2, `02 02 03 01 E9 03 00 00` for MIPI 2 sensor 3, or `03 00 00 01 E9 03 00 00` for IR 0. TM is the four-byte uptime ACK. Read 01/12 for completion. Use a new ID for each new capture or recording. Only the most recent identical MIPI request or per-camera IR request can be replayed idempotently.
+
+USB video examples: `uvc_ctl usb 1 record 10 1006`, `uvc_ctl usb 1 stop 1006`, `uvc_stat`. A clip finalizes on Stop or at its time limit, even after the ground link disconnects. Finalized USB AVI clips belong to SCI1.
 
 Console examples: `uvc_ctl usb 2 capture 1001`, `uvc_ctl mipi 2 3 capture 1002`, `uvc_ctl ir 0 buffer_on 1003`, `uvc_ctl ir 0 init 1004`, `uvc_ctl ir 0 capture 1005`. Wait for initialization before capture. Retrieve images through SCI1 file transfer.
 
@@ -1251,7 +1253,7 @@ TC is empty. Six TM bytes summarize cameras by family, independent of the client
 
 | TM offset | Contents |
 |---|---|
-| 0–1 USB | Four nibbles in a U16 LE, low to high for cameras 1–4. 0 unknown, 1 queued, 2 capturing, 3 saved, 4 capture/LED failure, 5 output file missing |
+| 0–1 USB | Four nibbles in a U16 LE, low to high for cameras 1–4. 0 unknown, 1 queued, 2 capturing, 3 saved, 4 capture/LED failure, 5 output file missing, 6 video starting, 7 recording, 8 finalizing, 9 video saved, 10 video failed |
 | 2–3 MIPI | U16 LE: bits 0–3 zero, 4–5 state (idle/running/done/failed), 6 action (0 route, 1 capture), 7 board minus one, 8–9 sensor, 10–15 request ID modulo 64 |
 | 4 EXP IR0, 5 EXP IR1 | Per-camera byte: bits 0–2 phase (0 idle/no job, 1 capturing, 2 captured on EXP, 3 saved on OBC, 4 failed, 5 initializing, 6 initialized, 7 unconfirmed); bits 3–5 reserved, 6 buffer enabled, 7 buffer setting known |
 

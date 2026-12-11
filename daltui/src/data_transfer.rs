@@ -138,6 +138,8 @@ pub(crate) fn download_folder(kind: u8, name: &str) -> Option<&'static str> {
                 return Some("self_test");
             }
         }
+    }
+    if kind == 1 && matches!(ext, "jpg" | "avi") {
         let (cam, seq) = stem.strip_prefix("USB")?.split_once('_')?;
         if matches!(cam, "0" | "1" | "2" | "3")
             && (8..=10).contains(&seq.len())
@@ -673,6 +675,7 @@ mod download_tests {
             (2, "logs/lwl", "LWL_1203143522.bin"),
             (1, "images/exp", "B0000040000007M.bin"),
             (1, "images/usb", "USB0_4294967295.jpg"),
+            (1, "images/usb", "USB1_1211163030.avi"),
             (1, "images/mipi", "M12_000003.png"),
             (2, "logs/lwl", "L0000040000007K.bin"),
         ] {

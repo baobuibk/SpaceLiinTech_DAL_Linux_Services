@@ -97,6 +97,8 @@ supervises the mapped MIN/MAX switches; **HOME** still uses HOME. Read settings 
 mapping before those actions. The built-in simulator models mode selection and finite steps,
 but does not simulate physical optical switch transitions.
 
+In **OBC → Camera**, set **Video duration (s)** (1–60, initially 10), select **Record video**, and watch the USB capture status. **Stop recording** finishes the selected camera's clip early. The OBC also finishes it if the PC disconnects. After **Video saved**, list SCI1 products in Data Transfer and download the `USBn_MMDDHHMMSS.avi` file.
+
 ## EXP heater control
 
 Open **EXP → Heater**. The status panel shows all four heater profiles (0–3), each mapped to the heater channel with the same number. Use the four **Profile 0–3** Start/Stop actions to control each profile independently; a stale status triggers a fresh cache read before the action. Start requires the EXP 12 V rail to be ON; switch it on from the manual panel before starting. Select **Profile number** in the profile panel to edit that profile; the corresponding heater channel is shown as read-only. Use **Read limits** and **Read profile** to load MCU settings. The manual panel sets duty, duration, maximum duty, slew and maximum ON time. **Apply limits** writes the selected heater limits; **Set manual duty** runs for the entered duration, and **Manual OFF** stops it. A running or errored profile owns its heater: stop the profile before either manual command. DALTUI checks fresh table-3 status and the EXP MCU enforces the same ownership rule.

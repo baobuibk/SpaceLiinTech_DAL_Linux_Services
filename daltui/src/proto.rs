@@ -482,6 +482,16 @@ pub fn uvc_capture(camera: u8, id: u32) -> Cmd {
     cmd(format!("uvc_ctl {camera} capture {id}"), 1, 0x11, p, 5)
 }
 
+pub fn uvc_video(camera: u8, seconds: Option<u8>, id: u32) -> Cmd {
+    let (op, action) = match seconds {
+        Some(sec) => (2, format!("record {sec}")),
+        None => (3, "stop".to_string()),
+    };
+    let mut payload = vec![1, camera, seconds.unwrap_or(0), op];
+    payload.extend_from_slice(&id.to_le_bytes());
+    cmd(format!("uvc_ctl usb {camera} {action} {id}"), 1, 0x11, payload, 5)
+}
+
 pub fn uvc_led_pwm(camera: u8, duty: u8) -> Cmd {
     let mut p = vec![0; 32];
     p[0] = 1;

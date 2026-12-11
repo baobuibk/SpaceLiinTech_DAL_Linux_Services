@@ -15,8 +15,13 @@ $(TARGET): $(SOURCE) $(CONFIG) build_bundle.py
 	python3 build_bundle.py $(SOURCE) $(CONFIG) $(TARGET)
 	chmod 0755 $(TARGET)
 
-target: check $(TARGET)
+build-target/usb_video: files/usb_video.c build-video.sh
+	install -d build-target
+	bash build-video.sh $@
+
+target: check $(TARGET) build-target/usb_video
 
 deploy: target
 	install -d "$(DEPLOY_DIR)"
 	install -m 0755 $(TARGET) "$(DEPLOY_DIR)/usb_cam"
+	install -m 0755 build-target/usb_video "$(DEPLOY_DIR)/usb_video"

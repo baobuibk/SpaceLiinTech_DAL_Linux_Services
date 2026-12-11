@@ -67,3 +67,7 @@ dal_flight_console uvc_cfg usb 1 set resolution 3264x2448 fps 15
 The accepted ranges are exposure time 1–5000, focus 1–1023, gain 0–100,
 brightness −64 to 64 and manual white-balance temperature 2800–6500 K.
 These settings apply to both the socket console and RS-422 paths.
+
+### USB video
+
+Use `usb_cam 1 --record 10 -o cam1.avi` on the board for a ten-second clip. The installed `usb_video` companion uses GStreamer v4l2src, capsfilter, avimux and filesink. It copies MJPEG from the selected camera, discards the first frame, and checks subsequent JPEG headers, dimensions and end markers. Frame counts and rejected buffers are written to stderr (FSW journal). The recording starts its timer on receiving valid video. Duration accepts 1–60 seconds. A recording with no valid frames, a stalled stream, an I/O failure, or less than 100 MiB of free storage fails. Only a finalized AVI is published. Flight recordings use the same per-camera profile, LED duty and exclusive mux lock as JPEG capture.

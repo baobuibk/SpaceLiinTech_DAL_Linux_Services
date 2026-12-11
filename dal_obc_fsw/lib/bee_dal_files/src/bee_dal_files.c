@@ -285,9 +285,9 @@ static const char *const source_dirs[3][5] = {
 /* Only published mission products belong in the flat downlink catalog. */
 static bool flat_product(uint8_t type, const char *name)
 {
-    static const char *const patterns[3][7] = {
+    static const char *const patterns[3][8] = {
         {"HK[0-2]_*.csv", "HK[0-2]E_*.csv", "ST_*.csv", NULL},
-        {"USB[0-3]_*.jpg", "ST_*U[1-4].jpg", "M[01][0-3]_*.raw",
+        {"USB[0-3]_*.avi", "USB[0-3]_*.jpg", "ST_*U[1-4].jpg", "M[01][0-3]_*.raw",
          "M[01][0-3]_*.png", "IR[01]_*.bin", "[AB]??????????????.bin", NULL},
         {"LWL_*.bin", "L??????????????.bin", NULL}
     };

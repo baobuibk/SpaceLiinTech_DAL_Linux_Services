@@ -521,10 +521,11 @@ impl Sim {
             let mut needs_status = false;
             for cam in 0..4 {
                 if let Some((_, since)) = self.live.uvc[cam] {
-                    if self.t - since > 60.0 {
+                    let timeout = if self.obc.usb_shot[cam].state.video_active() { 150.0 } else { 60.0 };
+                    if self.t - since > timeout {
                         self.live.uvc[cam] = None;
                         self.obc.usb_shot[cam].state = ShotState::Failed;
-                        self.obc.usb_shot[cam].note = "no result after 60 s".into();
+                        self.obc.usb_shot[cam].note = format!("no result after {timeout} s");
                     } else {
                         needs_status = true;
                     }
@@ -692,7 +693,7 @@ impl Sim {
                 // Re-read what the action may have changed.
                 if !matches!(
                     id,
-                    "obc.led_pwm" | "obc.usb_params_set" | "obc.usb_resolution" | "obc.usb_fps"
+                    "obc.video_record" | "obc.video_stop" | "obc.led_pwm" | "obc.usb_params_set" | "obc.usb_resolution" | "obc.usb_fps"
                         | "obc.reboot" | "pdu.reset"
                         | "obc.mipi_capture"
                         | "exp.reset"
@@ -828,7 +829,7 @@ fn is_local(id: &str) -> bool {
     }
     matches!(
         id,
-        "obc.usb_sel" | "obc.usb_focus" | "obc.usb_exposure"
+        "obc.video_seconds" | "obc.usb_sel" | "obc.usb_focus" | "obc.usb_exposure"
             | "obc.mipi_sel"
             | "obc.mipi_sensor"
             | "exp.u11_type"
@@ -986,6 +987,11 @@ fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             return Err(why.into());
         }
     }
+    if s.obc.usb_shot.iter().any(|shot| shot.state.video_active()) && matches!(id,
+        "obc.capture" | "obc.video_record" | "obc.usb_fps" | "obc.usb_resolution"
+        | "obc.usb_params_set" | "obc.led_pwm") {
+        return Err("USB camera busy recording".into());
+    }
     let on = matches!(act, Act::Bool(true));
     let num = if let Act::Num(v) = act { *v } else { 0 };
     let e = &s.exp;
@@ -1056,22 +1062,32 @@ fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             _ => Err("UTC time is required".into()),
         },
         "obc.hk_refresh" => Ok(vec![proto::sen_temperature(), proto::pwr_stat(), proto::tm_get()]),
-        "obc.capture" => {
+        "obc.video_stop" => {
             let cam = s.obc.usb_sel;
-            if s.live.uvc[cam].is_some() {
+            let rid = s.live.uvc[cam].map_or(0, |(rid, _)| rid);
+            Ok(vec![proto::uvc_video(cam as u8 + 1, None, rid), proto::uvc_stat()])
+        }
+        "obc.capture" | "obc.video_record" => {
+            let cam = s.obc.usb_sel;
+            let video = id == "obc.video_record";
+            if s.live.uvc.iter().any(Option::is_some) {
                 return Err(format!("camera {} is already capturing", cam + 1));
             }
             s.live.next_req = s.live.next_req.wrapping_add(1).max(1);
             let rid = s.live.next_req;
             s.live.uvc[cam] = Some((rid, s.t));
             s.obc.usb_shot[cam] = Shot {
-                state: ShotState::Capturing,
+                state: if video { ShotState::VideoStarting } else { ShotState::Capturing },
                 path: String::new(),
                 bytes: 0,
                 left: 0.0,
                 note: format!("request {rid}"),
             };
-            one(proto::uvc_capture(cam as u8 + 1, rid))
+            if video {
+                one(proto::uvc_video(cam as u8 + 1, Some(s.obc.video_seconds as u8), rid))
+            } else {
+                one(proto::uvc_capture(cam as u8 + 1, rid))
+            }
         }
 
         "exp.dose_apply" => one(proto::delivery_cfg(1,&e.dose)?),
@@ -1259,6 +1275,29 @@ mod pump_type_tests {
 #[cfg(test)]
 mod rtc_tests {
     use super::*;
+
+    #[test]
+    fn usb_video_commands_share_the_job_id_and_track_the_camera_status() {
+        for mode in [Mode::Rs422, Mode::Console] {
+            let mut sim = Sim::new();
+            sim.live.mode = mode;
+            sim.obc.usb_sel = 2;
+            let record = plan(&mut sim, "obc.video_record", &Act::Run).unwrap().remove(0);
+            assert_eq!(&record.payload[..4], &[1, 3, 10, 2]);
+            let stop = plan(&mut sim, "obc.video_stop", &Act::Run).unwrap().remove(0);
+            assert_eq!(&stop.payload[..4], &[1, 3, 0, 3]);
+            assert_eq!(record.payload[4..], stop.payload[4..]);
+            let stat = proto::uvc_stat();
+            for (phase, expected) in [(6, ShotState::VideoStarting), (7, ShotState::Recording),
+                                      (8, ShotState::Finalizing), (9, ShotState::Saved)] {
+                let reply = Reply { ack: 1, code: 0x12, ok: true, payload: vec![0, phase, 0, 0, 0, 0],
+                    text: String::new(), rx: String::new(), tx: String::new(), ms: 0 };
+                decode(&mut sim, &stat, &reply);
+                assert_eq!(sim.obc.usb_shot[2].state, expected);
+            }
+            assert!(sim.live.uvc[2].is_none());
+        }
+    }
 
     #[test]
     fn usb_resolution_tracks_verified_camera_on_both_transports() {
@@ -2988,16 +3027,44 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
         }
         (2, 0) if p.len() == 1 => (Level::Info, format!("Delivery {}", ["idle", "B1", "B2", "B3", "done", "fault", "busy", "unknown"][(p[0] >> 5) as usize])),
         (1, 0x11) => {
-            if p.len() == 4 { (Level::Ok, "capture accepted".into()) } else { bad("uvc_ctl") }
+            if p.len() != 4 { return bad("uvc_ctl"); }
+            let message = match cmd.payload.as_slice() {
+                [1, camera @ 1..=4, _, op @ (1 | 2), id @ ..] if id.len() == 4 => {
+                    let cam = usize::from(*camera - 1);
+                    let rid = u32::from_le_bytes(id.try_into().unwrap());
+                    s.live.uvc[cam] = Some((rid, s.t));
+                    if *op == 2 {
+                        s.obc.usb_shot[cam].state = ShotState::VideoStarting;
+                        "recording request accepted"
+                    } else {
+                        s.obc.usb_shot[cam].state = ShotState::Capturing;
+                        "capture accepted"
+                    }
+                }
+                [1, _, 0, 3, ..] => "stop request accepted",
+                _ => "capture accepted",
+            };
+            (Level::Ok, message.into())
         }
         (1, 0x12) => {
             if p.len() != 6 { return bad("uvc_stat"); }
             let states = u16::from_le_bytes([p[0], p[1]]);
             let mipi = u16::from_le_bytes([p[2], p[3]]);
             for cam in 0..4 {
-                if s.live.uvc[cam].is_none() { continue; }
+                let phase = (states >> (4 * cam)) & 15;
+                if s.live.uvc[cam].is_none() && !(6..=10).contains(&phase) { continue; }
                 let shot = &mut s.obc.usb_shot[cam];
-                match (states >> (4 * cam)) & 15 {
+                match phase {
+                    6..=8 => {
+                        shot.state = [ShotState::VideoStarting, ShotState::Recording, ShotState::Finalizing][(phase - 6) as usize];
+                        s.live.uvc[cam].get_or_insert((0, s.t));
+                    }
+                    9 | 10 => {
+                        shot.state = if phase == 9 { ShotState::Saved } else { ShotState::Failed };
+                        shot.path.clear();
+                        shot.note = if phase == 9 { "Video saved (AVI)" } else { "Video recording failed" }.into();
+                        s.live.uvc[cam] = None;
+                    }
                     1 | 2 => shot.state = ShotState::Capturing,
                     3 => {
                         shot.state = ShotState::Saved;
@@ -3859,7 +3926,7 @@ pub fn apply(s: &mut Sim, d: Done) {
         Why::Refresh => "refresh".to_string(),
         Why::Action(id) => id.clone(),
     };
-    if (cmd.ty, cmd.addr) == (1, 0x11) && cmd.payload.first() == Some(&1) {
+    if (cmd.ty, cmd.addr) == (1, 0x11) && cmd.payload.first() == Some(&1) && cmd.payload.get(3) != Some(&3) {
         let failed = match &d.result {
             Ok(reply) => reply.is_err() || !reply.ok || reply.payload.len() != 4,
             Err(_) => true,

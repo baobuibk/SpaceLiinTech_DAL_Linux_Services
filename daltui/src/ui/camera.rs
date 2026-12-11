@@ -91,6 +91,9 @@ fn shot_status(shot: &Shot) -> (&'static str, Color) {
     match shot.state {
         ShotState::Idle => ("idle", Color::DarkGray),
         ShotState::Capturing => ("capturing", Color::Yellow),
+        ShotState::VideoStarting => ("starting video", Color::Yellow),
+        ShotState::Recording => ("recording", Color::Yellow),
+        ShotState::Finalizing => ("finalizing AVI", Color::Yellow),
         ShotState::Saved => ("saved", Color::Green),
         ShotState::Failed => ("failed", Color::Red),
     }
@@ -99,7 +102,7 @@ fn shot_status(shot: &Shot) -> (&'static str, Color) {
 fn usb_status(st: &State) -> Vec<Line<'static>> {
     let o = &st.sim.obc;
     let mut rows = vec![Line::from(txt(" Capture status", Color::Cyan))];
-    for i in 0..4 {
+    for i in std::iter::once(o.usb_sel).chain((0..4).filter(|&i| i != o.usb_sel)) {
         let (state, color) = shot_status(&o.usb_shot[i]);
         rows.push(Line::from(vec![
             txt(
@@ -123,7 +126,7 @@ fn usb_status(st: &State) -> Vec<Line<'static>> {
     );
     rows.push(Line::from(txt(format!(" USB {} exposure / focus: {params}", o.usb_sel + 1), Color::White)));
     rows.push(Line::from(txt(
-        " JPEG storage: /home/bee/data",
+        " JPEG / AVI storage: /home/bee/data",
         Color::DarkGray,
     )));
     let shot = &o.usb_shot[o.usb_sel];

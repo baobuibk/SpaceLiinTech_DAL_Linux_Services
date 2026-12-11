@@ -888,11 +888,16 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         if (!action) return -1;
         unsigned op;
         if (!strcmp(action,"capture")) op=1;
+        else if (kind==1 && !strcmp(action,"record")) {
+            if (number(token(&save),60,&c) || !c) return -1;
+            sensor=c; op=2;
+        }
+        else if (kind==1 && !strcmp(action,"stop")) op=3;
         else if (kind==3 && !strcmp(action,"init")) op=2;
         else if (kind==3 && !strcmp(action,"buffer_on")) op=3;
         else if (kind==3 && !strcmp(action,"buffer_off")) op=4;
         else return -1;
-        if (number(token(&save),UINT32_MAX,&b) || !b) return -1;
+        if (number(token(&save),UINT32_MAX,&b) || (!b && !(kind==1 && op==3))) return -1;
         *type=1; *addr=0x11; *length=8;
         payload[0]=kind; payload[1]=a; payload[2]=sensor; payload[3]=op;
         size_t off=4;
@@ -1034,11 +1039,13 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
         size_t off = 0;
         uint16_t states = bee_dal_get_u16(reply->payload, &off);
         uint16_t known = bee_dal_get_u16(reply->payload, &off);
-        static const char *const names[] = {"unknown","queued","capturing","saved","capture_failed","file_missing"};
+        static const char *const names[] = {"unknown","queued","capturing","saved","capture_failed","file_missing",
+            "video_starting","recording","finalizing","video_saved","video_failed"};
         for (unsigned i=0;i<4;++i) {
             unsigned state=(states>>(4*i))&15;
             append(info,sizeof(info),&used,"%scamera%u known=%u state=%s error=%u",i?"\n":"",
-                   i+1,state!=0,state<6?names[state]:"invalid",state>=4?state-3:0);
+                   i+1,state!=0,state<sizeof(names)/sizeof(*names)?names[state]:"invalid",
+                   state==4 || state==10 ? 1 : state==5 ? 2 : 0);
         }
         static const char *const ir_states[]={"idle","capturing","captured_on_exp","saved_on_obc","failed","initializing","initialized","unconfirmed"};
         for (unsigned i = 0; i < 2; ++i) {
@@ -1397,7 +1404,7 @@ static void handle_client(int fd)
                            "sen_cfg set imu accel|gyro <odr> <scale> | sen_cfg set imu freefall|wakeup <threshold> <duration>\n"
                            "sen_stat all|temperature|bme|imu|flow (ICD v1.2)\n"
                            "uvc_cfg usb <1-4> set <setting> <value> | uvc_cfg mipi <1-2> <0-3> route <id> | uvc_cfg ir <0-1> set <model> <addr> <format> <hz> <emissivity_milli>\n"
-                           "uvc_ctl <1|2|3|4> capture <request_id> | uvc_ctl mipi <1-2> <0-3> capture <id> | uvc_ctl ir <0-1> capture|init|buffer_on|buffer_off <id> | uvc_stat\n"
+                           "uvc_ctl usb <1-4> capture <id> | uvc_ctl usb <1-4> record <1-60 seconds> <id> | uvc_ctl usb <1-4> stop <id or 0=current> | uvc_ctl mipi <1-2> <0-3> capture <id> | uvc_ctl ir <0-1> capture|init|buffer_on|buffer_off <id> | uvc_stat\n"
                            "thm_cfg profile <1-2> get|sample|set <x> <y> <target_cC> <cutoff_cC> <timeout_ms> <max_duty> <slew> <kp> <ki>\n"
                            "thm_ctl profile <1-2> start|stop\n"
                            "thm_cfg get | thm_cfg heater <1-4> set <field value ...> (max_duty, slew, max_on_ms: one or all)\n"
