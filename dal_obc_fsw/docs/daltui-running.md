@@ -54,7 +54,7 @@ ssh root@<board-ip> 'systemctl status dal_obc_fsw; ls -l /run/dal/dal_obc_fsw/co
 ssh -t root@<board-ip> 'TERM=xterm-256color /home/root/tools/bin/daltui --console /run/dal/dal_obc_fsw/console.sock'
 ```
 
-If the service is stopped, start it on the board with `systemctl start dal_obc_fsw`. The console socket is mode `0600`, so run DALTUI as root. Pass `--console` explicitly: without a reachable socket, DALTUI can start in simulator mode. Live DALTUI defaults to control-only: no automatic queries are sent. Use `--manual` to allow one housekeeping round when you press `u`, or `--poll` for automatic reads. On the board, control actions affect real hardware.
+If the service is stopped, start it on the board with `systemctl start dal_obc_fsw`. The console socket is mode `0600`, so run DALTUI as root. Pass `--console` explicitly: without a reachable socket, DALTUI can start in simulator mode. Live DALTUI starts in AUTO. Use `--manual` to request one housekeeping round with `u`, or `--control-only` to start with background housekeeping and UPDATE disabled. On the board, control actions affect real hardware.
 
 ### Use the RS-422 frame socket on the same OBC
 

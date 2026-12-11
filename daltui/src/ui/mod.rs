@@ -330,14 +330,17 @@ pub fn control_panel(f: &mut Frame, area: Rect, title: &str, lines: Vec<Line<'st
     framed_panel(f, area, title, control_color(true), lines);
 }
 
-fn framed_panel(f: &mut Frame, area: Rect, title: &str, color: Color, lines: Vec<Line<'static>>) {
-    let block = Block::bordered()
+fn panel_frame(title: &str, color: Color) -> Block<'static> {
+    Block::bordered()
         .border_style(Style::default().fg(color))
         .title(Span::styled(
             format!(" {title} "),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
-        ));
-    f.render_widget(Paragraph::new(lines).block(block), area);
+        ))
+}
+
+fn framed_panel(f: &mut Frame, area: Rect, title: &str, color: Color, lines: Vec<Line<'static>>) {
+    f.render_widget(Paragraph::new(lines).block(panel_frame(title, color)), area);
 }
 
 // ── Draw ──────────────────────────────────────────────────────────────────────
@@ -611,7 +614,8 @@ fn draw_choice_editor(f: &mut Frame, area: Rect, id: &str, draft: usize) {
         )));
     }
     lines.push(Line::raw(""));
-    lines.push(Line::raw(" Up/Down: choose   Enter: stage   Esc: cancel"));
+    let confirm = if matches!(id, "obc.usb_resolution" | "obc.usb_fps") { "apply" } else { "stage" };
+    lines.push(Line::raw(format!(" Up/Down: choose   Enter: {confirm}   Esc: cancel")));
     f.render_widget(
         Paragraph::new(lines).block(
             Block::bordered()
@@ -1068,7 +1072,10 @@ fn draw_footer(f: &mut Frame, st: &State, area: Rect) {
     );
     let hint = match st.tab {
         Tab::Cfg => " []/Tab/1-6  ·  < > section  ·  k/j select  ·  Enter edit/run  ·  PgUp/PgDn history  ·  q quit",
-        Tab::Home => " []/Tab/1-6 switch tab  ·  k/j select  ·  h/l AUTO/MANUAL  ·  Enter or u UPDATE  ·  p pause sim  ·  q quit",
+        Tab::Home if st.experiment_page && st.sim.experiment.edit.is_some() =>
+            " Type to replace  ·  Backspace delete  ·  Ctrl+U clear field",
+        Tab::Home if st.experiment_page => " ←/→ or ,/. Overview · Delivery · Collect  |  ↑/↓ field  ·  Enter edit/run  ·  r status",
+        Tab::Home => " ←/→ or ,/. Overview · Delivery · Collect  |  ↑/↓ select  ·  Enter toggle/run  ·  u UPDATE",
         Tab::Log => " []/Tab/1-6  ·  k/j scroll  ·  g/G oldest/newest  ·  c clear  ·  q quit",
         _ => " []/Tab  ·  , . page  ·  < > panel  ·  k/j select  ·  Enter edit/run  ·  f fault  ·  p pause  ·  q quit",
     };
@@ -1079,6 +1086,53 @@ fn draw_footer(f: &mut Frame, st: &State, area: Rect) {
 mod camera_layout_tests {
     use super::*;
     use ratatui::backend::TestBackend;
+
+    #[test]
+    fn usb_camera_panel_groups_controls_and_shows_the_live_default() {
+        let mut st = State::new();
+        st.tab = Tab::Obc;
+        st.page[Sub::Obc.idx()] = 1;
+        st.sim.live.mode = crate::link::Mode::Console;
+        let mut terminal = Terminal::new(TestBackend::new(100, 35)).unwrap();
+        terminal.draw(|f| draw(f, &mut st)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = (0..35)
+            .map(|y| (0..50).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        let first = rows.iter().position(|row| row.contains("─ Power ")).unwrap();
+        let labels = [
+            "─ Power ", "USB cam 1 power", "USB cam 2 power", "USB cam 3 power",
+            "USB cam 4 power", "─ Settings ", "Capture camera", "Capture LED PWM",
+            "Resolution", "Frame rate (fps)", "Exposure", "Focus", "Apply settings", "Capture JPEG",
+        ];
+        for (offset, label) in labels.iter().enumerate() {
+            assert!(rows[first + offset].contains(label), "missing {label}");
+        }
+        assert!(rows[first + 9].contains("60 (default) [SELECT]"));
+        let y = (first + 8) as u16;
+        let controls = Sub::Obc.controls(1);
+        let resolution = controls
+            .iter()
+            .position(|c| c.id == "obc.usb_resolution")
+            .unwrap();
+        for selection in [0, resolution] {
+            st.sel[Sub::Obc.idx()][1] = selection;
+            terminal.draw(|f| draw(f, &mut st)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let row: String = (0..50).map(|x| buffer[(x, y)].symbol()).collect();
+            assert!(!row.contains("(default)"));
+            for (text, color) in [
+                ("Resolution", Color::White),
+                ("1920x1080 [SELECT]", Color::Green),
+            ] {
+                let (prefix, _) = row.split_once(text).unwrap();
+                let start = prefix.chars().count() as u16;
+                for x in start..start + text.len() as u16 {
+                    assert_eq!(buffer[(x, y)].fg, color);
+                }
+            }
+        }
+    }
 
     #[test]
     fn obc_mipi_capture_follows_power_in_rendered_panel() {

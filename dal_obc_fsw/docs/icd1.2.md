@@ -2331,7 +2331,9 @@ EXP configure
 
 ##### Current DAL payload
 
-**TC and TM:** 32 bytes. Set byte 0 to 1 (Delivery), byte 1 to 1 (instance) and byte 2 to the operation. The flight handler returns ERR for the zero-length GET shown in the original PDF envelope below.
+For SYSTEM objects 3 and 4, see the [automatic experiment payloads](icd-v1p2-payload-contracts.md#system-automatic-experiments).
+
+**Manual Delivery TC and TM:** 32 bytes. Set byte 0 to 1 (Delivery), byte 1 to 1 (instance) and byte 2 to the operation. The flight handler returns ERR for the zero-length GET shown in the original PDF envelope below.
 
 Delivery: b2=1 applies configuration, b2=2 reads it, b2=3 reads detailed status. Read requests zero-fill b3–31. Configuration records contain valves at b3–4, pumps b5–6, flow channel b7, frequency U16 b8–9, Vpp b10, then five U32 values (prime µL, drop µL, delivery ms, timeout ms, delay ms) at b11–30. In configuration b31 is P4 + 1 (1=U11, 2–5=U15 channels 1–4, zero for a legacy request or unreported P4). P1, P2 and P4 must use distinct outputs. Zero Hz and Vpp together select Pump U11/U15 panel setpoints. Detailed status contains phase/error/flags at b3–5, step/next/medium at b6–8, B1–B3 states b9–11, run ID and elapsed ms at b13–20, volume and flow F32 at b21–28, flow flags U16 at b29–30. Reserved bytes are zero.
 
@@ -2407,15 +2409,15 @@ EXP control
 
 | Payload byte | Field | Values |
 | ---: | --- | --- |
-| 0 | Object | 1 Delivery. All other object IDs are reserved. |
+| 0 | Object | 1 manual Delivery; 3 SYSTEM Delivery Experiment; 4 SYSTEM Collect Experiment. See the [automatic records](icd-v1p2-payload-contracts.md#system-automatic-experiments). |
 | 1 | Instance | 1 |
 | 2 | Operation | 1 start, 2 stop. |
 | 3 | Selection | Delivery start: 0 all, 1–3 individual step. Otherwise zero. |
-| 4–7 | Reserved | All zero. |
+| 4–7 | Run token | Zero for manual Delivery. SYSTEM Start and Stop carry the U32 LE plan token. |
 
 **TM:** exactly 4 bytes: U32 LE system uptime in seconds at payload offset 0. This acknowledges submission/acceptance, not physical completion; no job ID is returned by this native command.
 
-Console command: `exp_ctl`. Use `exp_stat` after submission to confirm resulting experiment state.
+Use `exp_stat` for the manual Delivery summary. For a SYSTEM run, read `exp_cfg` operation 3 to follow the current phase and final outcome.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-02-02-tc) · [PDF TM envelope](#cmd-02-02-tm)
 

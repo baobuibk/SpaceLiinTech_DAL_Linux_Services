@@ -498,6 +498,32 @@ pub fn uvc_led_pwm(camera: u8, duty: u8) -> Cmd {
     )
 }
 
+pub fn uvc_fps(camera: u8, fps: u16) -> Cmd {
+    let mut p = vec![0; 32];
+    p[..6].copy_from_slice(&[1, camera, 0, 1, 1 << 3, 0]);
+    p[12..14].copy_from_slice(&fps.to_le_bytes());
+    p[14..16].copy_from_slice(&1u16.to_le_bytes());
+    cmd(format!("uvc_cfg usb {camera} set fps {fps}"), 1, 0x10, p, 45)
+}
+
+pub fn uvc_resolution(camera: u8, size: &str) -> Result<Cmd, String> {
+    let dimensions = size.split_once('x').and_then(|(w, h)| {
+        Some((w.parse::<u16>().ok()?, h.parse::<u16>().ok()?))
+    });
+    let (width, height) = dimensions.ok_or_else(|| format!("Invalid USB resolution {size}"))?;
+    let mut p = vec![0; 32];
+    p[..8].copy_from_slice(&[1, camera, 0, 1, 7, 0, 1, 0]); // Format, width and height
+    p[8..10].copy_from_slice(&width.to_le_bytes());
+    p[10..12].copy_from_slice(&height.to_le_bytes());
+    Ok(cmd(
+        format!("uvc_cfg usb {camera} set format MJPG resolution {size}"),
+        1,
+        0x10,
+        p,
+        45,
+    ))
+}
+
 pub fn uvc_manual_params(camera: u8, exposure: u32, focus: u16) -> Cmd {
     let mut p = vec![0; 32];
     p[..6].copy_from_slice(&[1, camera, 0, 1, 0xb0, 1]); // Exposure mode/time and autofocus/position

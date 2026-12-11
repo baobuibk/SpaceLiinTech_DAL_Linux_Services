@@ -5,7 +5,7 @@ COMMON_FLAGS = -std=c11 -D_GNU_SOURCE -Wall -Wextra -O2 -Iinclude \
                -Iinclude/services/obc_hk \
                -Ilib/bee_dal_proto/include -Ilib/bee_dal_files/include \
                -Ilib/libutils/include -pthread
-SOURCES = src/main.c src/services/self_test.c src/services/flow_wire.c src/services/dose_wire.c src/services/ir_camera.c src/services/obc_reboot.c src/services/hk_service.c src/services/bee_dal_tmtc_service.c \
+SOURCES = src/main.c src/services/system_experiment.c src/services/self_test.c src/services/flow_wire.c src/services/dose_wire.c src/services/ir_camera.c src/services/obc_reboot.c src/services/hk_service.c src/services/bee_dal_tmtc_service.c \
           src/services/exp_csp_can.c src/services/exp_csp_uart.c src/services/exp_csp_service.c \
           src/services/exp_data_service.c \
           src/services/obc_hk_collector.c \

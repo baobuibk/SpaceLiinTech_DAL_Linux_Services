@@ -77,6 +77,9 @@ pub struct Live {
     pub hist: VecDeque<Txn>,
     pub ok_count: u32,
     pub err_count: u32,
+    /// MJPG size confirmed for each camera on the current connection.
+    pub usb_resolution: [Option<usize>; 4],
+    pub usb_fps: [Option<usize>; 4],
     /// Pending USB capture request per camera: (request id, sent at).
     pub uvc: [Option<(u32, f64)>; 4],
     pub next_req: u32,
@@ -144,6 +147,8 @@ impl Live {
             hist: VecDeque::new(),
             ok_count: 0,
             err_count: 0,
+            usb_resolution: [None; 4],
+            usb_fps: [None; 4],
             uvc: [None; 4],
             next_req: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .map_or(1, |d| (d.subsec_nanos() ^ std::process::id()) & 0x00ff_ffff),
@@ -194,6 +199,8 @@ impl Live {
         self.power_generation = self.power_generation.wrapping_add(1);
         self.power_intent = None;
         self.power_owner_check = None;
+        self.usb_resolution = [None; 4];
+        self.usb_fps = [None; 4];
         self.uvc = [None; 4];
         self.cam_wait = [None; 2];
         self.cam_download_wait = [None; 2];
@@ -685,7 +692,7 @@ impl Sim {
                 // Re-read what the action may have changed.
                 if !matches!(
                     id,
-                    "obc.led_pwm" | "obc.usb_params_set"
+                    "obc.led_pwm" | "obc.usb_params_set" | "obc.usb_resolution" | "obc.usb_fps"
                         | "obc.reboot" | "pdu.reset"
                         | "obc.mipi_capture"
                         | "exp.reset"
@@ -1019,6 +1026,20 @@ fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
                 s.obc.mipi_sensor[board] as u8, s.live.next_req))
         }
         "obc.mipi_power" => one(proto::pwr_en(Board::Obc, 6 + s.obc.mipi_sel, on, false)),
+        "obc.usb_resolution" => {
+            let size = match act {
+                Act::Num(index) => crate::controls::USB_RESOLUTIONS.get(*index as usize),
+                _ => None,
+            }
+            .ok_or("Select a USB resolution")?;
+            one(proto::uvc_resolution(s.obc.usb_sel as u8 + 1, size)?)
+        }
+        "obc.usb_fps" => {
+            let Act::Num(index) = act else { return Err("Select a USB frame rate".into()); };
+            let fps = crate::controls::USB_FPS.get(*index as usize)
+                .and_then(|rate| rate.parse().ok()).ok_or("Select a USB frame rate")?;
+            one(proto::uvc_fps(s.obc.usb_sel as u8 + 1, fps))
+        }
         "obc.usb_params_set" => {
             let i = s.obc.usb_sel;
             one(proto::uvc_manual_params(i as u8 + 1, s.obc.usb_exposure[i] as u32, s.obc.usb_focus[i] as u16))
@@ -1238,6 +1259,74 @@ mod pump_type_tests {
 #[cfg(test)]
 mod rtc_tests {
     use super::*;
+
+    #[test]
+    fn usb_resolution_tracks_verified_camera_on_both_transports() {
+        for mode in [Mode::Console, Mode::Rs422] {
+            let mut sim = Sim::new();
+            sim.live.mode = mode;
+            sim.obc.usb_sel = 2;
+            let commands = plan(&mut sim, "obc.usb_resolution", &Act::Num(1)).unwrap();
+            let [cmd] = commands.as_slice() else { panic!("expected one SET") };
+            assert_eq!(cmd.text, "uvc_cfg usb 3 set format MJPG resolution 3264x2448");
+            assert_eq!((cmd.ty, cmd.addr), (1, 0x10));
+            assert_eq!(&cmd.payload[..12], &[1, 3, 0, 1, 7, 0, 1, 0, 0xc0, 0x0c, 0x90, 9]);
+            assert_eq!(&cmd.payload[12..], &[0; 20]);
+            sim.obc.usb_sel = 0; // The operator switched cameras before the reply.
+            let mut reply = Reply {
+                ack: 1, code: 0x10, ok: true, payload: cmd.payload.clone(),
+                tx: String::new(), rx: String::new(), text: String::new(), ms: 0,
+            };
+            reply.payload[4] |= 8;
+            reply.payload[12] = 15;
+            reply.payload[14] = 1;
+            reply.payload[1] = 2;
+            assert!(matches!(decode(&mut sim, cmd, &reply).0, Level::Err));
+            reply.payload[1] = 3;
+            reply.payload[8] = 0;
+            assert!(matches!(decode(&mut sim, cmd, &reply).0, Level::Err));
+            assert_eq!(sim.live.usb_resolution, [None; 4]);
+            reply.payload[8] = 0xc0;
+            assert!(matches!(decode(&mut sim, cmd, &reply).0, Level::Ok));
+            assert_eq!(sim.live.usb_resolution, [None, None, Some(1), None]);
+            assert_eq!(sim.live.usb_fps, [None, None, Some(0), None]);
+        }
+    }
+
+    #[test]
+    fn usb_fps_only_updates_the_addressed_camera_after_matching_readback() {
+        for mode in [Mode::Console, Mode::Rs422] {
+            let mut sim = Sim::new();
+            sim.live.mode = mode;
+            sim.obc.usb_sel = 3;
+            let commands = plan(&mut sim, "obc.usb_fps", &Act::Num(2)).unwrap();
+            let [cmd] = commands.as_slice() else { panic!("expected one SET") };
+            assert_eq!(cmd.text, "uvc_cfg usb 4 set fps 60");
+            assert_eq!((cmd.ty, cmd.addr), (1, 0x10));
+            let mut payload = vec![0; 32];
+            payload[..6].copy_from_slice(&[1, 4, 0, 1, 8, 0]);
+            payload[12] = 60;
+            payload[14] = 1;
+            assert_eq!(cmd.payload, payload);
+            sim.obc.usb_sel = 0;
+            sim.live.usb_fps[3] = Some(1);
+            let mut reply = Reply {
+                ack: 1, code: 0x10, ok: true, payload,
+                tx: String::new(), rx: String::new(), text: String::new(), ms: 0,
+            };
+            for (offset, invalid) in [(1, 1), (4, 0), (12, 30), (14, 0)] {
+                let old = reply.payload[offset];
+                reply.payload[offset] = invalid;
+                assert!(matches!(decode(&mut sim, cmd, &reply).0, Level::Err));
+                assert_eq!(sim.live.usb_fps, [None, None, None, Some(1)]);
+                reply.payload[offset] = old;
+            }
+            reply.payload[12] = 120;
+            reply.payload[14] = 2;
+            assert!(matches!(decode(&mut sim, cmd, &reply).0, Level::Ok));
+            assert_eq!(sim.live.usb_fps, [None, None, None, Some(2)]);
+        }
+    }
 
     #[test]
     fn manual_usb_params_are_staged_per_camera_and_use_one_request() {
@@ -2213,6 +2302,9 @@ fn apply_inventory_snapshot(s: &mut Sim, payload: &[u8]) -> Result<String, Strin
 
 /// Decode one reply into the model. Returns a one-line summary for the history.
 fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
+    if crate::system_experiment::matches(cmd) {
+        return (Level::Info, s.experiment.note.clone());
+    }
     if cmd.ty == 3 {
         return (
             if s.transfer.status.starts_with("Error:") {
@@ -2233,6 +2325,31 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
     if cmd.ty == 1 && (0x20..=0x23).contains(&cmd.addr) {
         if !r.ok || r.ack != 1 || r.code != cmd.addr {return (Level::Err, "Unexpected LEV reply".into());}
         return match s.lev.reply(cmd,p,s.t) { Ok(msg) => (Level::Ok,msg), Err(msg) => (Level::Err,msg) };
+    }
+    let is_resolution_set = (cmd.ty, cmd.addr) == (1, 0x10)
+        && cmd.payload.first() == Some(&1)
+        && cmd.payload.get(4..6) == Some(&[7, 0]);
+    if is_resolution_set
+        && (!r.ok || r.ack != 1 || r.code != 0x10 || p.len() != 32
+            || cmd.payload[..4] != p[..4] || p[4] & 7 != 7 || p[6] != 1
+            || cmd.payload[8..12] != p[8..12])
+    {
+        return bad("USB MJPG resolution readback");
+    }
+    let is_fps_set = (cmd.ty, cmd.addr) == (1, 0x10) && cmd.payload.len() == 32
+        && cmd.payload[0] == 1 && cmd.payload[4..6] == [8, 0];
+    if is_fps_set {
+        if !r.ok || r.ack != 1 || r.code != 0x10 || p.len() != 32
+            || p[..4] != cmd.payload[..4] || p[4] & 8 == 0
+        {
+            return bad("USB frame rate readback");
+        }
+        let fps = u16::from_le_bytes([cmd.payload[12], cmd.payload[13]]);
+        let num = u16::from_le_bytes([p[12], p[13]]);
+        let den = u16::from_le_bytes([p[14], p[15]]);
+        if den == 0 || u32::from(num) != u32::from(fps) * u32::from(den) {
+            return (Level::Err, format!("USB {} requested {fps} fps, FSW returned {num}/{den}", p[1]));
+        }
     }
     match (cmd.ty, cmd.addr) {
         (2, 0x0f) if cmd.payload == [2] => {
@@ -2283,10 +2400,33 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
         (1, 0x10) if p.len() == 32 && p[0]==1 && (1..=4).contains(&p[1]) => {
             let cam = (p[1] - 1) as usize;
             let mask = u16::from_le_bytes([p[4], p[5]]);
+            let width = u16::from_le_bytes([p[8], p[9]]);
+            let height = u16::from_le_bytes([p[10], p[11]]);
+            let size = format!("{width}x{height}");
+            let num = u16::from_le_bytes([p[12], p[13]]);
+            let den = u16::from_le_bytes([p[14], p[15]]);
+            s.live.usb_fps[cam] = if mask & 8 != 0 && den != 0 && num % den == 0 {
+                let rate = (num / den).to_string();
+                crate::controls::USB_FPS.iter().position(|&option| option == rate)
+            } else {
+                None
+            };
+            let resolution = crate::controls::USB_RESOLUTIONS.iter().position(|&s| s == size);
+            s.live.usb_resolution[cam] = if mask & 7 == 7 && p[6] == 1 {
+                resolution
+            } else {
+                None
+            };
             s.obc.usb_params_actual[cam] = if mask & 0x01b0 == 0x01b0 && p[16] == 1 && p[23] == 0 {
                 Some((u32::from_le_bytes(p[17..21].try_into().unwrap()), u16::from_le_bytes([p[24], p[25]])))
             } else { None };
             s.obc.usb_led_pwm[cam] = if p[5] & 0x10 != 0 { p[31] as i32 } else { 0 };
+            if is_fps_set {
+                return (Level::Ok, format!("USB {}: {} fps", p[1], num / den));
+            }
+            if is_resolution_set {
+                return (Level::Ok, format!("USB {}: {size} MJPG", p[1]));
+            }
             if cmd.payload.get(4) == Some(&0xb0) && cmd.payload.get(5) == Some(&1) {
                 return match s.obc.usb_params_actual[cam] {
                     Some((exp, focus)) if cmd.payload.get(1) == Some(&p[1]) =>
@@ -3670,6 +3810,11 @@ pub fn apply(s: &mut Sim, d: Done) {
         Some(c) => c,
         None => return,
     };
+    if crate::system_experiment::matches(&cmd) {
+        let p=d.result.as_ref().ok().filter(|r| r.ok && !r.is_err() && r.ack==2 && r.code==cmd.addr)
+            .map(|r|r.payload.as_slice());
+        crate::system_experiment::receive(s,&cmd,p);
+    }
     if crate::collect::matches(&cmd) {
         let payload = d.result.as_ref().ok().filter(|r| r.ok && !r.is_err())
             .map(|r| r.payload.as_slice());
@@ -3811,7 +3956,11 @@ pub fn apply(s: &mut Sim, d: Done) {
             let (mut lvl, mut summary) = if why == "obc.mipi_capture" {
                 apply_mipi_ack(s, &cmd, &r)
             } else if r.is_err() {
-                (Level::Err, format!("flight error 0x{:02X}", r.code))
+                let mut message = format!("flight error 0x{:02X}", r.code);
+                if why == "obc.usb_fps" {
+                    message.push_str("; FPS not confirmed. Check the camera and its selected resolution.");
+                }
+                (Level::Err, message)
             } else if cmd.ty == 0xFE {
                 apply_gui_hw(s, &d.why, &cmd, &r)
             } else {

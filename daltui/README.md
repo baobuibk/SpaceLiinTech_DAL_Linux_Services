@@ -26,14 +26,11 @@ cargo build --release          # add --offline to use the local cargo cache
 ./target/release/daltui --dump exp 120x40 enter,j,j,right   # render a tab as text, no tty
 ```
 
-Live mode defaults to **control-only**. DALTUI sends no startup, periodic,
-page-change, or periodic status queries. It sends commands only
-when the operator selects a control, including an explicit Read status control.
-The HOME UPDATE button is disabled in this mode. Use `--poll` or `--manual` when
-housekeeping reads are needed. The flight software's own housekeeping worker
-continues independently. Heater controls that require a current ownership
-check ask for an explicit Read status first. Displayed rail and actuator states
-can be stale until an explicit read or a `--manual`/`--poll` update.
+Live mode starts in **AUTO** and requests housekeeping every two seconds by default.
+Use `--manual` to request each round with UPDATE, or `--control-only` to start
+with background housekeeping and UPDATE disabled. On SYSTEM → Overview, select
+**Mode** and press Enter to start or stop automatic housekeeping. The flight
+software's own housekeeping worker continues independently.
 
 EXP rail OFF first sends a normal request. If EXP refuses because a consumer owns
 the rail, DALTUI reads `power_all_get` to verify ownership, including in control-only
@@ -75,7 +72,7 @@ OBC and EXP tabs have several pages, switched with `<` / `>` (or `,` / `.`). The
 | Tab | Pages |
 | --- | --- |
 | SYSTEM | Housekeeping, Power Supply and Self-test each show status on the left and controls in the right third. On wide terminals the control column lines up with the PDU card below. |
-| OBC | **Overview**: system, devices, temperatures, 8 PAC1934 rails; eFuses, editable UTC Set Time, reboot. **Camera**: USB controls and JPEG capture on the left; CAMERA_LED PWM, four USB power switches, camera selection and manual exposure/focus. Edit both UVC params, then use Set UVC params to apply them to that camera. MIPI controls and PNG capture on the right; two boards with four sensors each. Select the board and sensor, turn Power (selected) ON and press Capture PNG. The original RAW is retained. Capture status and saved paths appear below the controls. |
+| OBC | **Overview**: system, devices, temperatures, 8 PAC1934 rails; eFuses, editable UTC Set Time, reboot. **Camera**: USB controls and JPEG capture on the left; CAMERA_LED PWM, four USB power switches, camera selection and manual exposure/focus. Select **Resolution**, choose the MJPG size, then press Enter to apply it to the selected USB camera (Esc cancels). The OBC saves the verified size and selects the matching frame rate. The initial resolution is 1920x1080. Choose **Frame rate (fps)** and press Enter to send a rate-only `uvc_cfg` request for that camera. The row initially shows 60 (default) and displays the verified rate after a configuration reply. With the HD USB Camera (05a3:4689), select **Capture JPEG** directly to capture at 1920x1080 and 60 fps. A saved resolution takes precedence. Under **Settings**, edit **Exposure** and **Focus**, then select **Apply settings** to send them to that camera. MIPI controls and PNG capture on the right; two boards with four sensors each. Select the board and sensor, turn Power (selected) ON and press Capture PNG. The original RAW is retained. Capture status and saved paths appear below the controls. |
 | EXP | **Overview**: rails, heaters, IR, burn wire, MCU reset. **Pump U11** (single pump): set/read type, detect, init, frequency, voltage, enable. **Pump U15** (four-channel): detect, init, channel, shared frequency, per-channel voltage, enable. **Flow sensors**: F1/F2 status and settings. **Motor**: MOTOR rail, DRV8910, per-motor mode, max speed, PWM, optical MIN/MAX mapping and polarity; separate MANUAL and OPERATION command panels. **Delivery**: hardware mapping and the B1–B3 sequence. **Collect**: valve and pump mapping, auto-stop and collection status. **IR LEDs**: output status and limits, select channel, stage duty and PWM limits, queue configuration, read status, on/off. **IR Camera**: configure either EXP MLX9064x camera, enable its I2C buffer, detect/init/capture, inspect the PSRAM object ID, automatically display the full-frame maximum and its coordinates after capture, and request fresh point/window temperatures using center X/Y and delta. **IR Temp**: temperature monitor and heater control. **Burn wire**: runtime and both wire status cards, separate controls per wire, Set config, Read status, and a timed Burn request confirmation. **Heater**: manual limits/duty, PID profile configuration, auto start/stop/resume and profile status. **Sensor**: BME688 and IMU settings. |
 | PDU | Mode, flags, VOUT/+12/+5_TRANS/+5 rails, faults, events; VOUT/TRANS enable, setpoint, fault clear, PDU reset |
 | LOG | Every command, refusal and fault, newest last |
@@ -127,10 +124,10 @@ Step-by-step procedures (simulation, rig, running on the board, cross-build with
 
 ## Update Housekeeping: AUTO / MANUAL
 
-In SYSTEM → Housekeeping Control, `k/j` select the row and `h/l` (or `Enter`) switch **AUTO** and **MANUAL**.
+In SYSTEM → Overview → Housekeeping Control, select **Mode** with ↑/↓ and press Enter to toggle **[AUTO]** and **[MANUAL]**.
 
-* **CONTROL ONLY** (live default): no automatic reads. Only commands selected by the operator are sent; the UPDATE button is disabled.
-* **AUTO** (`--poll`): one round of read-only commands every poll interval (CFG, 2 s by default).
+* **CONTROL ONLY** (`--control-only`): no automatic reads. Only commands selected by the operator are sent; the UPDATE button is disabled.
+* **AUTO** (default, or `--poll`): one round of read-only commands every poll interval (CFG, 2 s by default).
 * **MANUAL**: nothing is polled. `UPDATE` (select it and press `Enter`, or press `u` on any tab) sends one round
   (14 commands on the console, 13 on RS-422), waits for all replies, then shows `last HH:MM:SS  N/M replies OK  X ms`
   and writes one line to LOG. The raw TC/TM of each command is in the CFG command history. Use it to test commands
@@ -547,3 +544,33 @@ for Start/Stop, `fld_cfg` for results and phase, and `fld_stat` for normal
 fluidic readback. FSW handles CAN as
 primary and CSP/KISS over RS-485 as backup. Simulation does not actuate or
 simulate the Collect sequence.
+
+### SYSTEM → Experiment
+
+On SYSTEM, → or `.` moves through Overview → Delivery → Collect → Overview.
+Use ← or `,` to move back. Configure the pumps,
+valves, flow sensor, motor limits and driver on EXP first. Motor 1 must be in OPERATION
+with a valid reference at HOME. Power the LEV FPGA on OBC and select phase correction,
+points per segment and frame interval. The SYSTEM plan uses those LEV settings.
+
+Within Experiment, use ↑/↓ to select a field and Enter to edit.
+Select **LEV starting Position (X Y Z:mm)** or **LEV ending Position (X Y Z:mm)** and press Enter.
+In the dialog, enter X, Y and Z in separate columns, with up to one decimal place.
+Use Tab or ←/→ to change columns, Enter to save all three coordinates and Esc to cancel.
+Collect takes its starting position from the last completed Delivery.
+Press Enter on either RBA Point to edit the Z distance from HOME in mm (up to 16.15),
+or on Collect Time to edit milliseconds. Enter saves the value and Esc cancels.
+For Delivery, it locates the dispensing tip at the start; for Collect, it locates the tip
+at the end. Choose Start and press Enter again to confirm. The OBC sequences the run
+independently of the terminal. Status shows the run ID, phase, elapsed time, fault and
+age of the last report. Press `r` to refresh. Motion completion and fluid state come from
+hardware telemetry. Confirm droplet presence visually where required.
+
+Delivery goes to the dispensing point, holds the static trap, runs B1–B3, homes RBA
+and moves the trap to the destination. Collect inherits that confirmed destination,
+positions RBA at the collection end, moves and holds the trap there, then starts suction.
+**Collect Time (0 = Unlimited / ms)** starts at the first confirmed COLLECTING report.
+For 1–86400000 ms, the OBC stops suction at the deadline, verifies STANDBY and homes RBA.
+Zero disables the OBC deadline. Set EXP → Collect → Auto-stop after to 0 as well
+for continuous suction. The OBC monitors Collect until operator Stop or a fault. Stop cancels the remaining steps and leaves recovery or
+homing to the operator. After an OBC FSW restart a new Delivery must establish a handoff.

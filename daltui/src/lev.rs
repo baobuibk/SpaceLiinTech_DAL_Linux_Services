@@ -96,6 +96,7 @@ pub fn parse_mm(text: &str) -> Option<i64> {
 }
 
 impl Lev {
+    pub fn experiment_timing(&self) -> (u8,u16,u16) { (self.use_cal as u8,self.points_per_segment,self.interval_ms) }
     pub fn static_position_mm(&self) -> [String; 3] {
         self.experiment_points[0].map(|v| millimetres(i32::from(v)))
     }

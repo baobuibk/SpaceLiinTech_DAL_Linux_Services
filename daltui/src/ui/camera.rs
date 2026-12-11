@@ -46,8 +46,11 @@ fn draw_side(
     let mut controls = Vec::new();
     let mut cursor_row = 0;
     for i in range.clone() {
-        if ctrls[i].id == "obc.usb_exposure" {
-            controls.push(Line::from(Span::styled(" UVC params", dim())));
+        let group = ctrls[i].group;
+        if range.start == 0 && (i == range.start || group != ctrls[i - 1].group) {
+            let header = format!("─ {group} ");
+            let remaining = usize::from(parts[0].width).saturating_sub(header.chars().count());
+            controls.push(Line::styled(header + &"─".repeat(remaining), dim()));
         }
         if i == selected {
             cursor_row = controls.len();

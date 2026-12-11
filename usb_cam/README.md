@@ -40,9 +40,20 @@ Exposure uses units of 100 µs (157 = 15.7 ms). Focus is an absolute lens
 position (1–1023). The tool selects the manual modes, sets both controls,
 reads the values back, and saves the profile for subsequent captures.
 
-### Arducam MJPG modes
+### USB camera MJPG modes
 
-The default capture mode is 1920×1080 at 30 fps. The 3264×2448 and
+The default resolution is 1920×1080. At this resolution the HD USB Camera
+with USB ID `05a3:4689` uses 60 fps on any mux port. Capture JPEG works with an empty profile directory. A configuration GET verifies the effective mode even before the first SET. The tool selects the rate
+from the attached camera's USB ID when it loads an existing 1080p port profile.
+For this camera at 1080p60, each capture discards one frame after starting
+the stream because the first frame can contain a duplicated 32-byte JPEG
+header. The tool takes the next frame from the same stream (one frame period
+is approximately 16.7 ms).
+A saved resolution takes precedence over the default. Capture sets MJPG size
+and frame rate on the streaming device handle and checks the JPEG header
+dimensions before publishing the file.
+
+For the reference Arducam, the 3264×2448 and
 2592×1944 modes use 15 fps. The 1920×1080, 1600×1200, 1280×720,
 800×600 and 640×480 modes use 30 fps. Setting a new resolution selects
 its corresponding frame rate. An explicit incompatible size/rate pair

@@ -25,6 +25,7 @@
 #include "utils/error.h"
 #include "services/hk_service.h"
 #include "services/bee_dal_tmtc_service.h"
+#include "services/system_experiment.h"
 #include "services/flight_console_service.h"
 #include "services/gui_state.h"
 #include "services/gui_hw.h"
@@ -183,6 +184,7 @@ static void shutdown_services(void)
     printf("[MAIN] Shutting down services...\n");
     printf("============================================\n");
 
+    system_experiment_shutdown();
     exp_data_service_stop();
     exp_csp_service_stop();
     obc_hk_collector_stop();

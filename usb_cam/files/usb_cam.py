@@ -20,6 +20,7 @@ LEDS = Path("/sys/class/leds")
 USB = Path("/sys/bus/usb/devices")
 VIDEO = Path("/sys/class/video4linux")
 DEFAULT_CONFIG = None  # Replaced with usb-cam.json by the Yocto build.
+DEFAULT_SIZE = (1920, 1080)  # Also supports older camera maps without default_resolution.
 PROFILE_DIR = Path(os.environ.get("DAL_UVC_PROFILE_DIR", "/var/lib/dal/uvc"))
 UVC_FIELDS = ((0, 4, 8), (1, 8, 2), (2, 10, 2), (3, 12, 4),
               (4, 16, 1), (5, 17, 4), (6, 21, 2), (7, 23, 1),
@@ -30,6 +31,7 @@ MJPG_FPS = {
     (3264, 2448): 15, (2592, 1944): 15, (1920, 1080): 30, (1600, 1200): 30,
     (1280, 720): 30, (800, 600): 30, (640, 480): 30,
 }
+HD_USB_1080P = (1920, 1080)
 # Profile bit, byte format, offset, name, minimum and maximum from usbcam_info.txt.
 CONTROL_RANGES = (
     (5, "<I", 17, "exposure_time", 1, 5000),
@@ -40,6 +42,14 @@ CONTROL_RANGES = (
 )
 
 UVC_MASK = (1 << len(UVC_FIELDS)) - 1
+
+
+def camera_rates(route):
+    usb = USB / route
+    if ((usb / "idVendor").read_text().strip().lower() == "05a3"
+            and (usb / "idProduct").read_text().strip().lower() == "4689"):
+        return {**MJPG_FPS, HD_USB_1080P: 60}
+    return MJPG_FPS
 
 
 def uvc_decode(blob):
@@ -79,7 +89,7 @@ def validate_controls(blob, mask):
                 raise ValueError(f"{name} must be between {minimum} and {maximum}")
 
 
-def mode_profile(blob, width=1920, height=1080):
+def mode_profile(blob, width=DEFAULT_SIZE[0], height=DEFAULT_SIZE[1], *, rates=MJPG_FPS):
     """Fill any unspecified image-mode fields and validate the effective MJPG tuple."""
     normalized = bytearray(blob)
     mask = uvc_decode(blob)
@@ -87,12 +97,12 @@ def mode_profile(blob, width=1920, height=1080):
         width, = struct.unpack_from("<H", blob, 8)
     if mask & 4:
         height, = struct.unpack_from("<H", blob, 10)
-    rate = MJPG_FPS.get((width, height))
+    rate = rates.get((width, height))
     if rate is None:
-        raise ValueError(f"Unsupported Arducam MJPG size {width}x{height}")
+        raise ValueError(f"Unsupported MJPG size {width}x{height}")
     num, den = struct.unpack_from("<HH", blob, 12)
     if mask & 8 and num != rate * den:
-        raise ValueError(f"Arducam MJPG {width}x{height} requires {rate} fps")
+        raise ValueError(f"MJPG {width}x{height} requires {rate} fps")
     struct.pack_into("<H4sHHHH", normalized, 2, mask | 15, b"MJPG", width, height, rate, 1)
     return normalized
 
@@ -108,14 +118,22 @@ def read_fps(device):
     return num, den
 
 
-def uvc_profile(camera):
+def uvc_profile(camera, rates=MJPG_FPS):
     path = PROFILE_DIR / f"camera{camera}.bin"
     if not path.exists():
         return None
     blob = path.read_bytes()
-    uvc_decode(blob)
+    mask = uvc_decode(blob)
     if blob[0] != camera:
         raise ValueError("camera profile ID mismatch")
+    # Profiles belong to a mux port. A prior release or camera may have saved
+    # the other 1080p rate. Re-select it from the attached device on load.
+    width, height, num, den = struct.unpack_from("<HHHH", blob, 8)
+    if (mask & 14 == 14 and (width, height) == HD_USB_1080P
+            and num in (30 * den, 60 * den)):
+        blob = bytearray(blob)
+        struct.pack_into("<HH", blob, 12, rates[HD_USB_1080P], 1)
+        blob = bytes(blob)
     return blob
 
 
@@ -181,12 +199,12 @@ def manual_control_names(device, mask):
     return resolved, auto
 
 
-def uvc_apply(device, blob):
+def uvc_apply(device, blob, default_size=DEFAULT_SIZE, *, rates=MJPG_FPS):
     """Apply only selected fields; v4l2-ctl fails on unsupported controls."""
     mask = uvc_decode(blob)
     validate_controls(blob, mask)
     if mask & 15:
-        blob = mode_profile(blob)
+        blob = mode_profile(blob, *default_size, rates=rates)
         width, height, num, den = struct.unpack_from("<HHHH", blob, 8)
         configure_format(device, width, height)
         run("v4l2-ctl", "-d", device, f"--set-parm={num / den:g}")
@@ -316,9 +334,12 @@ def find_camera(route):
     return matches[0] if matches else None
 
 
+def mjpg_format(width, height):
+    return f"--set-fmt-video=width={width},height={height},pixelformat=MJPG"
+
+
 def configure_format(device, width, height):
-    run("v4l2-ctl", "-d", device,
-        f"--set-fmt-video=width={width},height={height},pixelformat=MJPG")
+    run("v4l2-ctl", "-d", device, mjpg_format(width, height))
     actual = run("v4l2-ctl", "-d", device, "--get-fmt-video")
     dimensions = re.search(r"Width/Height\s*:\s*(\d+)\s*/\s*(\d+)", actual)
     if ("'MJPG'" not in actual or not dimensions
@@ -326,19 +347,48 @@ def configure_format(device, width, height):
         raise RuntimeError("Camera did not accept the requested MJPG size:\n" + actual)
 
 
-def capture(device, output, width, height, timeout, profile=None):
-    effective = mode_profile(profile or bytes([1, 1]) + bytes(30), width, height)
-    uvc_apply(device, effective)
+def jpeg_size(data):
+    """Read SOF dimensions from the JPEG header, skipping length-delimited metadata."""
+    offset = 2
+    size = None
+    while data.startswith(b"\xff\xd8") and data[offset:offset + 1] == b"\xff":
+        while data[offset:offset + 1] == b"\xff":  # Optional marker fill bytes
+            offset += 1
+        if offset + 3 > len(data):
+            break
+        marker = data[offset]
+        length, = struct.unpack_from(">H", data, offset + 1)
+        end = offset + 1 + length
+        if length < 2 or end > len(data):
+            break
+        if marker in (0xc0, 0xc1, 0xc2) and length >= 8:  # MJPG frame header
+            height, width = struct.unpack_from(">HH", data, offset + 4)
+            size = width, height
+        if marker == 0xda:  # Start of scan, followed by compressed image data
+            if size and data.find(b"\xff\xd9", end) >= 0:
+                return size
+            break
+        offset = end
+    raise RuntimeError("Capture did not produce a complete MJPG JPEG frame")
+
+
+def capture(device, output, width, height, timeout, profile=None, *, rates=MJPG_FPS):
+    effective = mode_profile(profile or bytes([1, 1]) + bytes(30), width, height, rates=rates)
+    uvc_apply(device, effective, rates=rates)
     uvc_readback(device, effective[0], effective, single_frame=True)
     fd, name = tempfile.mkstemp(prefix=".usb-cam-", dir=output.parent)
     os.close(fd)
     temporary = Path(name)
     try:
-        run("v4l2-ctl", "-d", device, "--stream-mmap", "--stream-count=1",
-            f"--stream-to={temporary}", timeout=timeout)
-        data = temporary.read_bytes()
-        if not data.startswith(b"\xff\xd8") or b"\xff\xd9" not in data[2:]:
-            raise RuntimeError("Capture did not produce a complete JPEG frame")
+        width, height, fps, _ = struct.unpack_from("<HHHH", effective, 8)
+        # Only 05a3:4689 selects 1080p60 in camera_rates(). Its first MJPG
+        # buffer can contain a duplicated header; keep the next frame instead.
+        skip = ["--stream-skip=1"] if (width, height) == HD_USB_1080P and fps == 60 else []
+        run("v4l2-ctl", "-d", device, mjpg_format(width, height), f"--set-parm={fps}",
+            "--stream-mmap", *skip, "--stream-count=1", f"--stream-to={temporary}", timeout=timeout)
+        actual = jpeg_size(temporary.read_bytes())
+        if actual != (width, height):
+            raise RuntimeError(f"JPEG is {actual[0]}x{actual[1]}, expected {width}x{height}")
         # Publish without overwriting an existing file, even if created during capture.
         os.link(temporary, output)
     finally:
@@ -379,11 +429,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("camera", type=int, choices=range(1, 5))
     parser.add_argument("--self-test", action="store_true", help="wait for camera access and restore routing and power after capture")
-    parser.add_argument("--uvc-get", action="store_true", help="return current saved 32-byte configuration as hex")
+    parser.add_argument("--uvc-get", action="store_true", help="return verified effective 32-byte configuration as hex")
     parser.add_argument("--uvc-set", metavar="HEX", help="apply and save a 32-byte configuration")
     parser.add_argument("-o", "--output", type=Path)
-    parser.add_argument("--width", type=positive, default=1920)
-    parser.add_argument("--height", type=positive, default=1080)
+    parser.add_argument("--width", type=positive)
+    parser.add_argument("--height", type=positive)
     parser.add_argument("--timeout", type=positive, default=15)
     parser.add_argument("--list-formats", action="store_true",
                         help="select/power the camera and list supported formats")
@@ -398,8 +448,6 @@ def main():
             raise ValueError("UVC configuration must be hex") from exc
         requested_mask = uvc_decode(requested)
         validate_controls(requested, requested_mask)
-        if requested_mask & 6 == 6:
-            mode_profile(requested)
         if requested[0] != args.camera:
             raise ValueError("UVC camera ID mismatch")
     else:
@@ -408,6 +456,10 @@ def main():
               else DEFAULT_CONFIG if DEFAULT_CONFIG is not None
               else json.loads(local_config.read_text()))
     (sel0, sel1), route = selection(config, args.camera)
+    default_size = config.get("default_resolution", DEFAULT_SIZE)
+    if (not isinstance(default_size, (tuple, list)) or len(default_size) != 2
+            or any(type(v) is not int for v in default_size) or tuple(default_size) not in MJPG_FPS):
+        raise ValueError("default_resolution must be a supported MJPG [width, height]")
     if os.geteuid() != 0:
         raise RuntimeError("Run as root")
     if not shutil.which("v4l2-ctl"):
@@ -439,10 +491,15 @@ def main():
         device = wait_for(lambda: find_camera(route), args.timeout,
                           f"No UVC camera on {route}; check lsusb/dmesg and switch map")
         require_switch_enabled()
+        if args.list_formats and not (args.uvc_set or args.uvc_get):
+            print(f"Camera {args.camera}: SEL0={sel0}, SEL1={sel1}, {device}", flush=True)
+            print(run("v4l2-ctl", "-d", device, "--list-formats-ext"))
+            return
+        rates = camera_rates(route)
+        saved = uvc_profile(args.camera, rates) or bytes([args.camera, 1]) + bytes(30)
         if args.uvc_set:
-            previous = uvc_profile(args.camera)
-            combined = uvc_merge(previous, requested)
-            combined = uvc_apply(device, combined)
+            combined = uvc_merge(saved, requested)
+            combined = uvc_apply(device, combined, default_size, rates=rates)
             verified = uvc_readback(device, args.camera, combined)
             mask_requested = int.from_bytes(requested[2:4], "little")
             for bit, offset in ((4, 16), (7, 23)):
@@ -451,20 +508,13 @@ def main():
             uvc_save(verified)
             print(verified.hex())
         elif args.uvc_get:
-            saved = uvc_profile(args.camera)
-            if saved is None:
-                saved = bytes([args.camera, 1]) + bytes(30)
-            if saved[2] or saved[3]:
-                saved = uvc_apply(device, saved)
-                saved = uvc_readback(device, args.camera, saved)
-            print(saved.hex())
-        elif args.list_formats:
-            print(f"Camera {args.camera}: SEL0={sel0}, SEL1={sel1}, {device}", flush=True)
-            print(run("v4l2-ctl", "-d", device, "--list-formats-ext"))
+            effective = mode_profile(saved, *default_size, rates=rates)
+            uvc_apply(device, effective, rates=rates)
+            print(uvc_readback(device, args.camera, effective).hex())
         else:
             print(f"Camera {args.camera}: SEL0={sel0}, SEL1={sel1}, {device}", flush=True)
-            saved = uvc_profile(args.camera)
-            capture(device, output, args.width, args.height, args.timeout, saved)
+            capture(device, output, args.width or default_size[0], args.height or default_size[1],
+                    args.timeout, saved, rates=rates)
             print(f"Saved {output} ({output.stat().st_size} bytes)")
 
 

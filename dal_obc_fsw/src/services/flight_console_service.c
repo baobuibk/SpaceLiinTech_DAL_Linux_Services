@@ -607,6 +607,21 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         if ((action && strcasecmp(action,"get")) || token(&save)) return -1;
         *type=2;*addr=0x00;
     }
+    else if ((!strcmp(cmd,"exp_cfg") || !strcmp(cmd,"exp_ctl")) && save &&
+             !strncmp(save+strspn(save," \t"),"system",6) &&
+             isspace((unsigned char)save[strspn(save," \t")+6])) {
+        token(&save);
+        char *hex=token(&save);
+        *type=2; *addr=!strcmp(cmd,"exp_cfg") ? 1 : 2;
+        *length=*addr==1 ? 32 : 8;
+        if (!hex || strlen(hex)!=2u * *length || token(&save)) return -1;
+        for (unsigned i=0;i<*length;++i) {
+            if (!isxdigit((unsigned char)hex[2*i]) || !isxdigit((unsigned char)hex[2*i+1])) return -1;
+            char pair[3]={hex[2*i],hex[2*i+1],0};
+            payload[i]=(uint8_t)strtoul(pair,NULL,16);
+        }
+        return payload[0]==3 || payload[0]==4 ? 0 : -1;
+    }
     else if (!strcmp(cmd,"exp_ctl")) {
         char *action=token(&save), *selection=NULL;
         if (!action) return -1;
@@ -1062,11 +1077,11 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
 
     }
 
-    else if (type==1 && addr==0x10 && reply->length==32) {
+    else if (type==1 && addr==0x10 && reply->length==32 && reply->payload[0]==1) {
         const uint8_t *p=reply->payload;
-        uint16_t mask=(uint16_t)p[2]|((uint16_t)p[3]<<8);
-        append(info,sizeof(info),&used,"camera=%u mask=0x%03x",p[0],mask);
-        if (mask&1) append(info,sizeof(info),&used," format=%.4s",(const char *)p+4);
+        uint16_t mask=(uint16_t)p[4]|((uint16_t)p[5]<<8);
+        append(info,sizeof(info),&used,"camera=%u mask=0x%03x",p[1],mask);
+        if (mask&1) append(info,sizeof(info),&used," format=MJPG");
         if (mask&6) append(info,sizeof(info),&used," resolution=%ux%u",
                            (unsigned)p[8]|((unsigned)p[9]<<8),(unsigned)p[10]|((unsigned)p[11]<<8));
         if (mask&8) append(info,sizeof(info),&used," fps=%u/%u",
@@ -1176,7 +1191,16 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
         append(info,sizeof(info),&used,"Delivery=%s",dose[p>>5]);
     }
     else if (((type==1 && addr==0x16) || (type==2 && addr==0x01)) && reply->length==32) {
-        if (type==2 && reply->payload[0]==1 && reply->payload[1]==1 && reply->payload[2]>=1 && reply->payload[2]<=3) {
+        if (type==2 && (reply->payload[0]==3 || reply->payload[0]==4)) {
+            const uint8_t *p=reply->payload;
+            if (p[2]==3) {
+                size_t offset=8;
+                uint32_t id=bee_dal_get_u32(p,&offset);
+                uint32_t elapsed=bee_dal_get_u32(p,&offset);
+                append(info,sizeof(info),&used,"System experiment object=%u state=%u phase=%u error=%u run=%u elapsed_ms=%u",
+                       p[7],p[3],p[4],p[5],id,elapsed);
+            } else append(info,sizeof(info),&used,"System experiment plan object=%u",p[0]);
+        } else if (type==2 && reply->payload[0]==1 && reply->payload[1]==1 && reply->payload[2]>=1 && reply->payload[2]<=3) {
             const uint8_t *p=reply->payload;
             if (p[2]==3) {
                 size_t off=13;
@@ -1388,11 +1412,13 @@ static void handle_client(int fd)
                            "exp_cfg delivery get|status|set <v1 v2 p1 p2 flow Hz Vpp prime drop delivery timeout delay [p4]>\n"
                            "exp_ctl delivery start <1|2|3|all> | exp_ctl delivery stop\n"
                            "exp_stat [get] (Delivery summary)\n"
+                           "exp_cfg system <32-byte hex record> | exp_ctl system <8-byte hex record>\n"
                            "fld_ctl pump <u11|u15> on|off|frequency <Hz>|voltage [channel] <Vpp>\n"
                            "fld_stat [get] (valves and U11/U15 pump actuator state)\n"
                            "rba_cfg get | rba_cfg set <0|1> <max_speed_sps|drive_pct|pwm_freq_hz|mode|burn_time_ms> <value>\n"
                            "rba_ctl burn_arm|burn_fire <0|1> | rba_ctl burn_abort\n"
                            "rba_ctl init|disable|clear_faults|move|move_limits <0|1> <steps> [speed]|goto <0|1> <position> [speed]|jog <0|1> <cw|ccw> [speed]|home <0|1>|stop <0|1|all>|stop_hold <0|1>\n"
+                           "uvc_cfg usb <1-4> set format MJPG resolution <width>x<height> (selects the camera mode's frame rate)\n"
                            "uvc_cfg get | uvc_stat (native empty GET)\n"
                            "rba_stat [get] (both motors and four optical limits)\n"
                            "tm_get\n"

@@ -116,7 +116,7 @@ unsigned dose_wire_cfg(const uint8_t p[32], uint8_t out[32])
     return 0;
 }
 
-unsigned dose_wire_ctl(const uint8_t p[8])
+unsigned dose_wire_ctl(const uint8_t p[8], uint32_t *run_id)
 {
     if (memcmp(p+4,(uint8_t[4]){0},4)) return BEE_DAL_ERR_DATA;
     const char *cmd;
@@ -134,5 +134,6 @@ unsigned dose_wire_ctl(const uint8_t p[8])
     char delimiter;
     if (!queued || sscanf(queued,"QUEUED dose id=%u%c",&ticket,&delimiter) != 2 ||
         !ticket || delimiter != ';') return BEE_DAL_ERR_DATA;
+    if (run_id) *run_id=ticket;
     return 0;
 }

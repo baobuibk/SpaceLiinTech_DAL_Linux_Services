@@ -1,6 +1,7 @@
 """UVC profile PWM is applied during capture through both command transports."""
 import json
 import pathlib
+import struct
 import time
 import unittest
 
@@ -44,6 +45,7 @@ class UvcPwm(unittest.TestCase):
             "path = root / f'camera{camera}.bin'\n"
             "if sys.argv[2] == '--uvc-set':\n"
             "    data = bytes.fromhex(sys.argv[3])\n"
+            "    if root.joinpath('wrong_size').exists(): data = data[:8] + bytes(4) + data[12:]\n"
             "    path.write_bytes(data)\n"
             "    print(data.hex())\n"
             "elif sys.argv[2] == '--uvc-get':\n"
@@ -62,6 +64,23 @@ class UvcPwm(unittest.TestCase):
                               "DAL_TEST_PWM_OBSERVED": str(observed),
                               "DAL_USB_CAM_TOOL": str(tool)})
         with fsw:
+            mode = bytearray(32)
+            mode[:8] = bytes((1, 4, 0, 1, 7, 0, 1, 0))
+            struct.pack_into("<HH", mode, 8, 3264, 2448)
+            setting = ("--json", "uvc_cfg", "usb", "4", "set", "format", "MJPG", "resolution", "3264x2448")
+            result = json.loads(fsw.console.run(*setting))
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(bytes.fromhex(result["payload_hex"]), mode)
+            self.assertEqual(fsw.link.txrx(1, 0x10, bytes(mode)).expect_ack(1, 0x10, 32), mode)
+            self.assertEqual((profile / "camera4.bin").read_bytes()[:12], bytes((4, 1, 7, 0)) + b"MJPG" + mode[8:12])
+            rate = fsw.console.run("uvc_cfg", "usb", "4", "set", "fps", "60")
+            self.assertIn("camera=4 mask=0x008 fps=60/1", rate)
+            (profile / "wrong_size").touch()
+            self.assertFalse(json.loads(fsw.console.run(*setting))["ok"])
+            size_only = json.loads(fsw.console.run("--json", "uvc_cfg", "usb", "4", "set",
+                                                   "resolution", "3264x2448"))
+            self.assertFalse(size_only["ok"])
+            (profile / "wrong_size").unlink()
             wire = bytearray(32)
             wire[:6] = bytes((1, 3, 0, 1, 0xb0, 1))
             wire[16] = 1

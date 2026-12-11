@@ -147,6 +147,7 @@ class CameraTests(unittest.TestCase):
 
     def test_camera_map_matches_switch_truth_table(self):
         config = json.loads((SOURCE.parent / "usb-cam.json").read_text())
+        self.assertEqual(config["default_resolution"], [1920, 1080])
         for camera, bits in enumerate(((0, 0), (1, 0), (0, 1), (1, 1)), 1):
             with self.subTest(camera=camera):
                 self.assertEqual(cam.selection(config, camera),
@@ -218,6 +219,36 @@ class CameraTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     cam.uvc_readback("video", 1, wanted)
 
+    def test_hd_usb_1080p_reuses_legacy_profile_and_requests_60_on_both_handles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            route = root / "1-3"
+            route.mkdir()
+            (route / "idVendor").write_text("05a3\n")
+            (route / "idProduct").write_text("4689\n")
+            legacy = cam.mode_profile(bytes((3, 1, 0, 16)) + bytes(27) + bytes((10,)))
+            with patch.object(cam, "USB", root), patch.object(cam, "PROFILE_DIR", root):
+                cam.uvc_save(legacy)
+                rates = cam.camera_rates("1-3")
+                saved = cam.uvc_profile(3, rates)
+                self.assertEqual(saved[31], 10)
+                self.assertEqual(struct.unpack_from("<HH", saved, 12), (60, 1))
+                with self.assertRaisesRegex(ValueError, "requires 60"):
+                    cam.uvc_apply("video", cam.uvc_merge(saved, legacy), rates=rates)
+                with patch.object(cam, "configure_format"), patch.object(cam, "run") as run:
+                    run.side_effect = ["", "Width/Height : 1920/1080\nPixel Format : 'MJPG'",
+                                       "Frames per second: 60.000 (60/1)", ""]
+                    # The mock streaming process leaves the temporary file empty.
+                    with self.assertRaisesRegex(RuntimeError, "JPEG"):
+                        cam.capture("video", root / "shot.jpg", 1920, 1080, 15, saved, rates=rates)
+                    self.assertIn("--set-parm=60", run.call_args_list[0].args)
+                    self.assertIn("--set-parm=60", run.call_args_list[-1].args)
+                    self.assertIn("--stream-skip=1", run.call_args_list[-1].args)
+                    self.assertIn("--stream-count=1", run.call_args_list[-1].args)
+                cam.uvc_save(saved)
+                (route / "idProduct").write_text("0001\n")
+                self.assertEqual(cam.uvc_profile(3, cam.camera_rates("1-3")), legacy)
+
     def test_control_bounds_reject_before_hardware(self):
         for bit, fmt, offset, name, minimum, maximum in cam.CONTROL_RANGES:
             blob = bytearray(32)
@@ -243,16 +274,28 @@ class CameraTests(unittest.TestCase):
             root = Path(directory)
             output = root / "capture.jpg"
 
+            def frame(width, height):
+                sof = b"\xff\xc0\x00\x0b\x08" + struct.pack(">HH", height, width) + b"\x01\x01\x11\x00"
+                return b"\xff\xd8" + sof + b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x1f\xff\xd9"
+
+            expected = (1920, 1080)
+            emitted = expected
+            rates = cam.MJPG_FPS
+
             def stream(*args, **kwargs):
-                if args[-1] == "--set-parm=30":
+                if args[-1].startswith("--set-parm="):
                     return ""
                 if args[-1] == "--get-parm":
                     return "Frames per second: 60.000 (60/1)"
                 if args[-1] == "--get-fmt-video":
-                    return "Width/Height : 1920/1080\nPixel Format : 'MJPG'"
+                    return f"Width/Height : {expected[0]}/{expected[1]}\nPixel Format : 'MJPG'"
                 path = next(x.split("=", 1)[1] for x in args
                             if x.startswith("--stream-to="))
-                Path(path).write_bytes(b"\xff\xd8test\xff\xd9")
+                self.assertIn(cam.mjpg_format(*expected), args)
+                self.assertIn(f"--set-parm={rates[expected]}", args)
+                self.assertEqual("--stream-skip=1" in args, rates[expected] == 60)
+                self.assertIn("--stream-count=1", args)
+                Path(path).write_bytes(frame(*emitted))
                 return ""
 
             with patch.object(cam, "configure_format"), patch.object(cam, "run", stream):
@@ -260,10 +303,22 @@ class CameraTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "camera reports 60/1"):
                     cam.uvc_readback("/dev/video2", 1, profile)
                 cam.capture("/dev/video2", output, 1920, 1080, 1)
-                self.assertEqual(output.read_bytes(), b"\xff\xd8test\xff\xd9")
+                self.assertEqual(output.read_bytes(), frame(*expected))
                 with self.assertRaises(FileExistsError):
                     cam.capture("/dev/video2", output, 1920, 1080, 1)
-                self.assertEqual(output.read_bytes(), b"\xff\xd8test\xff\xd9")
+                self.assertEqual(output.read_bytes(), frame(*expected))
+                rates = {**cam.MJPG_FPS, (1920, 1080): 60}
+                fresh = root / "first-hd.jpg"
+                cam.capture("video", fresh, *cam.DEFAULT_SIZE, 1, rates=rates)
+                self.assertEqual(fresh.read_bytes(), frame(*expected))
+                expected = (3264, 2448)
+                updated = cam.mode_profile(bytes([2, 1]) + bytes(30), *expected)
+                with self.assertRaisesRegex(RuntimeError, "JPEG is 1920x1080, expected 3264x2448"):
+                    cam.capture("video", root / "wrong.jpg", 1920, 1080, 1, updated)
+                self.assertFalse((root / "wrong.jpg").exists())
+                emitted = expected
+                cam.capture("video", root / "large.jpg", 1920, 1080, 1, updated)
+                self.assertEqual(cam.jpeg_size((root / "large.jpg").read_bytes()), expected)
             with patch.object(cam, "configure_format"), patch.object(
                     cam, "run", side_effect=subprocess.TimeoutExpired("v4l2-ctl", 1)):
                 with self.assertRaises(subprocess.TimeoutExpired):

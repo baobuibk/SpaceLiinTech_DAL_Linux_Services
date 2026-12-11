@@ -1,5 +1,6 @@
 #include "dal_storage.h"
 #include "services/dose_wire.h"
+#include "services/system_experiment.h"
 #include "thermal_wire.h"
 /* src/services/bee_dal_tmtc_service.c */
 #include "services/bee_dal_tmtc_service.h"
@@ -675,7 +676,7 @@ static void handle_delivery_ctl(const bee_dal_tc_frame_t *f)
     if (f->length!=8) {send_err(BEE_DAL_ERR_TC_INVALID);return;}
     if (f->payload[1]!=1) {send_err(BEE_DAL_ERR_DATA);return;}
     if (f->payload[0]==1) {
-        unsigned err=dose_wire_ctl(f->payload);
+        unsigned err=dose_wire_ctl(f->payload,NULL);
         if (err) send_err(err); else send_ack_uptime(f);
         return;
     }
@@ -997,7 +998,7 @@ static void handle_rba_ctl(const bee_dal_tc_frame_t *f)
             uint8_t limits[3];
             unsigned err = rba_config_read(motor, settings, limits);
             if (err) { send_err(err); return; }
-            if (settings[3] != 1 || !limits[1] || !limits[2] ||
+            if (settings[3] != 1 || (system_experiment_internal() && !limits[0]) || !limits[1] || !limits[2] ||
                 (limits[1]&0x7f) == (limits[2]&0x7f)) {
                 send_err(BEE_DAL_ERR_DATA); return;
             }
@@ -1058,6 +1059,7 @@ static void handle_rba_ctl(const bee_dal_tc_frame_t *f)
     if (!line || sscanf(line,"%*s request=%lu position=%ld",&id,&position)!=2 ||
         id==0 || id>UINT32_MAX || position<INT32_MIN || position>INT32_MAX ||
         code>=3) {send_err(BEE_DAL_ERR_DATA);return;}
+    if (g_local_reply) g_local_reply->motor_ticket=(uint32_t)id;
     send_ack_uptime(f);
 }
 
@@ -1107,7 +1109,7 @@ static void handle_rba_stat(const bee_dal_tc_frame_t *f)
     uint8_t cached[16];
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    if (now.tv_sec >= rba_live_status_until && exp_csp_icd_status(2, cached, sizeof(cached)) == 0) {
+    if (!system_experiment_internal() && now.tv_sec >= rba_live_status_until && exp_csp_icd_status(2, cached, sizeof(cached)) == 0) {
         if ((cached[0]&0xc0u) || !rba_burn_bits_valid(cached) || (cached[1]&~cached[2]&15u) || cached[4]>5 ||
             cached[5]>5 || cached[14]>200 || cached[15]>200) {
             send_err(BEE_DAL_ERR_DATA);return;
@@ -1333,6 +1335,13 @@ static void handle_uvc_cfg(const bee_dal_tc_frame_t *f)
     }
     if (reply[0] != camera || reply[1] != 1) { send_err(BEE_DAL_ERR_DATA); return; }
     if ((reply[2]&1) && memcmp(reply+4,"MJPG",4)) { send_err(BEE_DAL_ERR_DATA); return; }
+    /* A resolution SET succeeds only for the MJPG dimensions the helper verified. */
+    if ((reply[2] & mask & 7u) != (mask & 7u) ||
+        ((mask & 2u) && memcmp(reply + 8, p + 8, 2) != 0) ||
+        ((mask & 4u) && memcmp(reply + 10, p + 10, 2) != 0)) {
+        send_err(BEE_DAL_ERR_DATA);
+        return;
+    }
     reply[4]=reply[2]; reply[5]=reply[3]; reply[6]=reply[4]&1; reply[7]=0;
     reply[0]=1; reply[1]=camera; reply[2]=0; reply[3]=1;
     send_ack(f, reply, sizeof(reply));
@@ -1705,8 +1714,27 @@ static void handle_lev(const bee_dal_tc_frame_t *f)
     else send_ack(f,reply+1,size);
 }
 
+/* These requests only read/update the job mutex or return uptime. Thread-local
+ * reply routing lets the operator stop or inspect a job during an EXP exchange. */
+static bool fast_request(const bee_dal_tc_frame_t *f)
+{
+    if (f->type==0 && f->addr==0) return true;
+    if (f->type!=2 || !f->length || (f->payload[0]!=3 && f->payload[0]!=4)) return false;
+    return (f->addr==1 && f->length==32 && f->payload[2]==3) ||
+           (f->addr==2 && f->length==8 && f->payload[2]==2);
+}
+
 static void dispatch(const bee_dal_tc_frame_t *f)
 {
+    if (!system_experiment_internal() && system_experiment_owned()) {
+        bool manual_fluid = f->type == 1 && (f->addr == 0x17 ||
+            (f->addr == 0x16 && f->length && !(f->payload[0]==9 && (f->payload[2]==0 || f->payload[2]==3 || f->payload[2]==4))));
+        bool motor_or_trap = f->type == 1 && f->length && (f->addr == 0x19 || f->addr == 0x1a ||
+            (f->addr == 0x20 && f->length>1) || f->addr == 0x21 || f->addr == 0x22);
+        bool delivery = f->type == 2 && f->length && f->payload[0]==1 &&
+            (f->addr==2 || (f->addr==1 && f->payload[2]==1));
+        if (manual_fluid || motor_or_trap || delivery) { send_err(BEE_DAL_ERR_DATA); return; }
+    }
     switch (f->type) {
 
     case BEE_DAL_TYPE_PING:
@@ -1764,6 +1792,17 @@ static void dispatch(const bee_dal_tc_frame_t *f)
         break;
 
     case BEE_DAL_TYPE_EXP_CTRL:
+        if (f->length && (f->payload[0]==3 || f->payload[0]==4)) {
+            if (f->addr==1 && f->length==32) {
+                uint8_t out[32];
+                if (system_experiment_cfg(f->payload,out)) send_ack(f,out,32);
+                else send_err(BEE_DAL_ERR_DATA);
+            } else if (f->addr==2 && f->length==8) {
+                if (system_experiment_ctl(f->payload)) send_ack_uptime(f);
+                else send_err(BEE_DAL_ERR_DATA);
+            } else send_err(BEE_DAL_ERR_TC_INVALID);
+            return;
+        }
         if (f->addr==0x00) {handle_delivery_stat(f);return;}
         if (f->addr==0x01) {handle_delivery_cfg(f);return;}
         if (f->addr==0x02) {handle_delivery_ctl(f);return;}
@@ -1837,13 +1876,14 @@ static void rx_byte(rx_state_t *state, uint8_t byte, int reply_fd)
         state->raw_len = 0;
         struct timespec started;
         clock_gettime(CLOCK_MONOTONIC, &started);
-        pthread_mutex_lock(&g_dispatch_lock);
+        bool fast=fast_request(&frame);
+        if (!fast) pthread_mutex_lock(&g_dispatch_lock);
         g_reply_fd = reply_fd;
         g_suppress_hk_trace = !trace && g_verbose;
         dispatch(&frame);
         g_suppress_hk_trace = false;
         g_reply_fd = -1;
-        pthread_mutex_unlock(&g_dispatch_lock);
+        if (!fast) pthread_mutex_unlock(&g_dispatch_lock);
         if (trace)
             printf("[RX] processed in %.2f ms\n", elapsed_ms_since(&started));
     } else if (result == BEE_DAL_DEC_CRC_ERROR) {
@@ -2073,10 +2113,11 @@ int bee_dal_tmtc_execute_local(uint8_t type, uint8_t addr,
     bee_dal_tc_frame_t frame = { .type = type, .addr = addr, .length = length };
     if (length) memcpy(frame.payload, payload, length);
     memset(reply, 0, sizeof(*reply));
-    pthread_mutex_lock(&g_dispatch_lock);
+    bool fast=fast_request(&frame);
+    if (!fast) pthread_mutex_lock(&g_dispatch_lock);
     g_local_reply = reply;
     dispatch(&frame);
     g_local_reply = NULL;
-    pthread_mutex_unlock(&g_dispatch_lock);
+    if (!fast) pthread_mutex_unlock(&g_dispatch_lock);
     return reply->ready ? XERR_OK : XERR_IO;
 }

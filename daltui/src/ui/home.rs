@@ -2,8 +2,48 @@
 
 use super::*;
 use crate::sim::Sim;
+use crate::system_experiment::{FieldEdit, NumberEditor, AXES, COLLECT_TIME_LABEL, POSITION_LABELS, RBA_LABELS};
 
 pub fn draw(f: &mut Frame, st: &State, area: Rect) {
+    let [tabs,area]=Layout::vertical([Constraint::Length(1),Constraint::Min(1)]).areas(area);
+    f.render_widget(Tabs::new(["Overview","Experiment"]).select(st.experiment_page as usize)
+        .highlight_style(control_focus_style()),tabs);
+    if st.experiment_page {
+        let e=&st.sim.experiment;
+        let [status,controls]=Layout::vertical([Constraint::Length(5),Constraint::Min(1)]).areas(area);
+        panel(f,status,"Experiment status",STATUS_COLOR,e.status(st.sim.t).into_iter().map(Line::raw).collect());
+        let cols: [Rect;2]=Layout::horizontal([Constraint::Ratio(1,2);2]).areas(controls);
+        for (col,title) in ["Delivery Experiment","Collect Experiment"].into_iter().enumerate() {
+            let mut lines=Vec::new();
+            for (idx,label) in e.fields(col).into_iter().enumerate() {
+                if e.column==col && idx==e.row {
+                    lines.push(Line::styled(format!("▶ {label}"),control_focus_style()));
+                } else { lines.push(Line::raw(format!("  {label}"))); }
+            }
+            if e.column == col && e.confirm {
+                lines.push(Line::raw("Enter: confirm Start  ·  Esc: cancel"));
+            }
+            let panel = Paragraph::new(lines)
+                .block(panel_frame(title, control_color(e.column == col)))
+                .wrap(Wrap { trim: false });
+            f.render_widget(panel, cols[col]);
+        }
+        if let Some(edit) = &e.edit {
+            let experiment = if e.column == 0 { "Delivery" } else { "Collect" };
+            match edit {
+                FieldEdit::Position(editor) => draw_number_fields(
+                    f, area, &format!("{experiment} · {}", POSITION_LABELS[e.row]), AXES, editor,
+                ),
+                FieldEdit::Value(editor) if e.row == 2 => draw_number_fields(
+                    f, area, RBA_LABELS[e.column], ["Z distance from HOME (mm)"], editor,
+                ),
+                FieldEdit::Value(editor) => draw_number_fields(
+                    f, area, COLLECT_TIME_LABEL, ["Time (ms)"], editor,
+                ),
+            }
+        }
+        return;
+    }
     let live = &st.sim.live;
     let extra_note = live.self_test_summary.is_some() && !live.self_test_note.is_empty();
     let split = Layout::vertical([
@@ -40,6 +80,66 @@ pub fn draw(f: &mut Frame, st: &State, area: Rect) {
     for (i, sub) in Sub::ALL.into_iter().enumerate() {
         card(f, st, sub, rects[i]);
     }
+}
+
+fn draw_number_fields<const N: usize>(
+    f: &mut Frame,
+    area: Rect,
+    title: &str,
+    labels: [&str; N],
+    editor: &NumberEditor<N>,
+) {
+    let width = area.width.min(62);
+    let height = area.height.min(8);
+    let rect = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    let block = Block::bordered()
+        .title(format!(" {title} "))
+        .border_style(Style::default().fg(Color::Green))
+        .padding(Padding::horizontal(1));
+    let inner = block.inner(rect);
+    f.render_widget(Clear, rect);
+    f.render_widget(block, rect);
+    let [fields, message, keys] = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    let cells: [Rect; N] = Layout::horizontal([Constraint::Ratio(1, N as u32); N]).areas(fields);
+    for (i, cell) in cells.into_iter().enumerate() {
+        let focused = i == editor.axis;
+        let border = if focused {
+            control_focus_style()
+        } else {
+            dim()
+        };
+        let value = if focused {
+            format!("{}▏", editor.values[i])
+        } else {
+            editor.values[i].clone()
+        };
+        let field = Block::bordered().title(labels[i]).border_style(border);
+        f.render_widget(Paragraph::new(value).centered().block(field), cell);
+    }
+    if let Some(error) = &editor.error {
+        f.render_widget(
+            Paragraph::new(error.as_str()).style(Style::default().fg(Color::Yellow)),
+            message,
+        );
+    }
+    f.render_widget(
+        Paragraph::new(if N > 1 {
+            "←/→ or Tab: axis   Enter: save   Esc: cancel"
+        } else {
+            "Enter: save   Esc: cancel"
+        }),
+        keys,
+    );
 }
 
 fn system_thirds(area: Rect) -> [Rect; 3] {
@@ -133,11 +233,7 @@ fn housekeeping(f: &mut Frame, st: &State, area: Rect) {
     panel(f, status_area, "Housekeeping Status", STATUS_COLOR,
         vec![Line::raw(mode), Line::from(status), Line::raw(format!("Boot: {}   HK writes: {}", st.sim.obc.boot_medium, st.sim.obc.hk_storage.status)),
              Line::raw(format!("HK folder: {}", st.sim.obc.hk_storage.folder))]);
-    let mode_control = if l.control_only {
-        Line::styled(if st.home_sel == 0 { "▶ AUTO / MANUAL" } else { "  AUTO / MANUAL" }, dim())
-    } else {
-        system_button(st, 0, if l.auto { "[AUTO] / MANUAL" } else { "AUTO / [MANUAL]" })
-    };
+    let mode_control = system_button(st, 0, if l.auto { "Mode [AUTO]" } else { "Mode [MANUAL]" });
     let update = if !live || l.auto || l.control_only {
         Line::styled(if st.home_sel == 1 { "▶ UPDATE" } else { "  UPDATE" }, dim())
     } else {
@@ -446,7 +542,7 @@ mod tests {
                          "INCOMPLETE", "ST00000012.csv saved", "Unsup", "PDU"] {
                 assert!(left.contains(text), "{width}: {text}");
             }
-            for text in ["Housekeeping Control", "AUTO", "MANUAL", "UPDATE", "Power Supply Control", "Power Supply [ON]", "Self-test Control",
+            for text in ["Housekeeping Control", "Mode [AUTO]", "UPDATE", "Power Supply Control", "Power Supply [ON]", "Self-test Control",
                          "Run self-test [RUN]", "▶ Read status [RUN]"] {
                 assert!(right.contains(text), "{width}: {text}");
             }

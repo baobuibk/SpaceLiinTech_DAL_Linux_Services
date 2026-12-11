@@ -202,7 +202,8 @@ pub struct State {
     pub log_scroll: usize,
     pub cfg_sel: usize,
     pub cfg_ports: bool,
-    /// HOME row: 0 = Update Housekeeping mode, 1 = UPDATE button (MANUAL only).
+    pub experiment_page: bool,
+    /// Overview row: 0 = housekeeping mode, 1 = UPDATE (manual only).
     pub home_sel: usize,
     pub cfg_edit: Option<String>,
     pub rtc_edit: Option<String>,
@@ -349,6 +350,47 @@ mod panel_navigation_tests {
     }
 
     #[test]
+    fn system_navigation_cycles_through_both_experiments_and_overview() {
+        let mut st = State::new();
+        assert!(st.sim.live.auto);
+        st.on_key(key(KeyCode::Enter));
+        assert!(!st.sim.live.auto);
+        for (forward, back) in [
+            (KeyCode::Right, KeyCode::Left),
+            (KeyCode::Char('.'), KeyCode::Char(',')),
+        ] {
+            for (code, column) in [
+                (forward, Some(0)),
+                (forward, Some(1)),
+                (back, Some(0)),
+                (back, None),
+                (back, Some(1)),
+                (forward, None),
+            ] {
+                st.on_key(key(code));
+                assert_eq!(
+                    st.experiment_page.then_some(st.sim.experiment.column),
+                    column
+                );
+            }
+        }
+        assert!(!st.sim.live.auto);
+        st.on_key(key(KeyCode::Enter));
+        assert!(st.sim.live.auto);
+    }
+
+    #[test]
+    fn explicit_mode_toggle_enables_polling_after_control_only_start() {
+        let mut st = State::new();
+        st.sim.live.auto = false;
+        st.sim.live.control_only = true;
+        st.on_key(key(KeyCode::Enter));
+        assert!(st.sim.live.auto);
+        assert!(!st.sim.live.control_only);
+        assert_eq!(st.sim.live.poll_clock, st.sim.live.poll_every);
+    }
+
+    #[test]
     fn burn_panels_select_their_wire_and_exit_at_edges() {
         let mut st = State::new();
         st.tab = Tab::Exp;
@@ -478,6 +520,59 @@ mod panel_navigation_tests {
     }
 
     #[test]
+    fn first_usb_capture_uses_the_default_mode_without_setup() {
+        let mut st = State::new();
+        st.sim.run("obc.capture");
+        assert_eq!(st.sim.obc.usb, [true, false, false, false]);
+        assert_eq!(st.sim.obc.usb_shot[0].state, crate::sim::ShotState::Capturing);
+        assert_eq!(st.sim.obc.usb_shot[0].note, "1920x1080 MJPG");
+    }
+
+    #[test]
+    fn usb_fps_picker_starts_unconfirmed_and_applies_on_enter() {
+        let mut st = State::new();
+        st.tab = Tab::Obc;
+        st.page[Sub::Obc.idx()] = 1;
+        st.sel[Sub::Obc.idx()][1] = Sub::Obc.controls(1).iter()
+            .position(|c| c.id == "obc.usb_fps").unwrap();
+        st.sim.obc.usb_sel = 2;
+        st.on_key(key(KeyCode::Enter));
+        st.on_key(key(KeyCode::Up));
+        st.on_key(key(KeyCode::Esc));
+        assert_eq!(st.sim.live.usb_fps, [None; 4]);
+        st.on_key(key(KeyCode::Enter));
+        assert_eq!(st.choice_edit, Some(("obc.usb_fps", 2)));
+        st.on_key(key(KeyCode::Enter));
+        assert_eq!(st.sim.live.usb_fps, [None, None, Some(2), None]);
+    }
+
+    #[test]
+    fn usb_resolution_picker_applies_only_on_confirm() {
+        let mut st = State::new();
+        st.tab = Tab::Obc;
+        st.page[Sub::Obc.idx()] = 1;
+        st.sel[Sub::Obc.idx()][1] = Sub::Obc
+            .controls(1)
+            .iter()
+            .position(|c| c.id == "obc.usb_resolution")
+            .unwrap();
+        st.sim.obc.usb_sel = 3;
+        st.on_key(key(KeyCode::Enter));
+        assert_eq!(st.choice_edit, Some(("obc.usb_resolution", 3)));
+        st.on_key(key(KeyCode::Down));
+        st.on_key(key(KeyCode::Esc));
+        assert_eq!(st.sim.live.usb_resolution, [None; 4]);
+        st.on_key(key(KeyCode::Enter));
+        st.on_key(key(KeyCode::Down));
+        st.on_key(key(KeyCode::Enter));
+        assert_eq!(st.choice_edit, None);
+        assert_eq!(st.sim.live.usb_resolution, [None, None, None, Some(4)]);
+        st.sim.obc.usb[3] = true;
+        st.sim.run("obc.capture");
+        assert_eq!(st.sim.obc.usb_shot[3].note, "1280x720 MJPG");
+    }
+
+    #[test]
     fn enter_opens_a_choice_picker() {
         let mut st = State::new();
         st.tab = Tab::Exp;
@@ -588,6 +683,7 @@ impl State {
             log_scroll: 0,
             cfg_sel: 0,
             cfg_ports: false,
+            experiment_page: false,
             home_sel: 0,
             cfg_edit: None,
             rtc_edit: None,
@@ -608,6 +704,10 @@ impl State {
 
     pub fn tick(&mut self, dt: f64) {
         self.sim.tick(dt);
+        if self.tab == Tab::Home && self.experiment_page && self.sim.live.link.is_some() &&
+            self.sim.live.pending == 0 && self.sim.t >= self.sim.experiment.poll_at {
+            crate::system_experiment::read(&mut self.sim);
+        }
         self.expire_burn_request();
         self.pump_logs();
     }
@@ -754,6 +854,7 @@ impl State {
         }
         self.sim.exp.power_off_request = None;
         self.sim.transfer = crate::data_transfer::Transfer::default();
+        self.sim.experiment = Default::default();
         self.sim.live.set_mode(mode);
         if mode != Mode::Sim {
             self.sim.exp.motor_mode_verified = [false; 2];
@@ -781,10 +882,12 @@ impl State {
                         if self.cfg_sel == 1 {
                             self.sim.live.console_path = v;
                             self.sim.transfer = crate::data_transfer::Transfer::default();
+                            self.sim.experiment = Default::default();
                             self.sim.live.reconnect();
                         } else if self.cfg_sel == 2 {
                             self.sim.live.rs422_path = v;
                             self.sim.transfer = crate::data_transfer::Transfer::default();
+                            self.sim.experiment = Default::default();
                             self.sim.live.reconnect();
                         } else if self.cfg_sel == 3 {
                             match v.parse::<f64>() {
@@ -845,6 +948,7 @@ impl State {
                 3 => self.cfg_edit = Some(format!("{:.1}", self.sim.live.poll_every)),
                 4 => {
                     self.sim.transfer = crate::data_transfer::Transfer::default();
+                    self.sim.experiment = Default::default();
                     self.sim.live.reconnect();
                     self.push_local(Sub::Obc, Level::Info, "link re-opened");
                 }
@@ -884,31 +988,46 @@ impl State {
         }
     }
 
-    fn set_auto(&mut self, auto: bool) {
-        if self.sim.live.control_only {
-            self.push_local(
-                Sub::Obc,
-                Level::Info,
-                "control-only mode: restart with --poll or --manual to enable reads",
-            );
-            return;
-        }
-        if auto != self.sim.live.auto {
-            self.sim.live.set_auto(auto);
-            self.home_sel = 0;
-            self.push_local(
-                Sub::Obc,
-                Level::Info,
-                if auto {
-                    "housekeeping update: AUTO"
-                } else {
-                    "housekeeping update: MANUAL (press UPDATE or u)"
-                },
-            );
-        }
+    fn toggle_housekeeping_mode(&mut self) {
+        let live = &mut self.sim.live;
+        let auto = !live.auto;
+        live.control_only = false;
+        live.set_auto(auto);
+        self.push_local(
+            Sub::Obc,
+            Level::Info,
+            if auto {
+                "housekeeping update: AUTO"
+            } else {
+                "housekeeping update: MANUAL (press UPDATE or u)"
+            },
+        );
     }
 
     fn home_key(&mut self, code: KeyCode) {
+        let next_column = match code {
+            KeyCode::Right | KeyCode::Char('.') => Some(1),
+            KeyCode::Left | KeyCode::Char(',') => Some(0),
+            _ => None,
+        };
+        if let Some(column) = next_column {
+            if !self.experiment_page {
+                self.experiment_page = true;
+                self.sim.experiment.select_column(1 - column);
+                if self.sim.live.link.is_some() {
+                    crate::system_experiment::read(&mut self.sim);
+                }
+            } else if self.sim.experiment.column == column {
+                self.experiment_page = false;
+            } else {
+                self.sim.experiment.select_column(column);
+            }
+            return;
+        }
+        if self.experiment_page {
+            crate::system_experiment::key(&mut self.sim, KeyEvent::new(code,KeyModifiers::NONE));
+            return;
+        }
         let rows: &[usize] = if self.sim.live.auto || self.sim.live.control_only {
             &[0, 2, 3, 4]
         } else {
@@ -937,11 +1056,8 @@ impl State {
                     self.sim.live.send(crate::proto::self_test(start), crate::link::Why::Action("system.self_test".into()));
                 }
             }
-            KeyCode::Left | KeyCode::Char('h') if self.home_sel == 0 => self.set_auto(true),
-            KeyCode::Right | KeyCode::Char('l') if self.home_sel == 0 => self.set_auto(false),
             KeyCode::Enter | KeyCode::Char(' ') if self.home_sel == 0 => {
-                let auto = !self.sim.live.auto;
-                self.set_auto(auto);
+                self.toggle_housekeeping_mode();
             }
             KeyCode::Enter | KeyCode::Char(' ') if self.home_sel == 1 => self.update_now(),
             _ => {}
@@ -1032,6 +1148,11 @@ impl State {
     }
 
     pub fn on_key(&mut self, k: KeyEvent) {
+        if self.tab==Tab::Home && self.experiment_page &&
+            (self.sim.experiment.edit.is_some() || self.sim.experiment.confirm) {
+            crate::system_experiment::key(&mut self.sim,k);
+            return;
+        }
         if let Some(editor) = self.offset_edit.as_mut() {
             match editor.key(k.code) {
                 crate::offset_editor::Outcome::Save => {
@@ -1469,6 +1590,8 @@ impl State {
             Kind::Choice(_) => {
                 if let Val::Idx(v) = self.sim.value(c.id) {
                     self.choice_edit = Some((c.id, v));
+                } else if c.id == "obc.usb_fps" {
+                    self.choice_edit = Some((c.id, crate::controls::USB_DEFAULT_FPS_INDEX));
                 }
             }
             Kind::Action => {

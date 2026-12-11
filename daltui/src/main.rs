@@ -3,6 +3,7 @@ mod controls;
 mod collect;
 mod data_transfer;
 mod dose;
+mod system_experiment;
 mod flow;
 mod json;
 mod link;
@@ -42,8 +43,8 @@ SOURCE (default: console when its socket exists, otherwise sim)
                      --console and --compare require Linux Unix sockets.
   The source can also be changed at run time on the CFG tab.
 
-  --control-only     send only commands explicitly selected by the operator (default live mode)
-  --poll             enable automatic housekeeping reads every 2 s
+  --control-only     start with background housekeeping and UPDATE disabled
+  --poll             enable automatic housekeeping reads every 2 s (default)
   --manual           enable reads only when UPDATE is requested
 
   --compare          send the read-only commands over both console and RS-422 and compare
@@ -74,7 +75,7 @@ fn parse_args() -> Opts {
         dump: None,
         compare: false,
         manual: false,
-        control_only: true,
+        control_only: false,
     };
     let mut i = 0;
     let path_arg = |i: &mut usize, dst: &mut String| {

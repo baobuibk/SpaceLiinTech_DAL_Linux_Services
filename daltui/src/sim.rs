@@ -29,6 +29,14 @@ pub enum Val {
     None,
 }
 
+fn simulated_usb_fps(resolution: &str) -> &'static str {
+    match resolution {
+        "3264x2448" | "2592x1944" => "15",
+        "1920x1080" => "60",
+        _ => "30",
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ShotState {
     Idle,
@@ -651,6 +659,7 @@ pub struct Pdu {
 }
 
 pub struct Sim {
+    pub experiment: crate::system_experiment::Experiment,
     pub lev: crate::lev::Lev,
     pub transfer: crate::data_transfer::Transfer,
     pub t: f64,
@@ -901,6 +910,7 @@ impl Sim {
             &default_target(Mode::Rs422),
         );
         let mut s = Sim {
+            experiment: Default::default(),
             lev: crate::lev::Lev::default(),
             transfer: crate::data_transfer::Transfer::default(),
             t: 0.0,
@@ -1373,6 +1383,10 @@ impl Sim {
             "obc.fpga_power" | "obc.fpga_efuse" => Val::Bool(o.fpga_efuse),
             "obc.usb0" | "obc.usb1" | "obc.usb2" | "obc.usb3" => Val::Bool(o.usb[idx(id)]),
             "obc.usb_sel" => Val::Idx(o.usb_sel),
+            "obc.usb_fps" => self.live.usb_fps[o.usb_sel].map_or(Val::None, Val::Idx),
+            "obc.usb_resolution" => Val::Idx(
+                self.live.usb_resolution[o.usb_sel].unwrap_or(crate::controls::USB_DEFAULT_RESOLUTION),
+            ),
             "obc.mipi_sel" => Val::Idx(o.mipi_sel),
             "obc.mipi_sensor" => Val::Idx(o.mipi_sensor[o.mipi_sel]),
             "obc.mipi_power" => Val::Bool(o.mipi[o.mipi_sel]),
@@ -1975,6 +1989,38 @@ impl Sim {
                     );
                 }
             }
+            "obc.usb_resolution" => {
+                if let Some(size) = crate::controls::USB_RESOLUTIONS.get(v) {
+                    if self.live.mode != Mode::Sim {
+                        self.live_action(id, Act::Num(v as i32));
+                    } else {
+                        self.live.usb_resolution[self.obc.usb_sel] = Some(v);
+                        let rate = simulated_usb_fps(size);
+                        self.live.usb_fps[self.obc.usb_sel] =
+                            crate::controls::USB_FPS.iter().position(|&option| option == rate);
+                        self.log(
+                            Sub::Obc,
+                            Level::Ok,
+                            format!("USB {}: {size} MJPG", self.obc.usb_sel + 1),
+                        );
+                    }
+                }
+            }
+            "obc.usb_fps" => {
+                if let Some(rate) = crate::controls::USB_FPS.get(v) {
+                    if self.live.mode == Mode::Sim {
+                        let resolution = crate::controls::USB_RESOLUTIONS[self.live.usb_resolution[self.obc.usb_sel]
+                            .unwrap_or(crate::controls::USB_DEFAULT_RESOLUTION)];
+                        if *rate != simulated_usb_fps(resolution) {
+                            return self.log(Sub::Obc, Level::Err, format!("USB {}: {rate} fps unavailable at {resolution}", self.obc.usb_sel + 1));
+                        }
+                        self.live.usb_fps[self.obc.usb_sel] = Some(v);
+                        self.log(Sub::Obc, Level::Ok, format!("USB {}: {rate} fps", self.obc.usb_sel + 1));
+                    } else {
+                        self.live_action(id, Act::Num(v as i32));
+                    }
+                }
+            }
             "obc.mipi_sel" => self.obc.mipi_sel = v,
             "exp.ht_sel" | "exp.ht_profile_sel" => {
                 self.exp.ht_sel = v.min(3);
@@ -2398,19 +2444,8 @@ impl Sim {
                         format!("usb_cam: camera {} is already capturing", cam + 1),
                     );
                 }
-                if !self.obc.usb[cam] {
-                    let sh = &mut self.obc.usb_shot[cam];
-                    sh.state = ShotState::Failed;
-                    sh.note = "camera is not powered".into();
-                    return self.log(
-                        Sub::Obc,
-                        Level::Warn,
-                        format!(
-                            "usb_cam: camera {} capture failed, camera is not powered",
-                            cam + 1
-                        ),
-                    );
-                }
+                // The OBC capture helper powers the selected USB port when routing it.
+                self.obc.usb[cam] = true;
                 self.obc.led_pwm = self.obc.usb_led_pwm[cam];
                 let utc = civil(unix_now() + self.obc.rtc_offset);
                 let stamp: String = utc[5..].chars().filter(char::is_ascii_digit).collect();
@@ -2421,7 +2456,11 @@ impl Sim {
                     path: path.clone(),
                     bytes: 0,
                     left: 2.0,
-                    note: "1920x1080 MJPG".into(),
+                    note: format!(
+                        "{} MJPG",
+                        crate::controls::USB_RESOLUTIONS[self.live.usb_resolution[cam]
+                            .unwrap_or(crate::controls::USB_DEFAULT_RESOLUTION)]
+                    ),
                 };
                 self.log(
                     Sub::Obc,

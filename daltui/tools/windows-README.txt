@@ -26,7 +26,16 @@ COM10 and higher are supported. Serial settings: 8 data bits, no parity,
 1 stop bit, no hardware/software flow control. The USB-RS422 driver must support
 921600 baud. Close other programs using the same COM port. OBC FSW stays running.
 
---poll enables housekeeping; --manual reads on UPDATE; omit both for control-only.
+Housekeeping starts in AUTO. Use --manual for UPDATE on request or --control-only
+to disable housekeeping reads at startup. Press Enter on SYSTEM > Overview > Mode
+to switch AUTO/MANUAL. Right or period cycles through Overview, Delivery, Collect, then
+Overview. Left or comma moves back.
+On SYSTEM > Experiment, press Enter on LEV starting Position (X Y Z:mm) or LEV ending Position (X Y Z:mm).
+Enter X, Y and Z in the three columns. Tab or Left/Right selects a column,
+Enter saves the position and Esc cancels. Collect inherits its start from Delivery.
+Press Enter on either RBA Point to enter the Z distance in mm or on Collect Time
+to enter milliseconds. Enter saves the value and Esc cancels. Set Collect Time and EXP > Collect > Auto-stop after to 0
+for continuous suction. Select Stop in SYSTEM > Collect to end the run.
 The Windows client supports simulation and physical COM ports. --console and
 --compare use Linux Unix sockets and are not available on Windows.
 

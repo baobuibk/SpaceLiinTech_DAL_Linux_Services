@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Deploy DAL OBC v1.1.0 từ eMMC rỗng</title><style>
 *{box-sizing:border-box}html{scroll-padding-top:1rem}body{margin:0;background:#f1f5f7;color:#182b34;font:16px/1.65 system-ui,sans-serif}main{max-width:980px;margin:auto;background:white;padding:clamp(18px,4vw,54px)}h1,h2,h3{line-height:1.22;color:#103c48}h1{font-size:clamp(1.9rem,4vw,2.75rem);margin:0 0 1.3rem}h2{border-top:2px solid #a8c7c9;padding-top:1.35rem;margin-top:2.5rem}h3{margin-top:2rem}nav{display:flex;flex-wrap:wrap;gap:.4rem 1rem;padding:.8rem 0;border-block:1px solid #ccdadd;margin-bottom:1.6rem}a{color:#075e69;text-underline-offset:3px}code{font: .92em/1.55 ui-monospace,monospace;overflow-wrap:anywhere}p code,li code,td code{background:#eef4f3;padding:.08em .24em}pre{background:#132f38;color:#f2faf9;padding:1rem;border-radius:5px;overflow:auto}pre code{overflow-wrap:normal}table{border-collapse:collapse;width:100%}th,td{text-align:left;vertical-align:top;padding:.5rem;border-bottom:1px solid #c5d5d8}th{background:#eaf3f2}li+li{margin-top:.5rem}@media print{main{max-width:none;padding:0}body{font-size:10pt}nav{display:none}pre{color:black;background:white;border:1px solid #999;white-space:pre-wrap}h2,h3{break-after:avoid}tr,pre{break-inside:avoid}}
-.result{border-left:4px solid #23715c;background:#eef7f2;padding:.65rem 1rem;margin:1rem 0}.result ul{margin:.25rem 0;padding-left:1.35rem}.result li+li{margin-top:.15rem}.result strong{color:#185440}h4{margin-bottom:.35rem}@media print{.result{break-inside:avoid}}</style></head><body><main><h1>Deploy DAL OBC v1.1.0 từ eMMC rỗng</h1><nav aria-label="Mục lục"><a href="#sd-only">Board chỉ có SD</a><a href="#emmc">1. Nạp Linux</a><a href="#sam-ba">SAM-BA</a><a href="#install-emmc">2. Cài trên eMMC</a><a href="#try-sd">3. Boot SD</a><a href="#install-sd">4. Cài trên SD</a><a href="#restore">5. Trở về eMMC</a><a href="#data">Kiểm tra dữ liệu</a></nav><p>Quy trình dành cho board có <strong>SD đã boot được Linux DAL</strong> và <strong>eMMC rỗng</strong>. Dùng Linux trên SD để nạp eMMC. Sau đó cài gói deploy hai lần, <strong>eMMC trước, SD sau</strong>. Kết quả cuối khi gắn cả hai thiết bị là <code>storage=SD ready boot=eMMC</code>.</p>
+.result{border-left:4px solid #23715c;background:#eef7f2;padding:.65rem 1rem;margin:1rem 0}.result ul{margin:.25rem 0;padding-left:1.35rem}.result li+li{margin-top:.15rem}.result strong{color:#185440}h4{margin-bottom:.35rem}@media print{.result{break-inside:avoid}}</style></head><body><main><h1>Deploy DAL OBC v1.1.0 từ eMMC rỗng</h1><nav aria-label="Mục lục"><a href="#sd-only">Board chỉ có SD</a><a href="#emmc">1. Nạp Linux</a><a href="#sam-ba">SAM-BA</a><a href="#install-emmc">2. Cài trên eMMC</a><a href="#try-sd">3. Boot SD</a><a href="#install-sd">4. Cài trên SD</a><a href="#restore">5. Trở về eMMC</a><a href="#otp">6. Ưu tiên eMMC khi cấp nguồn (tùy chọn)</a><a href="#sd-after-otp">7. Boot SD sau khi ghi OTP</a><a href="#data">Kiểm tra dữ liệu</a></nav><p>Quy trình dành cho board có <strong>SD đã boot được Linux DAL</strong> và <strong>eMMC rỗng</strong>. Dùng Linux trên SD để nạp eMMC. Sau đó cài gói deploy hai lần, <strong>eMMC trước, SD sau</strong>. Kết quả cuối khi gắn cả hai thiết bị là <code>storage=SD ready boot=eMMC</code>.</p>
 <p><strong>Nếu eMMC đã chạy được Linux</strong>, bắt đầu ở bước 2. Nếu đã cài trên cả hai thiết bị và thấy <code>storage=SD ready boot=SD</code>, đi thẳng đến bước 5.</p>
 <p><strong>Chạy lệnh ở đâu?</strong> Trên PC, dùng terminal Linux trong thư mục dự án để chép file đến board tại <code>192.168.6.7</code>. Riêng phần SAM-BA dùng PowerShell trên Windows. Trên board, đăng nhập bằng tài khoản <code>root</code>.</p>
 <details open><summary><strong>Cách đọc tên thiết bị trong hướng dẫn</strong></summary>
@@ -26,30 +26,43 @@ systemctl is-active dal_obc_fsw.service dal-lev.service
 dal_flight_console sys_info</code></pre>
 <div class="result"><strong>Dấu hiệu đạt</strong><p>Root là /dev/mmcblk1p2. Dữ liệu nằm trên /dev/mmcblk1p3, kiểu ext4, có quyền ghi rw. Hai dịch vụ đều báo active. Khi SD đủ chỗ, sys_info hiển thị storage=SD ready boot=SD.</p></div><p>Đến đây đã hoàn tất cho board chỉ có SD. Bỏ qua các bước nạp eMMC, SAM-BA và DALTRY. Khi SD hết chỗ, hệ thống này không có thiết bị dự phòng để ghi tiếp.</p>
 <h2 id="emmc">1. Nạp eMMC rỗng và boot thử riêng từ eMMC</h2>
-<h3>1a. Tìm thư mục dữ liệu trên thẻ SD</h3><p><strong>Trên board đang chạy Linux từ SD</strong>, kiểm tra thẻ SD và bộ nhớ eMMC trước khi chép bộ cài Linux (file <code>.wic</code>).</p>
+<h3>1a. Tìm thư mục dữ liệu trên thẻ SD</h3><p><strong>Trên board đang chạy Linux từ SD</strong>, kiểm tra thẻ SD và bộ nhớ eMMC trước khi chép image eMMC dạng nén (<code>.wic.xz</code>).</p>
 <pre><code class="language-sh">findmnt -n -o SOURCE --mountpoint /
 lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINT
 ls -l /dev/mmcblk0boot0
 findmnt -n -o SOURCE,TARGET --source /dev/mmcblk1p3
 df -h /dev/mmcblk1p3
+command -v unxz
 </code></pre>
-<div class="result"><strong>Dấu hiệu đạt</strong><ul><li>Linux đang chạy từ SD: dòng đầu là <code>/dev/mmcblk1p2</code>.</li><li>Có <code>/dev/mmcblk0boot0</code>. Trong danh sách, eMMC <code>mmcblk0</code> chưa có phân vùng <code>p1</code>, <code>p2</code> hay <code>p3</code>.</li><li>Dòng chứa <code>/dev/mmcblk1p3</code> cho biết thư mục dữ liệu của SD. Thường là <code>/home/bee/data</code> hoặc <code>/home/bee/data/sdcard</code>. Cột <code>Avail</code> của <code>df</code> cần còn ít nhất 1,5 GiB.</li></ul></div><p>Nếu thiếu một trong các dấu hiệu trên, dừng ở đây và kiểm tra lại thiết bị.</p>
-<h3>1b. Chép bộ cài Linux từ PC vào thẻ SD</h3><p><strong>Trên PC</strong>, chạy các lệnh sau. Lệnh <code>ssh</code> hỏi board thư mục dữ liệu của SD ở đâu. Lệnh <code>scp</code> chép file vào đúng thư mục đó. Board sẽ đọc file từ SD để nạp vào eMMC ở bước kế tiếp.</p>
+<div class="result"><strong>Dấu hiệu đạt</strong><ul><li>Linux đang chạy từ SD: dòng đầu là <code>/dev/mmcblk1p2</code>.</li><li>Có <code>/dev/mmcblk0boot0</code>. Trong danh sách, eMMC <code>mmcblk0</code> chưa có phân vùng <code>p1</code>, <code>p2</code> hay <code>p3</code>.</li><li>Dòng chứa <code>/dev/mmcblk1p3</code> cho biết thư mục dữ liệu của SD. Thường là <code>/home/bee/data</code> hoặc <code>/home/bee/data/sdcard</code>. Cột <code>Avail</code> của <code>df</code> phải lớn hơn tổng dung lượng file nén và file sau giải nén ở bước 1b.</li><li><code>command -v unxz</code> in ra đường dẫn của lệnh giải nén trên board.</li></ul></div><p>Nếu thiếu một trong các dấu hiệu trên, dừng ở đây và kiểm tra lại thiết bị.</p>
+<h3>1b. Chép image nén sang SD và giải nén trên board</h3>
+<p><strong>Trên PC</strong>, vào thư mục chứa image và đặt tên file đúng với bản eMMC cần nạp. <code>xz -l</code> hiển thị kích thước nén và kích thước sau giải nén để đối chiếu với chỗ trống trên SD ở bước 1a.</p>
 <pre><code class="language-sh">cd /home/buildmachine/Linux_DAL/output/dalobcv110
-IMG=dalobcv110-sama7g5ek-emmc-build0012-20261204_063024.wic
-if [ ! -f "$IMG" ]; then xz -dk "$IMG.xz"; fi
-SD_DIR=$(ssh root@192.168.6.7 'findmnt -n -o TARGET --source /dev/mmcblk1p3') &amp;&amp;
+ARCHIVE=dalobcv110-sama7g5ek-emmc-build0012-20261204_063024.wic.xz
+xz -l "$ARCHIVE"
+</code></pre>
+<p>Khi SD đủ chỗ, chạy tiếp <strong>trên PC</strong> để tạo mã SHA-256 cho file nén rồi chép cả image nén và file kiểm tra vào phân vùng dữ liệu của SD.</p>
+<pre><code class="language-sh">SD_DIR=$(ssh root@192.168.6.7 'findmnt -n -o TARGET --source /dev/mmcblk1p3') &amp;&amp;
     test -n "$SD_DIR" &amp;&amp;
-    sha256sum "$IMG" &amp;&amp;
-    scp "$IMG" "root@192.168.6.7:$SD_DIR/"
+    sha256sum "$ARCHIVE" &gt; "$ARCHIVE.sha256" &amp;&amp;
+    scp "$ARCHIVE" "$ARCHIVE.sha256" "root@192.168.6.7:$SD_DIR/"
 </code></pre>
-<p><strong>Trên board</strong>, tính mã kiểm tra của file vừa nhận. Giữ cửa sổ terminal này để dùng biến <code>IMG</code> ở bước ghi eMMC.</p>
-<pre><code class="language-sh">SD_DIR=$(findmnt -n -o TARGET --source /dev/mmcblk1p3)
-IMG="$SD_DIR/dalobcv110-sama7g5ek-emmc-build0012-20261204_063024.wic"
-sha256sum &quot;$IMG&quot;
+<p><strong>Trên board</strong>, dùng cùng tên file như trên PC. Lệnh <code>unxz</code> tạo file <code>.wic</code> trên SD và xóa bản nén sau khi giải nén thành công. Nếu đã có file <code>.wic</code> cùng tên, hãy đổi tên file cũ trước khi chạy.</p>
+<pre><code class="language-sh">unset IMG
+ARCHIVE=dalobcv110-sama7g5ek-emmc-build0012-20261204_063024.wic.xz
+SD_DIR=$(findmnt -n -o TARGET --source /dev/mmcblk1p3) &amp;&amp;
+    test -n "$SD_DIR" &amp;&amp;
+    cd "$SD_DIR" &amp;&amp;
+    sha256sum -c "$ARCHIVE.sha256" &amp;&amp;
+    unxz "$ARCHIVE" &amp;&amp;
+    IMG="$SD_DIR/${ARCHIVE%.xz}" &amp;&amp;
+    test -s "$IMG" &amp;&amp;
+    echo "WIC sẵn sàng: $IMG"
 </code></pre>
-<div class="result"><strong>Dấu hiệu đạt</strong><ul><li>Mã SHA-256 (chuỗi ký tự trước tên file) trên board giống hệt mã trên PC.</li></ul></div><h3>1c. Ghi bộ cài Linux vào eMMC</h3><p><strong>Trên board, chỉ tiếp tục khi hai mã trùng nhau và eMMC rỗng.</strong> Lệnh <code>dd</code> sẽ ghi đè toàn bộ eMMC. Nếu khối lệnh dừng trước dòng xác nhận, kiểm tra lại thiết bị bằng <code>lsblk</code>.</p>
-<pre><code class="language-sh">test &quot;$(findmnt -n -o SOURCE --mountpoint /)&quot; = /dev/mmcblk1p2 &amp;&amp;
+<div class="result"><strong>Dấu hiệu đạt</strong><p>Board báo <code>.wic.xz: OK</code>, rồi in <code>WIC sẵn sàng</code> kèm đường dẫn kết thúc bằng <code>.wic</code>. Giữ cửa sổ terminal này để dùng biến <code>IMG</code> ở bước 1c.</p></div>
+<h3>1c. Ghi bộ cài Linux vào eMMC</h3><p><strong>Trên board, chỉ tiếp tục khi bước 1b báo WIC sẵn sàng và eMMC rỗng.</strong> Lệnh <code>dd</code> sẽ ghi đè toàn bộ eMMC. Nếu khối lệnh dừng trước dòng xác nhận, kiểm tra lại thiết bị bằng <code>lsblk</code>.</p>
+<pre><code class="language-sh">test -f "$IMG" &amp;&amp; test -s "$IMG" &amp;&amp;
+    test &quot;$(findmnt -n -o SOURCE --mountpoint /)&quot; = /dev/mmcblk1p2 &amp;&amp;
     test &quot;$(findmnt -n -o SOURCE --target &quot;$IMG&quot;)&quot; = /dev/mmcblk1p3 &amp;&amp;
     test -b /dev/mmcblk0boot0 &amp;&amp;
     test &quot;$(lsblk -nr -o TYPE /dev/mmcblk0)&quot; = disk &amp;&amp;
@@ -203,6 +216,39 @@ dal_flight_console sys_info
 <div class="result"><strong>Dấu hiệu đạt</strong><ul><li>Linux chạy từ eMMC: <code>/dev/mmcblk0p2</code>.</li><li>Thư mục <code>emmc</code>: <code>/dev/mmcblk0p3</code>, có <code>ext4</code> và <code>rw</code> (ghi được).</li><li>Thư mục <code>sdcard</code>: <code>/dev/mmcblk1p3</code>, có <code>ext4</code> và <code>rw</code>.</li><li>SD còn đủ chỗ: <code>storage=SD ready boot=eMMC</code>.</li></ul></div><p>Để kiểm tra file nhật ký HK, mở mục <strong>SYSTEM</strong> của <code>daltui</code>. Dòng <strong>HK folder</strong> hiển thị <code>/home/bee/data</code>. Khi đang thu mẫu, chạy <code>ls -ltL /home/bee/data/HK*.csv</code> hai lần cách nhau một chu kỳ ghi. File CSV sẽ tăng kích thước hoặc đổi thời gian sửa.</p>
 <p>Mở file mới trực tiếp trong /home/bee/data. Để xem file thực nằm trên SD hay eMMC, chạy ls -l /home/bee/data/HK*.csv. Mũi tên trỏ đến thiết bị chứa file. HK ghi sang eMMC có chữ E trước dấu gạch dưới của ngày.</p>
 <p>Ảnh USB, MIPI và dữ liệu LWL từ EXP cũng ưu tiên SD. FSW kiểm tra dung lượng cho từng thao tác nên ảnh lớn có thể chuyển sang eMMC sớm hơn HK. Xem <a href="#data">kiểm tra dữ liệu</a>.</p>
+<h2 id="otp">6. Tùy chọn: ưu tiên boot từ eMMC vĩnh viễn</h2>
+<p>Nếu chỉ cần thử nghiệm, bạn có thể dừng ở bước 5. Nếu muốn OBC ưu tiên eMMC mỗi khi cấp nguồn, hãy thực hiện bước này sau khi đã boot eMMC thành công. <strong>Cấu hình ghi vào OTP là vĩnh viễn.</strong></p>
+<p>Đưa board về <a href="#sam-ba">chế độ SAM-BA</a>. Trên Windows, kiểm tra lại cổng COM trong Device Manager, đặt <code>$env:SAMBA_PORT</code> đúng với cổng đó rồi chạy trong PowerShell:</p>
+<pre><code class="language-powershell">.\sam-ba.exe -p serial:$env:SAMBA_PORT -b sama7g54-ek -a bootconfig -c writecfg:bcp-otp:FLEXCOM3_USART_IOSET5,SDMMC0_IOSET1_CD,SDMMC1_IOSET1_CD</code></pre>
+<p>Đợi lệnh hoàn tất không lỗi. Tắt hẳn nguồn, tháo thẻ SD, đưa board về chế độ boot bình thường rồi bật nguồn lại.</p>
+<div class="result"><strong>Hoàn tất</strong><p>OBC tự boot vào Linux từ eMMC sau khi tắt/bật nguồn, dù khe SD trống.</p></div>
+<h2 id="sd-after-otp">7. Boot Linux từ SD sau khi đã ghi OTP</h2>
+<p>Cắm thẻ SD đã có Linux DAL. Từ phiên eMMC, chạy:</p>
+<pre><code class="language-sh">test &quot;$(findmnt -n -o SOURCE --mountpoint /)&quot; = /dev/mmcblk0p2 &amp;&amp;
+    mkdir -p /mnt/dal-emmc-boot &amp;&amp;
+    mount -t vfat /dev/mmcblk0p1 /mnt/dal-emmc-boot &amp;&amp;
+    test -s /mnt/dal-emmc-boot/DALREADY &amp;&amp;
+    printf '1' &gt; /mnt/dal-emmc-boot/DALTRY &amp;&amp;
+    sync &amp;&amp;
+    test &quot;$(cat /mnt/dal-emmc-boot/DALTRY)&quot; = 1 &amp;&amp;
+    umount /mnt/dal-emmc-boot &amp;&amp;
+    reboot
+</code></pre>
+<p>Sau khi boot, chạy <code>findmnt -n -o SOURCE --mountpoint /</code>. Kết quả <code>/dev/mmcblk1p2</code> xác nhận Linux đang chạy từ SD.</p>
+<details><summary>Quay lại eMMC</summary>
+<p>Từ phiên SD, chạy:</p>
+<pre><code class="language-sh">test &quot;$(findmnt -n -o SOURCE --mountpoint /)&quot; = /dev/mmcblk1p2 &amp;&amp;
+    mkdir -p /mnt/dal-emmc-boot &amp;&amp;
+    mount -t vfat /dev/mmcblk0p1 /mnt/dal-emmc-boot &amp;&amp;
+    test -s /mnt/dal-emmc-boot/DALREADY &amp;&amp;
+    test -s /mnt/dal-emmc-boot/DALTRY &amp;&amp;
+    rm /mnt/dal-emmc-boot/DALTRY &amp;&amp;
+    sync &amp;&amp;
+    test ! -e /mnt/dal-emmc-boot/DALTRY &amp;&amp;
+    umount /mnt/dal-emmc-boot &amp;&amp;
+    reboot
+</code></pre>
+<p>Sau khi boot, lệnh kiểm tra trên phải trả về <code>/dev/mmcblk0p2</code>.</p></details>
 <h2 id="data">Kiểm tra dữ liệu và xử lý kết quả khác mong đợi</h2>
 <table>
 <thead>
@@ -249,20 +295,12 @@ ls -ltL /home/bee/data/HK*E_*.csv
 </thead>
 <tbody>
 <tr>
-<td>Console báo ready nhưng phân vùng dữ liệu vẫn được gắn tại <code>/home/bee/data</code>, <code>sys_info</code> thiếu dòng storage</td>
-<td>Kiểm tra <code>ls -l storage/setup.sh</code> và <code>grep -n '/usr/lib/dal-storage/setup.sh' Makefile</code> trong thư mục cài. Chép lại gói đã kiểm checksum vào hệ điều hành đang chạy, giải nén vào thư mục mới và chạy lại lượt cài tương ứng.</td>
+<td><code>sys_info</code> thiếu dòng <code>storage=</code></td>
+<td>Cài lại gói deploy theo <a href="#install-emmc">bước 2 (eMMC)</a> hoặc <a href="#install-sd">bước 4 (SD)</a>.</td>
 </tr>
 <tr>
-<td><code>make</code> báo <code>Clock skew detected</code></td>
-<td>Kiểm tra <code>date -u</code>. Dùng <code>make status</code>, <code>findmnt</code> và <code>sys_info</code> để xác nhận riêng kết quả cài.</td>
-</tr>
-<tr>
-<td>Khối lệnh DALTRY dừng trước reboot</td>
-<td>Kiểm tra thiết bị đang chạy Linux, <code>findmnt --mountpoint /mnt/dal-emmc-boot</code> và sự hiện diện của DALREADY trong phân vùng khởi động của eMMC. Giữ board đang chạy để xử lý lỗi.</td>
-</tr>
-<tr>
-<td>Vẫn boot vào SD sau khi đã xóa DALTRY</td>
-<td>Kiểm tra log U-Boot qua console. Nếu một lần thử eMMC thất bại, U-Boot có thể đã tạo lại DALTRY. Kiểm tra eMMC trước khi cho phép thử lại.</td>
+<td>Đã xóa <code>DALTRY</code> nhưng vẫn boot từ SD</td>
+<td>Xem log U-Boot qua console để tìm lỗi boot eMMC.</td>
 </tr>
 </tbody>
 </table></main></body></html>

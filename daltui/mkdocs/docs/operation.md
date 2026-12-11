@@ -146,7 +146,7 @@ service. If no `pwmchipN` exists, check the PWM driver and device tree.
 
 ### 1.4 Test commands without the log scrolling
 
-Live DALTUI starts in **CONTROL ONLY** mode: it sends no automatic housekeeping or post-action queries. Only controls explicitly selected by the operator send commands, including a selected **Read status** control. To request housekeeping manually, start with `--manual`; then press **UPDATE** (or `u`) for one round. Use `--poll` to restore automatic reads every two seconds. The TC/TM hex of each command is in the CFG command history.
+Live DALTUI starts in **AUTO** and requests housekeeping every two seconds by default. Use `--control-only` to disable background housekeeping and UPDATE at startup. Use `--manual` to request a round with **UPDATE** or `u`. In SYSTEM → Overview, press Enter on **Mode** to toggle AUTO/MANUAL. On SYSTEM, → or period moves through Overview → Delivery → Collect → Overview. Use ← or comma to move back. The TC/TM hex of each command is in the CFG command history.
 
 ```bash
 ./target/release/daltui --manual --console "$(awk '/^CONSOLE/{print $2}' /tmp/rig.out)"

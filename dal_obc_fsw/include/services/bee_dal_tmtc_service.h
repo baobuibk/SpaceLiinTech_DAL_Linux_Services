@@ -13,6 +13,7 @@ typedef struct {
     uint8_t addr_errcode;
     uint16_t length;
     uint8_t payload[BEE_DAL_MAX_PAYLOAD];
+    uint32_t motor_ticket; /* local RBA request ID; the wire ACK carries uptime */
     bool ready;
 } bee_dal_local_reply_t;
 

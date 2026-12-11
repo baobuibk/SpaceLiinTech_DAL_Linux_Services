@@ -78,6 +78,8 @@ For commands whose TM payload is listed as **4-byte uptime ACK**, the complete f
 | `exp_stat` | `02/00` | 0 bytes | U8 | Delivery summary in bits 5–7. |
 | `exp_cfg delivery get/set/status` | `02/01` | 32 bytes | 32 bytes | Delivery object 1, instance 1. |
 | `exp_ctl delivery start/stop` | `02/02` | 8 bytes | U32 uptime | Start a step or sequence, or stop Delivery. |
+| [`exp_cfg system`](icd-v1p2-payload-contracts.md#system-automatic-experiments) | `02/01` | 32 bytes | 32 bytes | Set or read the automatic plan, or read job status. Objects 3 and 4 select SYSTEM Delivery and Collect. |
+| [`exp_ctl system`](icd-v1p2-payload-contracts.md#system-automatic-experiments) | `02/02` | 8 bytes | U32 uptime | Start or stop the token-bound OBC job. |
 | [Collect via `fld_ctl` / `fld_cfg` / `fld_stat`](dal-extensions.md#exp-collect-via-fluidic-commands-011618) | `01/17`, `01/16`, `01/18` | 8, 32, 0 bytes respectively | 4, 32, 16 bytes respectively | Binary RS-422. Existing Delivery payloads are unchanged. |
 | [`dat_lst <mark>`](icd1.2.md#cmd-03-00-payload) | `03/00` | Exactly 1 byte: U8 Mark filter | U32 HK count, U32 SCI1 count, U32 SCI2 count (12 bytes) | Mark is required: `0xFF` = all files, `0x00` = unmarked, `0x01`–`0xFE` = matching mark. Missing or extra payload bytes are rejected. The image count includes collected EXP thermal frames in `images/exp`. A new list invalidates the current selection. |
 | [`dat_sel <type> <index> <chunk_size>`](icd-v1p2-console-mapping.md#selection-metadata-0301) | `03/01` | U8 type, U32 index, U16 chunk size (7 bytes) | File metadata (41 bytes) | Type 0 housekeeping, 1 images, 2 LWL logs; index 0–4294967295; chunk size 1–32768. |

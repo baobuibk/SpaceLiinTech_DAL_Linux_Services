@@ -390,10 +390,21 @@ fn row_value(
         (Kind::Step { unit, .. }, Val::Num(v)) => {
             vec![txt(format!("{v} {unit} [ EDIT ]"), Color::Green)]
         }
-        (Kind::Choice(opts), Val::Idx(i)) => vec![txt(
-            format!("{} [ SELECT ]", opts[i.min(opts.len() - 1)]),
-            Color::Green,
-        )],
+        (Kind::Choice(opts), Val::None) if c.id == "obc.usb_fps" => {
+            let rate = opts[crate::controls::USB_DEFAULT_FPS_INDEX];
+            vec![txt(format!("{rate} (default) [SELECT]"), Color::Green)]
+        }
+        (Kind::Choice(opts), Val::Idx(i)) => {
+            let action = if matches!(c.id, "obc.usb_resolution" | "obc.usb_fps") {
+                "[SELECT]"
+            } else {
+                "[ SELECT ]"
+            };
+            vec![txt(
+                format!("{} {action}", opts[i.min(opts.len() - 1)]),
+                Color::Green,
+            )]
+        }
         (Kind::Action, _) if c.id == "exp.cam_pi_point" => {
             let p = &st.sim.exp.camera[channel.unwrap_or(st.sim.exp.cam_sel)].pi_draft;
             vec![txt(format!("({}, {}) [ EDIT ]", p.x, p.y), Color::Green)]
