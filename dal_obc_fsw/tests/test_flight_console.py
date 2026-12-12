@@ -432,9 +432,9 @@ def main():
                 time.sleep(0.02)
             else:
                 raise AssertionError(state)
-            images = list((pathlib.Path(tmp) / "data").glob("USB1_*.jpg"))
+            images = list((pathlib.Path(tmp) / "data").glob("USB1_*.7z"))
             assert len(images) == 1
-            assert images[0].name in {time.strftime("USB1_%m%d%H%M%S.jpg", time.gmtime(t))
+            assert images[0].name in {time.strftime("USB1_%m%d%H%M%S.7z", time.gmtime(t))
                                       for t in range(started, int(time.time()) + 1)}
             assert images[0].read_bytes().startswith(b"\xff\xd8")
             assert not json.loads(call(path, "--json", "uvc_stat", "2", "get", "1042"))["ok"]
@@ -620,12 +620,12 @@ def main():
                 assert not json.loads(call(path, "--json", *retired.split()))["ok"]
             output = json.loads(call(path, "--json", "thm_cfg", "get"))
             assert output["ok"] and output["length"] == 32, output
-            for retired in ("fld_cfg get", "fld_cfg valve map 0 1 2 3", "exp_cfg get",
+            for retired in ("fld_cfg valve map 0 1 2 3",
                             "exp_cfg profile test flow_check 1", "exp_ctl activate",
                             "exp_ctl circulation b", "exp_cfg pc status"):
                 assert not json.loads(call(path, "--json", *retired.split()))["ok"], retired
             for command in ("thp_cfg", "thp_en"):
-                assert not json.loads(call(path, "--json", command, "get"))["ok"]
+                assert json.loads(call(path, "--json", command, "get"))["ok"]
             output = json.loads(call(path, "--json", "fld_cfg", "pump", "detect", "u11"))
             assert output["ok"] and "state=queued request_id=42" in output["text"], output
             assert exp_commands[-1] == "pump_detect"

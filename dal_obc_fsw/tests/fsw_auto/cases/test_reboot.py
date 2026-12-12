@@ -24,13 +24,14 @@ class ObcReboot(unittest.TestCase):
 
     def test_reboot_wire_rejects_wrong_action_and_nonzero_reserved_fields(self):
         for payload in ("0200000000000000", "0201010000000000", "0201000001000000"):
-            self.link.txrx(1, 1, bytes.fromhex(payload)).expect_err(1)
+            self.link.txrx(1, 1, bytes.fromhex(payload)).expect_err(0)
         self.assertFalse(any('[OBC-REBOOT] accepted;' in line for line in self.fsw.log))
         self.link.txrx(0, 0).expect_ack(0, 0)
 
     def test_reboot_ack_precedes_execution_and_requests_are_deduplicated(self):
         start = time.monotonic()
-        first = self.link.txrx(1, 1, bytes.fromhex('0201000000000000')).expect_ack(1, 1, 4)
+        self.link.txrx(1, 1, bytes.fromhex('0201000000000000')).expect_err(0)
+        first = bytes.fromhex(json.loads(self.fsw.console.run('--json', 'sys_rtc_cfg', 'obc', 'reboot'))['payload_hex'])
         self.assertAlmostEqual(int.from_bytes(first, 'little'), time.time(), delta=3)
         self.assertLess(time.monotonic() - start, .9)
         self.assertFalse(any('[OBC-REBOOT] simulated reboot;' in line for line in self.fsw.log))

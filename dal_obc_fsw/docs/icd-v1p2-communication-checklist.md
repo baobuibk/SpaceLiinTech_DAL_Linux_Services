@@ -1,5 +1,7 @@
 # ICD v1.2 communication checklist
 
+**Historical qualification record.** For the currently shipped native behavior and approved file format exceptions, use the [native integration profile](native-v12.md). The counts and test results below describe the earlier audit snapshot.
+
 The host RS-422 audit exercised all **42 native command addresses** on **2026-11-23**. All **10 focused test methods passed**. The [per-command results](#all-42-native-commands) reflect current handler availability below.
 
 | Result | Commands | What the host test established |
@@ -73,7 +75,7 @@ and `src/services/bee_dal_tmtc_service.c` (`open_serial`, `rx_thread`,
 | [x] Errors | ACK `FF`; error codes `00/01/02/03` match the PDF enumeration. Current implementation uses empty error payloads. Wrong lengths checked across all 30 handlers. | PASS envelope; not every backend failure path injected |
 | [ ] Generic LENGTH range | PDF allows `0..65535`. Decoder buffers only `0..32768`; an oversize header resets decoding without an error reply. | PARTIAL: general parser restriction |
 | [ ] Oversize recovery | Bytes after a rejected header are scanned for a new `A5`; embedded bytes can be interpreted as a new command. Existing tests verify recovery, not safe consumption of an entire oversized frame. | Robustness follow-up |
-| [ ] Package timeout | PDF says “Package timeout: 2000 ms”. FSW implements **inter-byte idle timeout**, ticked by receive waits; an entire frame can take more than 2 s if each gap is shorter. | CLARIFY: whole-frame versus inter-byte deadline |
+| [x] Package timeout | FSW and DALTUI measure 2000 ms from START to the final CRC byte. A slow sender cannot extend the deadline by sending more bytes. | Decoder timeout-scope audit and DALTUI framing tests |
 | [x] CRC rejection / stream recovery | Bad-CRC frames discarded; subsequent valid frames recovered; concatenated frames and `A5` inside a payload handled. PDF does not explicitly require an error reply for bad CRC. | PASS observed behavior |
 | [ ] KISS | Electrical/interface table lists Native and KISS, but supplies no KISS framing contract. Current native server has no KISS wrapping layer. | CLARIFY scope; native tests do not certify KISS |
 | [ ] Response deadline / stalls | Dispatch is synchronous under `g_dispatch_lock`. `handle_uvc_cfg` uses blocking pipe reads and `waitpid` without a child deadline; a stalled helper can block other native/console dispatches. | Robustness gap; no universal 2 s response guarantee demonstrated |

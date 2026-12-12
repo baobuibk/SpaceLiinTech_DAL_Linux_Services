@@ -15,7 +15,7 @@ class Console(FswTestCase):
     def test_con_02_bad_syntax_is_rejected(self):
         for cmd in (["ping", "extra"], ["nonsense"], ["dat_sel", "9", "0", "1"],
                     ["pwr_adj_cfg", "set", "799"], ["pwr_adj_cfg", "set", "20001"],
-                    ["dat_mrk", "255"], ["exp_tlm", "x" * 20], ["shell"]):
+                    ["dat_mrk", "256"], ["exp_tlm", "x" * 20], ["shell"]):
             with self.subTest(cmd):
                 self.assertEqual(self.j(*cmd), {"ok": False, "error": "invalid command or arguments"})
 

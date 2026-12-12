@@ -195,7 +195,7 @@ class DataTransfer(FswTestCase):
     def test_dat_10_mark_rules(self):
         self.link.txrx(3, MARK, b"\x01").expect_err(1)       # nothing selected
         self.sel(0, 64)
-        self.link.txrx(3, MARK, b"\xff").expect_err(0)       # reserved
+        self.link.txrx(3, MARK, b"\xff").expect_ack(3, MARK, 4)
         self.link.txrx(3, MARK, b"\xfe").expect_ack(3, MARK, 4)
         self.link.txrx(3, MARK, b"\x00").expect_ack(3, MARK, 4)
 

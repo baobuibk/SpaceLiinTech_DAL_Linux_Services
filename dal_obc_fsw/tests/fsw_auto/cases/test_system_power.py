@@ -29,7 +29,8 @@ class RtcSandbox(unittest.TestCase):
             readback = fsw.link.txrx(1, SYS_RTC).expect_ack(1, SYS_RTC, 4)
             self.assertAlmostEqual(struct.unpack("<I", readback)[0], epoch, delta=2)
             self.assertTrue(json.loads(fsw.console.run("--json", "sys_rtc_cfg", "rtc", "set", str(epoch+30)))["ok"])
-            readback = fsw.link.txrx(1, SYS_RTC, bytes.fromhex("0100000000000000")).expect_ack(1, SYS_RTC, 4)
+            fsw.link.txrx(1, SYS_RTC, bytes.fromhex("0100000000000000")).expect_err(0)
+            readback = fsw.link.txrx(1, SYS_RTC).expect_ack(1, SYS_RTC, 4)
             self.assertAlmostEqual(struct.unpack("<I", readback)[0], epoch+30, delta=2)
             self.assertAlmostEqual(time.time(), host_before, delta=5)
         finally:
@@ -136,7 +137,7 @@ class Rtc(Base):
 
     def test_object_actions_and_reserved_bytes(self):
         for obj, action, reserved, arg in [(0,1,0,0),(2,2,0,0),(3,1,1,0),(4,1,0,1)]:
-            self.link.txrx(1, SYS_RTC, struct.pack("<BBHI", obj, action, reserved, arg)).expect_err(1)
+            self.link.txrx(1, SYS_RTC, struct.pack("<BBHI", obj, action, reserved, arg)).expect_err(0)
         for args in [("rtc","get"), ("obc","reboot"), ("exp","reset"), ("pdu","reset"), ("pdu","bootloader")]:
             reply = json.loads(self.fsw.console.run("--json", "sys_rtc_cfg", *args))
             self.assertTrue(reply["ok"], reply)

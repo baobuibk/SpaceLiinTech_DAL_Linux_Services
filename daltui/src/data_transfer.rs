@@ -35,9 +35,17 @@ fn command(addr: u8, text: String, payload: Vec<u8>) -> Cmd {
         addr,
         text,
         payload,
-        timeout: Duration::from_secs(30),
+        // Selection reads the entire source file on the OBC to compute its CRC32.
+        timeout: Duration::from_secs(if addr == 1 { 120 } else { 30 }),
     }
 }
+fn select_command(kind: u8, index: u32, chunk: u32) -> Cmd {
+    let mut payload = vec![kind];
+    payload.extend(index.to_le_bytes());
+    payload.extend((chunk as u16).to_le_bytes());
+    command(1, format!("dat_sel {kind} {index} {chunk}"), payload)
+}
+
 pub struct Transfer {
     pub filter: i32,
     pub kind: usize,
@@ -60,6 +68,7 @@ pub struct Transfer {
     part: PathBuf,
     final_path: PathBuf,
     broken: bool,
+    reselect_chunk: Option<u32>,
 }
 impl Default for Transfer {
     fn default() -> Self {
@@ -85,6 +94,7 @@ impl Default for Transfer {
             part: PathBuf::new(),
             final_path: PathBuf::new(),
             broken: false,
+            reselect_chunk: None,
         }
     }
 }
@@ -131,7 +141,7 @@ pub(crate) fn download_folder(kind: u8, name: &str) -> Option<&'static str> {
             _ => None,
         };
     }
-    if kind == 1 && ext == "jpg" {
+    if kind == 1 && matches!(ext, "jpg" | "7z") {
         if let Some((run, channel)) = stem.strip_prefix("ST").and_then(|s| s.split_once('U')) {
             if self_test_run(run)
                 && matches!(channel, "1" | "2" | "3" | "4") {
@@ -139,8 +149,9 @@ pub(crate) fn download_folder(kind: u8, name: &str) -> Option<&'static str> {
             }
         }
     }
-    if kind == 1 && matches!(ext, "jpg" | "avi") {
+    if kind == 1 && matches!(ext, "jpg" | "7z" | "avi") {
         let (cam, seq) = stem.strip_prefix("USB")?.split_once('_')?;
+        let seq = if ext == "7z" { seq.strip_suffix('V').unwrap_or(seq) } else { seq };
         if matches!(cam, "0" | "1" | "2" | "3")
             && (8..=10).contains(&seq.len())
             && seq.bytes().all(|b| b.is_ascii_digit())
@@ -168,12 +179,34 @@ impl Transfer {
         self.automatic = false;
         self.broken = true;
         self.selected = None;
+        self.reselect_chunk = None;
         self.download_path = None;
         self.counts = None;
         self.output = None;
         self.status = format!("Error: {e}; select file again");
     }
+    pub fn transport_error(&mut self, cmd: &Cmd, error: &str, rs422: bool) -> Option<Cmd> {
+        if let Some(m) = &self.selected {
+            if cmd.addr == 2 && self.output.is_some() {
+                if rs422 && self.automatic && m.chunk > 512 {
+                    let chunk = (m.chunk / 2).max(512);
+                    self.reselect_chunk = Some(chunk);
+                    self.status = format!("Retrying at byte {} with {chunk}-byte chunks", self.received);
+                    return Some(select_command(m.kind, m.index, chunk));
+                }
+            }
+        }
+        if self.output.is_some() && (cmd.addr == 2 || (cmd.addr == 1 && self.reselect_chunk.is_some())) {
+            self.busy = false;
+            self.automatic = false;
+            self.status = format!("Paused at byte {}: {error}. Press Download file to resume.", self.received);
+        } else {
+            self.fail(error);
+        }
+        None
+    }
     fn reset_download(&mut self) {
+        self.reselect_chunk = None;
         self.output = None;
         self.next = 0;
         self.received = 0;
@@ -184,7 +217,7 @@ impl Transfer {
         self.download_path = None;
         self.automatic = false;
     }
-    pub fn plan(&mut self, id: &str) -> Result<Vec<Cmd>, String> {
+    pub fn plan(&mut self, id: &str, baud: Option<u32>) -> Result<Vec<Cmd>, String> {
         if id == "obc.dat_cancel" {
             self.automatic = false;
             self.status = "Paused; pending chunk may finish".into();
@@ -207,14 +240,11 @@ impl Transfer {
                 if self.index >= counts[self.kind] {
                     return Err("File index is outside the current list".into());
                 }
-                let mut p = vec![self.kind as u8];
-                p.extend(self.index.to_le_bytes());
-                p.extend((self.chunk as u16).to_le_bytes());
-                command(
-                    1,
-                    format!("dat_sel {} {} {}", self.kind, self.index, self.chunk),
-                    p,
-                )
+                self.reselect_chunk = None;
+                // 8N1 uses ten wire bits per byte. Budget at most one second
+                // for a frame, leaving the other second for transport delays.
+                let limit = baud.map_or(32768, |b| (b / 10).saturating_sub(7).clamp(1, 32768));
+                select_command(self.kind as u8, self.index, (self.chunk as u32).min(limit))
             }
             "obc.dat_read" | "obc.dat_download" => {
                 let m = self.selected.as_ref().ok_or("Select a file first")?;
@@ -241,7 +271,12 @@ impl Transfer {
                     return Ok(vec![]);
                 }
                 self.automatic = id == "obc.dat_download";
-                self.get_command()
+                if let Some(chunk) = self.reselect_chunk {
+                    let m = self.selected.as_ref().unwrap();
+                    select_command(m.kind, m.index, chunk)
+                } else {
+                    self.get_command()
+                }
             }
             "obc.dat_mrk" => {
                 self.selected.as_ref().ok_or("Select a file first")?;
@@ -297,8 +332,8 @@ impl Transfer {
             || !matches!(
                 (kind, folder),
                 (0, "logs/hk" | "self_test")
-                    | (1, "images/exp" | "images/usb" | "images/mipi" | "self_test")
-                    | (2, "logs/lwl")
+                    | (1, "images/exp" | "images/usb" | "images/mipi" | "self_test" | "sci1")
+                    | (2, "logs/lwl" | "sci2")
             )
         {
             return Err("Download path does not match selected file/category".into());
@@ -323,13 +358,20 @@ impl Transfer {
                 .map(|s| format!("{s}."))
                 .unwrap_or_default()
         ));
-        self.output = Some(
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&self.part)
-                .map_err(|e| e.to_string())?,
-        );
+        let base = self.part.clone();
+        for suffix in 0u32.. {
+            if suffix > 0 {
+                self.part = base.with_extension(format!("{suffix}.part"));
+            }
+            match OpenOptions::new().write(true).create_new(true).open(&self.part) {
+                Ok(file) => {
+                    self.output = Some(file);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
         self.path = self.part.display().to_string();
         Ok(())
     }
@@ -373,9 +415,14 @@ impl Transfer {
                 let end = field
                     .iter()
                     .position(|b| *b == 0)
-                    .ok_or("OBC filename exceeds the 19-byte naming convention")?;
+                    .unwrap_or(field.len());
                 let name = std::str::from_utf8(&field[..end]).map_err(|_| "Invalid file name")?;
-                if name.is_empty()
+                let device = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+                let windows_device = matches!(device.as_str(), "CON" | "NUL" | "AUX" | "PRN") ||
+                    ["COM", "LPT"].iter().any(|prefix| device.strip_prefix(prefix)
+                        .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")));
+                if windows_device || name.ends_with(['.', ' ']) || name.contains([':', '*', '?', '"', '<', '>', '|']) ||
+                    name.is_empty()
                     || name == "."
                     || name == ".."
                     || name.contains(['/', '\\'])
@@ -401,9 +448,26 @@ impl Transfer {
                 {
                     return Err("Selection metadata does not match request/size".into());
                 }
+                if let Some(chunk) = self.reselect_chunk {
+                    let old = self.selected.as_ref().ok_or("Missing original selection")?;
+                    if m.chunk != chunk || m.kind != old.kind || m.index != old.index ||
+                        m.name != old.name || m.size != old.size || m.crc != old.crc {
+                        return Err("OBC file changed during recovery; partial file retained".into());
+                    }
+                    self.next = (self.received / u64::from(chunk)) as u32;
+                    self.selected = Some(m);
+                    self.reselect_chunk = None;
+                    self.status = format!("Reselected at byte {} with {chunk}-byte chunks", self.received);
+                    if self.automatic {
+                        self.busy = true;
+                        return Ok(Some(self.get_command()));
+                    }
+                    return Ok(None);
+                }
                 self.reset_download();
-                let folder = download_folder(m.kind, &m.name)
-                    .ok_or("Unknown local folder for this file category")?;
+                let folder = download_folder(m.kind, &m.name).unwrap_or(match m.kind {
+                    0 => "logs/hk", 1 => "sci1", 2 => "sci2", _ => return Err("Unknown file category".into()),
+                });
                 self.download_path = Some(format!("{folder}/{}", m.name));
                 self.selected = Some(m);
                 self.status = "OK: selected; ready to download".into();
@@ -417,10 +481,15 @@ impl Transfer {
                 {
                     return Err("Unexpected chunk index".into());
                 }
-                let expected = (m.size as u64 - self.received).min(m.chunk as u64) as usize;
+                let offset = u64::from(self.next) * u64::from(m.chunk);
+                let expected = (u64::from(m.size) - offset).min(u64::from(m.chunk)) as usize;
                 if p.len() != expected {
                     return Err("Invalid chunk length".into());
                 }
+                // A smaller chunk may start within the last confirmed chunk.
+                let skip = self.received.checked_sub(offset).ok_or("Gap in download")?;
+                if skip >= expected as u64 { return Err("Overlapping chunk outside resume position".into()); }
+                let p = &p[skip as usize..];
                 self.output
                     .as_mut()
                     .ok_or("No output file")?
@@ -520,14 +589,22 @@ mod tests {
         let mut t = Transfer::default();
         t.counts = Some([u32::MAX, 0, 0]);
         t.index = 65536;
-        let c = t.plan("obc.dat_select").unwrap().remove(0);
+        let c = t.plan("obc.dat_select", None).unwrap().remove(0);
         assert_eq!(c.payload, [0, 0, 0, 1, 0, 0, 16]);
-        assert!(t.plan("obc.dat_list").is_err());
+        assert!(t.plan("obc.dat_list", None).is_err());
     }
+    #[test]
+    fn serial_selection_leaves_time_for_driver_delays() {
+        let mut t = Transfer::default();
+        t.counts = Some([1, 0, 0]);
+        let c = t.plan("obc.dat_select", Some(9600)).unwrap().remove(0);
+        assert_eq!(u16::from_le_bytes(c.payload[5..7].try_into().unwrap()), 953);
+    }
+
     #[test]
     fn strict_metadata_and_counts() {
         let mut t = Transfer::default();
-        let c = t.plan("obc.dat_list").unwrap().remove(0);
+        let c = t.plan("obc.dat_list", None).unwrap().remove(0);
         assert!(t.reply(&c, &[0; 11]).is_err());
         assert!(t.reply(&c, &[0; 12]).is_ok());
         let c = command(1, "".into(), vec![0, 0, 0, 0, 0, 64, 0]);
@@ -553,14 +630,15 @@ mod tests {
     }
 
     #[test]
-    fn long_legacy_name_is_not_saved_under_a_truncated_name() {
+    fn twenty_byte_filename_uses_all_of_str20() {
         let mut t = Transfer::default();
         let mut tm = [0; 41];
         tm[5] = 64;
-        tm[9..29].fill(b'A');
+        tm[0] = 1;
+        tm[9..29].copy_from_slice(b"USB0_12345678901.jpg");
         let c = command(1, String::new(), vec![1, 0, 0, 0, 0, 64, 0]);
-        assert!(t.reply(&c, &tm).unwrap_err().contains("19-byte"));
-        assert!(t.download_path.is_none());
+        t.reply(&c, &tm).unwrap();
+        assert_eq!(t.selected.unwrap().name, "USB0_12345678901.jpg");
     }
 }
 
@@ -603,7 +681,7 @@ mod download_tests {
     #[test]
     fn automatic_download_verifies_and_publishes() {
         let (mut t, root) = transfer(b"123456789", 4);
-        let c = t.plan("obc.dat_download").unwrap().remove(0);
+        let c = t.plan("obc.dat_download", None).unwrap().remove(0);
         let next = t.reply(&c, b"1234").unwrap().unwrap();
         assert_eq!(next.payload, 1u32.to_le_bytes());
         let next = t.reply(&next, b"5678").unwrap().unwrap();
@@ -611,9 +689,53 @@ mod download_tests {
         assert!(t.verified);
         assert_eq!(fs::read(&t.final_path).unwrap(), b"123456789");
         assert!(!t.part.exists());
-        assert!(t.plan("obc.dat_download").is_err());
+        assert!(t.plan("obc.dat_download", None).is_err());
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn transport_error_keeps_only_confirmed_chunks_for_resume() {
+        let (mut t, root) = transfer(b"123456789", 4);
+        let first = t.plan("obc.dat_download", None).unwrap().remove(0);
+        let pending = t.reply(&first, b"1234").unwrap().unwrap();
+        assert!(t.transport_error(&pending, "package timeout", true).is_none());
+        assert!(!t.busy && !t.automatic);
+        assert_eq!(t.received, 4);
+        let retry = t.plan("obc.dat_download", None).unwrap().remove(0);
+        assert_eq!(retry.payload, pending.payload);
+        let last = t.reply(&retry, b"5678").unwrap().unwrap();
+        t.reply(&last, b"9").unwrap();
+        assert!(t.verified);
+        assert_eq!(fs::read(&t.final_path).unwrap(), b"123456789");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn smaller_chunks_resume_at_unaligned_byte_and_verify_source() {
+        let source: Vec<_> = (0..3305).map(|n| (n % 253) as u8).collect();
+        let (mut t, root) = transfer(&source, 1101);
+        let first = t.plan("obc.dat_download", None).unwrap().remove(0);
+        let get = t.reply(&first, &source[..1101]).unwrap().unwrap();
+        let select = t.transport_error(&get, "package timeout", true).unwrap();
+        assert_eq!(select.payload[5..], 550u16.to_le_bytes());
+        let mut meta = [0; 41];
+        meta[5..9].copy_from_slice(&550u32.to_le_bytes());
+        meta[9..17].copy_from_slice(b"test.bin");
+        meta[29..33].copy_from_slice(&(source.len() as u32).to_le_bytes());
+        meta[37..41].copy_from_slice(&7u32.to_le_bytes());
+        assert!(t.reply(&select, &meta).is_err()); // wrong source CRC
+        meta[33..37].copy_from_slice(&t.selected.as_ref().unwrap().crc.to_le_bytes());
+        let mut next = t.reply(&select, &meta).unwrap();
+        assert_eq!(t.next, 2);
+        assert_eq!(t.received, 1101);
+        while let Some(cmd) = next {
+            let offset = u32_at(&cmd.payload, 0) as usize * 550;
+            next = t.reply(&cmd, &source[offset..(offset + 550).min(source.len())]).unwrap();
+        }
+        assert!(t.verified);
+        assert_eq!(fs::read(&t.final_path).unwrap(), source);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn completed_download_keeps_exact_source_basename() {
         let (mut t, root) = transfer(b"abc", 3);
@@ -623,7 +745,7 @@ mod download_tests {
         t.selected.as_mut().unwrap().name = name.into();
         t.download_path = Some(format!("logs/hk/{name}"));
         t.open_output_in(&root).unwrap();
-        let c = t.plan("obc.dat_download").unwrap().remove(0);
+        let c = t.plan("obc.dat_download", None).unwrap().remove(0);
         t.reply(&c, b"abc").unwrap();
         assert_eq!(t.final_path, root.join("logs/hk").join(name));
         assert_eq!(fs::read(root.join("logs/hk").join(name)).unwrap(), b"abc");
@@ -655,7 +777,7 @@ mod download_tests {
         t.selected.as_mut().unwrap().name = "image sample-01.bin".into();
         t.download_path = Some("logs/hk/image sample-01.bin".into());
         t.open_output_in(&root).unwrap();
-        let c = t.plan("obc.dat_download").unwrap().remove(0);
+        let c = t.plan("obc.dat_download", None).unwrap().remove(0);
         t.reply(&c, b"abc").unwrap();
         assert!(root.join("logs/hk/image sample-01.bin").exists());
         fs::remove_dir_all(root).unwrap();
@@ -675,7 +797,10 @@ mod download_tests {
             (2, "logs/lwl", "LWL_1203143522.bin"),
             (1, "images/exp", "B0000040000007M.bin"),
             (1, "images/usb", "USB0_4294967295.jpg"),
+            (1, "images/usb", "USB0_0109173319.7z"),
+            (1, "self_test", "ST_0109173319U1.7z"),
             (1, "images/usb", "USB1_1211163030.avi"),
+            (1, "images/usb", "USB1_1211163030V.7z"),
             (1, "images/mipi", "M12_000003.png"),
             (2, "logs/lwl", "L0000040000007K.bin"),
         ] {
@@ -693,7 +818,7 @@ mod download_tests {
             tm[37] = 1;
             assert!(t.reply(&cmd, &tm).unwrap().is_none());
             t.open_output_in(&root).unwrap();
-            let c = t.plan("obc.dat_download").unwrap().remove(0);
+            let c = t.plan("obc.dat_download", None).unwrap().remove(0);
             t.reply(&c, b"abc").unwrap();
             assert_eq!(t.final_path, root.join(relative));
             assert_eq!(fs::read(&t.final_path).unwrap(), b"abc");
@@ -713,8 +838,8 @@ mod download_tests {
         for invalid in [
             "../test.bin",
             "logs/hk/other.bin",
-            "unknown.bin",
-            "P0000040000007K.bin",
+            "bad:name.jpg",
+            "nul.jpg",
         ] {
             let mut payload = [0u8; 41];
             payload[0] = 1;
@@ -728,12 +853,12 @@ mod download_tests {
     #[test]
     fn pause_waits_for_inflight_chunk_then_manual_resume() {
         let (mut t, root) = transfer(b"abcdef", 3);
-        let c = t.plan("obc.dat_download").unwrap().remove(0);
-        assert!(t.plan("obc.dat_delete").is_err());
-        assert!(t.plan("obc.dat_cancel").unwrap().is_empty());
+        let c = t.plan("obc.dat_download", None).unwrap().remove(0);
+        assert!(t.plan("obc.dat_delete", None).is_err());
+        assert!(t.plan("obc.dat_cancel", None).unwrap().is_empty());
         assert!(t.reply(&c, b"abc").unwrap().is_none());
         assert!(!t.verified);
-        let c = t.plan("obc.dat_read").unwrap().remove(0);
+        let c = t.plan("obc.dat_read", None).unwrap().remove(0);
         assert!(t.reply(&c, b"def").unwrap().is_none());
         assert!(t.verified);
         fs::remove_dir_all(root).unwrap();
@@ -741,24 +866,24 @@ mod download_tests {
     #[test]
     fn crc_mismatch_retains_partial_and_never_publishes() {
         let (mut t, root) = transfer(b"abc", 3);
-        let c = t.plan("obc.dat_download").unwrap().remove(0);
+        let c = t.plan("obc.dat_download", None).unwrap().remove(0);
         let error = t.reply(&c, b"xyz").unwrap_err();
         t.fail(&error);
         assert!(!t.verified);
         assert!(t.part.exists());
         assert!(!t.final_path.exists());
-        assert!(t.plan("obc.dat_delete").is_err());
+        assert!(t.plan("obc.dat_delete", None).is_err());
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn empty_file_needs_no_get_and_existing_destination_is_safe() {
         let (mut t, root) = transfer(b"", 64);
-        assert!(t.plan("obc.dat_download").unwrap().is_empty());
+        assert!(t.plan("obc.dat_download", None).unwrap().is_empty());
         assert!(t.verified);
         fs::remove_dir_all(root).unwrap();
         let (mut t, root) = transfer(b"a", 64);
         fs::write(&t.final_path, b"existing").unwrap();
-        let c = t.plan("obc.dat_download").unwrap().remove(0);
+        let c = t.plan("obc.dat_download", None).unwrap().remove(0);
         assert!(t.reply(&c, b"a").is_err());
         assert_eq!(fs::read(&t.final_path).unwrap(), b"existing");
         assert!(t.part.exists());
@@ -767,7 +892,7 @@ mod download_tests {
     #[test]
     fn wrong_chunk_length_does_not_advance_progress() {
         let (mut t, root) = transfer(b"abc", 3);
-        let c = t.plan("obc.dat_read").unwrap().remove(0);
+        let c = t.plan("obc.dat_read", None).unwrap().remove(0);
         assert!(t.reply(&c, b"ab").is_err());
         assert_eq!(t.received, 0);
         assert_eq!(t.next, 0);

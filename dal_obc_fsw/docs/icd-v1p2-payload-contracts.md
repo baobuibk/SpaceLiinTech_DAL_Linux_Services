@@ -18,7 +18,7 @@ Lengths below are **payload bytes**, excluding the five-byte header and two-byte
 | --- | --- | ---: | ---: | --- |
 | 00/00 | ping | 0 | 4 | Uptime ACK |
 | 01/00 | sys_info | 0 / 1 | 96 | [Identity and self-test](#identity-and-self-test) |
-| 01/01 | sys_rtc_cfg | 0 / 4 | 4 | UTC Unix epoch U32. DAL also accepts an [8-byte object/action TC](icd1.2.md#cmd-01-01-payload) |
+| 01/01 | sys_rtc_cfg | 0 / 4 | 4 | UTC Unix epoch U32. Reset/reboot are local console commands |
 | 01/02 | pwr_adj_cfg | 0 / 8 | 8 | [Adjustable power](#adjustable-power) |
 | 01/03 | pwr_en | 0 / 2 | 2 | [Power selection](#power-selection) |
 | 01/04 | pwr_stat | 1 | N ≤ 200 | Selectors 0–3; [power records and PDU trailer](icd-v1p2-console-mapping.md#pwr_stat-0104-native-v12) |
@@ -155,7 +155,7 @@ Native `rba_ctl` TC remains eight bytes: object U8 (0x01 individual motor, 0xA1 
 
 ## Thermal profiles
 
-The PDF reserves 02/03 and 02/04. Both return `ERR 03` in the FSW.
+The FSW routes native 02/03 and 02/04 to the EXP thermal profile service. An empty GET selects heater 0. See the [native integration profile](native-v12.md).
 
 ## DAL extensions outside ICD command addresses
 

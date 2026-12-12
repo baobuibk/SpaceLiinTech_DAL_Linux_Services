@@ -30,6 +30,7 @@
 #include <fcntl.h>
 #include <termios.h>
 #include <errno.h>
+#include <math.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -112,7 +113,7 @@ static void hex_dump(const uint8_t *data, size_t len)
  * ========================================================================= */
 static int open_serial(const char *path, speed_t baud)
 {
-    int fd = open(path, O_RDWR | O_NOCTTY);
+    int fd = open(path, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
         return -1;
 
@@ -148,36 +149,29 @@ static int open_serial(const char *path, speed_t baud)
     return fd;
 }
 
-static ssize_t write_full(int fd, const uint8_t *buf, size_t len)
-{
-    size_t sent = 0;
-    int    stall_count = 0;
+static double elapsed_ms_since(const struct timespec *start);
 
+/* A blocked consumer must not hold the native dispatcher beyond one package. */
+static ssize_t write_frame(int fd, const uint8_t *buf, size_t len, bool socket_peer)
+{
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    struct pollfd peer = {.fd = fd, .events = POLLOUT};
+    size_t sent = 0;
     while (sent < len) {
-        ssize_t n = write(fd, buf + sent, len - sent);
-        if (n < 0) {
-            if (errno == EINTR) continue;
+        double left = BEE_DAL_PACKAGE_TIMEOUT_MS - elapsed_ms_since(&start);
+        if (left <= 0) { errno = ETIMEDOUT; return -1; }
+        int ready = poll(&peer, 1, (int)ceil(left));
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready < 0) return -1;
+        if (!ready || elapsed_ms_since(&start) >= BEE_DAL_PACKAGE_TIMEOUT_MS) {
+            errno = ETIMEDOUT;
             return -1;
         }
-        if (n == 0) {
-            if (++stall_count > 100) {
-                errno = EIO;
-                return -1;
-            }
-            continue;
-        }
-        stall_count = 0;
-        sent += (size_t)n;
-    }
-    return (ssize_t)sent;
-}
-
-static ssize_t send_socket_full(int fd, const uint8_t *buf, size_t len)
-{
-    size_t sent = 0;
-    while (sent < len) {
-        ssize_t n = send(fd, buf + sent, len - sent, MSG_NOSIGNAL);
-        if (n < 0 && errno == EINTR) continue;
+        if (!(peer.revents & POLLOUT)) { errno = EIO; return -1; }
+        ssize_t n = socket_peer ? send(fd, buf + sent, len - sent, MSG_NOSIGNAL | MSG_DONTWAIT)
+                                : write(fd, buf + sent, len - sent);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (n <= 0) return -1;
         sent += (size_t)n;
     }
@@ -221,8 +215,7 @@ static void send_tm(uint8_t ack_err, uint8_t addr_errcode,
     }
 
     int target = g_reply_fd >= 0 ? g_reply_fd : g_fd;
-    if ((g_reply_fd >= 0 ? send_socket_full(target, out, (size_t)n)
-                         : write_full(target, out, (size_t)n)) < 0)
+    if (write_frame(target, out, (size_t)n, g_reply_fd >= 0) < 0)
         fprintf(stderr, "[BEE-DAL] write failed: %s\n", strerror(errno));
 }
 
@@ -599,6 +592,12 @@ static void handle_fld_cfg(const bee_dal_tc_frame_t *f)
     char command[96], reply[4096];
     const uint8_t *p = f->payload;
     if (f->length != 0 && f->length != 32) { send_err(BEE_DAL_ERR_TC_INVALID); return; }
+    if (!f->length) {
+        const uint8_t read_flow[32] = {4, 1, 4};  /* fluidic default: flow sensor 1 */
+        unsigned err = flow_wire_cfg(read_flow, out);
+        if (err) send_err(err); else send_ack(f, out, sizeof(out));
+        return;
+    }
     uint8_t pump_fields[32];
     if (f->type == 1 && f->length == 32) {
         if (p[0] == FLD_COLLECT_DEVICE) { handle_fld_collect(f); return; }
@@ -635,10 +634,12 @@ execute:
 
 static void handle_delivery_cfg(const bee_dal_tc_frame_t *f)
 {
-    if (f->length != 32) { send_err(BEE_DAL_ERR_TC_INVALID); return; }
-    if (f->payload[0] != 1 || f->payload[1] != 1) { send_err(BEE_DAL_ERR_DATA); return; }
+    const uint8_t get_delivery[32] = {1, 1, 2};
+    if (f->length && f->length != 32) { send_err(BEE_DAL_ERR_TC_INVALID); return; }
+    const uint8_t *request = f->length ? f->payload : get_delivery;
+    if (request[0] != 1 || request[1] != 1) { send_err(BEE_DAL_ERR_DATA); return; }
     uint8_t out[32] = {0};
-    unsigned err = dose_wire_cfg(f->payload, out);
+    unsigned err = dose_wire_cfg(request, out);
     if (err) send_err(err); else send_ack(f, out, sizeof(out));
 }
 
@@ -669,6 +670,61 @@ static unsigned exp_profile_cfg(const uint8_t p[32], uint8_t out[32], bool tagge
     }
     if (out[0]!=p[0] || out[1]!=p[1] || out[2]!=p[2]) return BEE_DAL_ERR_DATA;
     return 0;
+}
+
+static void handle_thp_cfg(const bee_dal_tc_frame_t *f)
+{
+    if (f->length != 0 && f->length != 32) {
+        send_err(BEE_DAL_ERR_TC_INVALID); return;
+    }
+    const uint8_t default_profile[32] = {0};
+    const uint8_t *p = f->length ? f->payload : default_profile;
+    if (f->length && p[0] != 1) {
+        send_err(BEE_DAL_ERR_DATA); return;
+    }
+    if (p[0]>1 || p[1]>1 || p[2]>=(p[1]?2:4)) {send_err(BEE_DAL_ERR_DATA);return;}
+    if (!p[0]) {
+        for (unsigned i=3;i<32;i++) if (p[i]) {send_err(BEE_DAL_ERR_DATA);return;}
+    } else if (!p[1]) {
+        for (unsigned i=28;i<32;i++) if (p[i]) {send_err(BEE_DAL_ERR_DATA);return;}
+    }
+    uint8_t out[32];
+    unsigned err=exp_profile_cfg(p,out,false);
+    if (err) {send_err(err);return;}
+    send_ack(f,out,32);
+}
+
+static unsigned exp_profile_ctl(uint8_t selector, uint8_t *out)
+{
+    unsigned kind=(selector>>2)&1u;
+    char command[24],reply[256];
+    snprintf(command,sizeof(command),"thp_wire_ctl %02x",selector);
+    if (exp_uart_command(command,reply,sizeof(reply))!=0) return BEE_DAL_ERR_UNKNOWN;
+    const char *hex=strstr(reply,"THP_CTL ");
+    unsigned value;int consumed=0;
+    if (!hex || sscanf(hex+8,"%2x%n",&value,&consumed)!=1 || consumed!=2 ||
+        (value&7u)>(kind?4u:2u)) return BEE_DAL_ERR_DATA;
+    uint8_t status=(uint8_t)value;
+    if ((!!(status&0x80u))!=
+        (kind?((status&7u)>=1u && (status&7u)<=3u):((status&7u)==1u))) {
+        return BEE_DAL_ERR_DATA;
+    }
+    *out=status;
+    return 0;
+}
+
+static void handle_thp_ctl(const bee_dal_tc_frame_t *f)
+{
+    if (f->length > 1) {send_err(BEE_DAL_ERR_TC_INVALID);return;}
+    uint8_t selector = f->length ? f->payload[0] : 0;
+    unsigned channel=selector&3u,kind=(selector>>2)&1u,action=(selector>>3)&3u;
+    if ((selector&0xe0u) || (kind && (channel>1u || action==3u))) {
+        send_err(BEE_DAL_ERR_DATA);return;
+    }
+    uint8_t status;
+    unsigned err=exp_profile_ctl(selector,&status);
+    if (err) {send_err(err);return;}
+    send_ack(f,&status,1);
 }
 
 static void handle_delivery_ctl(const bee_dal_tc_frame_t *f)
@@ -1467,7 +1523,7 @@ static void handle_sys_rtc(const bee_dal_tc_frame_t *f)
 {
     bool set_clock = f->length == 4;
     size_t off = 0;
-    if (f->length == 8) {
+    if (g_local_reply && f->length == 8) {
         const uint8_t *p = f->payload;
         if (p[2] || p[3]) { send_err(BEE_DAL_ERR_DATA); return; }
         set_clock = p[0] == 1 && p[1] == 1;
@@ -1553,9 +1609,9 @@ static void handle_dat_sel(const bee_dal_tc_frame_t *f)
 
     if (data_type > BEE_DAL_DATA_TYPE_SCI2) { send_err(BEE_DAL_ERR_TC_INVALID); return; }
 
-    if (chunk_size == 0 || chunk_size > BEE_DAL_MAX_PAYLOAD) {
+    if (chunk_size == 0 || chunk_size > BEE_DAL_MAX_CHUNK) {
         fprintf(stderr, "[BEE-DAL] dat_sel: chunk_size=%u exceeds current max %u\n",
-                chunk_size, (unsigned)BEE_DAL_MAX_PAYLOAD);
+                chunk_size, (unsigned)BEE_DAL_MAX_CHUNK);
         send_err(BEE_DAL_ERR_DATA);
         return;
     }
@@ -1604,7 +1660,7 @@ static void handle_dat_get(const bee_dal_tc_frame_t *f)
     size_t   off         = 0;
     uint32_t chunk_index = bee_dal_get_u32(f->payload, &off);
 
-    uint8_t  chunk_buf[BEE_DAL_MAX_PAYLOAD];
+    uint8_t  chunk_buf[BEE_DAL_MAX_CHUNK];
     uint16_t chunk_len = 0;
     xerr_t err = bee_dal_files_read_chunk(g_dat_snap_id, g_dat_data_type, g_dat_index,
                                           chunk_index, g_dat_chunk_size,
@@ -1660,7 +1716,6 @@ static void handle_dat_mark(const bee_dal_tc_frame_t *f)
     size_t  off  = 0;
     uint8_t mark = bee_dal_get_u8(f->payload, &off);
 
-    if (mark == BEE_DAL_MARK_RESERVED) { send_err(BEE_DAL_ERR_TC_INVALID); return; }
     if (!g_dat_selected) { send_err(BEE_DAL_ERR_DATA); return; }
 
     xerr_t err = bee_dal_files_mark(g_dat_snap_id, g_dat_data_type, g_dat_index, mark);
@@ -1687,8 +1742,8 @@ static void handle_lev(const bee_dal_tc_frame_t *f)
 {
     static const unsigned sizes[] = {130,32,8,0};
     unsigned expected = sizes[f->addr - 0x20];
-    bool read_offsets = f->addr == 0x20 && f->length == 1 && f->payload[0] == 0;
-    bool timed_move = f->addr == 0x22 && f->length == 12 && f->payload[0] == 10;
+    bool read_offsets = g_local_reply && f->addr == 0x20 && f->length == 1 && f->payload[0] == 0;
+    bool timed_move = g_local_reply && f->addr == 0x22 && f->length == 12 && f->payload[0] == 10;
     if (f->length != expected && !(f->addr < 0x22 && !f->length) && !read_offsets && !timed_move) {
         send_err(BEE_DAL_ERR_TC_INVALID);
         return;
@@ -1729,8 +1784,37 @@ static bool fast_request(const bee_dal_tc_frame_t *f)
            (f->addr==2 && f->length==8 && f->payload[2]==2);
 }
 
+/* Accepted TC payload sizes from the detailed native tables, printed pp. 12-34.
+ * Unassigned addresses fall through to the dispatcher's unsupported-command reply. */
+static bool valid_native_size(const bee_dal_tc_frame_t *f)
+{
+    uint16_t n = f->length;
+    switch (((unsigned)f->type << 8) | f->addr) {
+    case 0x000: case 0x112: case 0x115: case 0x118: case 0x11b:
+    case 0x123: case 0x200: case 0x303: case 0x400: return n == 0;
+    case 0x100: case 0x204: case 0x206: return n <= 1;
+    case 0x101: return n == 0 || n == 4;
+    case 0x102: case 0x105: case 0x401: return n == 0 || n == 8;
+    case 0x103: return n == 0 || n == 2;
+    case 0x104: case 0x106: case 0x300: case 0x305: return n == 1;
+    case 0x110: case 0x113: case 0x116: case 0x119: case 0x121:
+    case 0x201: case 0x203: case 0x205: case 0x209: return n == 0 || n == 32;
+    case 0x111: case 0x114: case 0x117: case 0x11a: case 0x122: case 0x202: return n == 8;
+    case 0x120: return n == 0 || n == 130;
+    case 0x207: case 0x208: return n == 32;
+    case 0x301: return n == 7;
+    case 0x302: return n == 4;
+    case 0x304: return n == 5;
+    default: return true;
+    }
+}
+
 static void dispatch(const bee_dal_tc_frame_t *f)
 {
+    if (!g_local_reply && !valid_native_size(f)) {
+        send_err(BEE_DAL_ERR_TC_INVALID);
+        return;
+    }
     if (!system_experiment_internal() && system_experiment_owned()) {
         bool manual_fluid = f->type == 1 && (f->addr == 0x17 ||
             (f->addr == 0x16 && f->length && !(f->payload[0]==9 && (f->payload[2]==0 || f->payload[2]==3 || f->payload[2]==4))));
@@ -1797,7 +1881,7 @@ static void dispatch(const bee_dal_tc_frame_t *f)
         break;
 
     case BEE_DAL_TYPE_EXP_CTRL:
-        if (f->length && (f->payload[0]==3 || f->payload[0]==4)) {
+        if ((f->addr==1 || f->addr==2) && f->length && (f->payload[0]==3 || f->payload[0]==4)) {
             if (f->addr==1 && f->length==32) {
                 uint8_t out[32];
                 if (system_experiment_cfg(f->payload,out)) send_ack(f,out,32);
@@ -1808,6 +1892,8 @@ static void dispatch(const bee_dal_tc_frame_t *f)
             } else send_err(BEE_DAL_ERR_TC_INVALID);
             return;
         }
+        if (f->addr==3) { handle_thp_cfg(f); return; }
+        if (f->addr==4) { handle_thp_ctl(f); return; }
         if (f->addr==0x00) {handle_delivery_stat(f);return;}
         if (f->addr==0x01) {handle_delivery_cfg(f);return;}
         if (f->addr==0x02) {handle_delivery_ctl(f);return;}
@@ -1837,6 +1923,7 @@ static double elapsed_ms_since(const struct timespec *start)
 
 typedef struct {
     bee_dal_decoder_t decoder;
+    struct timespec frame_start;
     uint8_t raw[BEE_DAL_TC_HDR_LEN + BEE_DAL_MAX_PAYLOAD + 2];
     size_t raw_len;
 } rx_state_t;
@@ -1847,27 +1934,33 @@ static void rx_state_init(rx_state_t *state)
     bee_dal_decoder_init(&state->decoder);
 }
 
-static void rx_idle(rx_state_t *state)
+static void rx_check_deadline(rx_state_t *state)
 {
-    if (bee_dal_decoder_idle(&state->decoder, DAL_OBC_RS422_READ_TIMEOUT_MS) ==
-        BEE_DAL_DEC_TIMEOUT) {
-        fprintf(stderr, "[BEE-DAL] inter-byte timeout -- decoder resynced\n");
+    if (bee_dal_decoder_pending(&state->decoder) &&
+        elapsed_ms_since(&state->frame_start) >= BEE_DAL_PACKAGE_TIMEOUT_MS) {
+        fprintf(stderr, "[BEE-DAL] package timeout after %zu frame bytes\n", state->raw_len);
+        bee_dal_decoder_init(&state->decoder);
         state->raw_len = 0;
     }
 }
 
 static void rx_byte(rx_state_t *state, uint8_t byte, int reply_fd)
 {
-    if (state->raw_len == 0 && byte != BEE_DAL_START_BYTE) {
-        /* Garbage before the frame start is discarded by the shared decoder. */
-    } else if (state->raw_len < sizeof(state->raw)) {
-        state->raw[state->raw_len++] = byte;
+    rx_check_deadline(state);
+    if (!bee_dal_decoder_pending(&state->decoder)) {
+        if (byte != BEE_DAL_START_BYTE) return;
+        state->raw_len = 0;
+        clock_gettime(CLOCK_MONOTONIC, &state->frame_start);
     }
+    if (state->raw_len < sizeof(state->raw))
+        state->raw[state->raw_len++] = byte;
 
     bee_dal_tc_frame_t frame;
     bee_dal_dec_result_t result = bee_dal_decoder_feed(&state->decoder, byte, &frame);
     if (result == BEE_DAL_DEC_FRAME_OK) {
-        bool trace = g_verbose && !(g_quiet_housekeeping && is_housekeeping_read(&frame));
+        /* The normal flight log would hex-dump every bulk payload twice. */
+        bool chunk = frame.type == BEE_DAL_TYPE_DATA_XFER && frame.addr == BEE_DAL_DAT_GET;
+        bool trace = g_verbose && !(g_quiet_housekeeping && (chunk || is_housekeeping_read(&frame)));
         if (trace) {
             printf("[RX] frame (%zu bytes):\n", state->raw_len);
             hex_dump(state->raw, state->raw_len);
@@ -1909,16 +2002,16 @@ static void *rx_thread(void *arg)
     rx_state_init(&state);
     printf("[BEE-DAL] RX thread started on %s\n", serial_port());
     while (g_running) {
-        uint8_t byte;
-        ssize_t n = read(g_fd, &byte, 1);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            fprintf(stderr, "[BEE-DAL] read error: %s -- RX thread exiting\n", strerror(errno));
-            g_running = false;
-            break;
-        }
-        if (n == 0) { rx_idle(&state); continue; }
-        rx_byte(&state, byte, -1);
+        struct pollfd port = {.fd = g_fd, .events = POLLIN};
+        int ready = poll(&port, 1, DAL_OBC_RS422_READ_TIMEOUT_MS);
+        if (ready < 0 && errno == EINTR) continue;
+        if (!ready) { rx_check_deadline(&state); continue; }
+        if (ready < 0 || !(port.revents & POLLIN)) break;
+        uint8_t bytes[4096];
+        ssize_t n = read(g_fd, bytes, sizeof(bytes));
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (n <= 0) break;
+        for (ssize_t i = 0; i < n && g_running; ++i) rx_byte(&state, bytes[i], -1);
     }
     printf("[BEE-DAL] RX thread stopped\n");
     return NULL;
@@ -1999,7 +2092,7 @@ static void *socket_thread(void *arg)
                 if (errno == EINTR) continue;
                 break;
             }
-            if (!ready) { rx_idle(&state); continue; }
+            if (!ready) { rx_check_deadline(&state); continue; }
             uint8_t bytes[512];
             ssize_t count = read(client, bytes, sizeof(bytes));
             if (count <= 0) break;
@@ -2113,7 +2206,7 @@ int bee_dal_tmtc_execute_local(uint8_t type, uint8_t addr,
                                const uint8_t *payload, uint16_t length,
                                bee_dal_local_reply_t *reply)
 {
-    if (!reply || length > BEE_DAL_MAX_PAYLOAD || (length && !payload))
+    if (!reply || (length && !payload))
         return XERR_INVAL;
     bee_dal_tc_frame_t frame = { .type = type, .addr = addr, .length = length };
     if (length) memcpy(frame.payload, payload, length);

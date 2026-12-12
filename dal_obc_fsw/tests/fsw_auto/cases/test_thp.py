@@ -1,14 +1,15 @@
-"""Unimplemented thermal-profile addresses must never dispatch commands to EXP."""
+"""Thermal profile GET uses the native experiment addresses and the real gateway."""
+from fsw_auto.fake_exp import ExpModel
 from fsw_auto.fixtures import FswTestCase
 
 
 class Thp(FswTestCase):
-    def test_thp_unsupported_on_wire_and_console(self):
-        before = len(self.fsw.exp.commands)
-        for addr, payload in ((3, b""), (3, bytes(32)), (4, b""), (4, b"\x01"), (4, b"\x02")):
-            with self.subTest(addr=addr, payload=payload):
-                self.link.txrx(2, addr, payload).expect_err(3)
-        for name in ("thp_cfg", "thp_en"):
-            self.assertNotIn(name, self.fsw.console.run("help"))
-        self.assertFalse(any(cmd.startswith(("thp_wire_ctl", "thp_wire_cfg"))
-                             for cmd in self.fsw.exp.commands[before:]))
+    exp_responder = ExpModel()
+
+    def test_native_heater_get_set_and_status(self):
+        record = bytearray(self.link.txrx(2, 3).expect_ack(2, 3, 32))
+        record[0] = 1
+        self.assertEqual(self.link.txrx(2, 3, record).expect_ack(2, 3, 32), record)
+        self.link.txrx(2, 4).expect_ack(2, 4, 1)
+        self.link.txrx(2, 4, bytes([0x10])).expect_ack(2, 4, 1)
+        self.link.txrx(2, 3, bytes(32)).expect_err(1)

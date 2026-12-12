@@ -56,7 +56,7 @@ To choose a destination in PowerShell:
   $env:DAL_TUI_DOWNLOAD_DIR = "$env:USERPROFILE\Downloads\DAL"
   .\daltui.exe --rs422 COM3 --baud 921600 --poll
 Use a local NTFS destination: verified downloads are published using a hard link.
-Wait for "DONE: saved, CRC32 verified"; failed/incomplete files retain .part.
+During Download file, DALTUI can reduce the chunk size and resume automatically after repeated RS-422 errors. If paused, press Download file again in the same session. Wait for "DONE: saved, CRC32 verified". Partial files retain .part.
 Use only one file-transfer client at a time.
 
 DALTUI reads the complete ASCII basename from the 20-byte filename field of the native dat_sel reply. New OBC filenames occupy at most 19 bytes including the extension. The file category and naming convention identify the source folder under the data root. Legacy names that fill the field cannot be recovered through this interface.
@@ -162,3 +162,6 @@ A transaction already in progress is allowed to finish; RS-422 frames are never
 interleaved. Explicit operator-requested slow reads remain available.
 A status transport error is retried rather than treated as a failed capture.
 Install matching OBC flight software and DALTUI builds.
+
+USB videos: download USBn_MMDDHHMMSSV.7z from SCI1 and open it in 7-Zip with password slt_dal to extract the AVI.
+USB still photos: download the .7z from SCI1. Open in 7-Zip with password slt_dal to extract the original JPEG with EXIF.

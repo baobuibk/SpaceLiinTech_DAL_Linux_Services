@@ -150,38 +150,32 @@ impl Lev {
     pub fn command(&self, action: &str) -> Result<Cmd, String> {
         let mut p = Vec::new();
         let (addr, text) = match action {
-            "trap_start" | "move_start" => {
-                let moving = action == "move_start";
-                let [x, y, z] = self.experiment_points[usize::from(moving)];
-                let (op, flags, text) = if moving {
-                    (
-                        10,
-                        0,
-                        format!(
-                            "lev_ctl move_to {x} {y} {z} {} {}",
-                            self.points_per_segment, self.interval_ms
-                        ),
-                    )
+            "trap_start" => {
+                let [x, y, z] = self.experiment_points[0];
+                let flags = self.use_cal as u8;
+                p.extend([9, flags]);
+                for v in [x, y, z] { p.extend(v.to_le_bytes()); }
+                (0x22, format!("lev_ctl trap_at {flags} {x} {y} {z}"))
+            }
+            "move_setup" | "move_start" => {
+                let mut config = vec![2, 10];
+                for v in self.experiment_points[1] { config.extend(v.to_le_bytes()); }
+                config.extend(self.points_per_segment.to_le_bytes());
+                config.extend(self.interval_ms.to_le_bytes());
+                let id = !crate::data_transfer::crc_update(!0, &config);
+                if action == "move_setup" {
+                    p = config;
+                    p.resize(32, 0);
+                    (0x21, format!("lev_cfg set {}", proto::to_hex(&p)))
                 } else {
-                    let flags = self.use_cal as u8; // The experiment UI uses the 60 mm array.
-                    (9, flags, format!("lev_ctl trap_at {flags} {x} {y} {z}"))
-                };
-                p.extend([op, flags]);
-                for coordinate in [x, y, z] {
-                    p.extend(coordinate.to_le_bytes());
+                    p.extend([11, 0, 0, 0]);
+                    p.extend(id.to_le_bytes());
+                    (0x22, format!("lev_ctl move_configured {id}"))
                 }
-                if moving {
-                    p.extend(self.points_per_segment.to_le_bytes());
-                    p.extend(self.interval_ms.to_le_bytes());
-                }
-                (0x22, text)
             }
             "stat" => (0x23, "lev_stat".into()),
             "cfg_get" => (0x21, "lev_cfg get".into()),
-            "cal_get" => {
-                p.push(0);
-                (0x20, "lev_calib read".into())
-            }
+            "cal_get" => (0x20, "lev_calib get".into()),
             "cal_set" => {
                 p.extend([1, 0]);
                 for v in self.offsets {
@@ -253,7 +247,7 @@ impl Lev {
             return Err("LEV readback differs from the submitted values".into());
         }
         match c.addr {
-            0x20 if c.payload == [0] && p == [0; 130] => {
+            0x20 if c.payload.is_empty() && p == [0; 130] => {
                 self.offset_status = "NULL".into();
                 Ok("OBC offsets: NULL".into())
             }
@@ -266,6 +260,7 @@ impl Lev {
                 }
                 Ok("128 calibration offsets confirmed".into())
             }
+            0x21 if p.len() == 32 && p[..2] == [2, 10] => Ok("Move parameters confirmed".into()),
             0x21 if p.len() == 32
                 && p[0] == 1
                 && (1..=4).contains(&p[1])
@@ -368,8 +363,11 @@ mod tests {
         assert_eq!(trap.payload, [9, 1, 244, 255, 0, 0, 0, 0]);
         assert_eq!(trap.text, "lev_ctl trap_at 1 -12 0 0");
         let dest = lev.command("move_start").unwrap();
-        assert_eq!(dest.payload, [10, 0, 0, 0, 0, 0, 190, 0, 244, 1, 136, 19]);
-        assert_eq!(dest.text, "lev_ctl move_to 0 0 190 500 5000");
+        let cfg = lev.command("move_setup").unwrap();
+        assert_eq!(&cfg.payload[..12], &[2, 10, 0, 0, 0, 0, 190, 0, 244, 1, 136, 19]);
+        let id = !crate::data_transfer::crc_update(!0, &cfg.payload[..12]);
+        assert_eq!(dest.payload, [[11, 0, 0, 0], id.to_le_bytes()].concat());
+        assert!(cfg.native_tc_valid() && dest.native_tc_valid());
     }
 
     #[test]

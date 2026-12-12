@@ -260,6 +260,7 @@ static bool active_daily_csv(const char *name)
 static void scan_add_file(uint8_t type, const char *relpath, const char *name,
                           uint32_t *stored, uint32_t *seen)
 {
+    if (strlen(name) > 20) return;  /* dat_sel STR(20) must preserve the basename */
     char full[512];
     int n = snprintf(full, sizeof(full), "%s/%s", g_files.data_dir, relpath);
     if (n < 0 || (size_t)n >= sizeof(full)) return;
@@ -285,9 +286,9 @@ static const char *const source_dirs[3][5] = {
 /* Only published mission products belong in the flat downlink catalog. */
 static bool flat_product(uint8_t type, const char *name)
 {
-    static const char *const patterns[3][8] = {
+    static const char *const patterns[3][10] = {
         {"HK[0-2]_*.csv", "HK[0-2]E_*.csv", "ST_*.csv", NULL},
-        {"USB[0-3]_*.avi", "USB[0-3]_*.jpg", "ST_*U[1-4].jpg", "M[01][0-3]_*.raw",
+        {"USB[0-3]_*.7z", "ST_*U[1-4].7z", "USB[0-3]_*.avi", "USB[0-3]_*.jpg", "ST_*U[1-4].jpg", "M[01][0-3]_*.raw",
          "M[01][0-3]_*.png", "IR[01]_*.bin", "[AB]??????????????.bin", NULL},
         {"LWL_*.bin", "L??????????????.bin", NULL}
     };
@@ -334,7 +335,8 @@ static void scan_source(uint8_t type, const char *volume, const char *folder, ui
         if (!*folder && !flat_product(type, ent->d_name)) continue;
         if (strcmp(folder, "self_test") == 0) {
             const char *ext = strrchr(ent->d_name, '.');
-            if (!ext || strcmp(ext, type == 0 ? ".csv" : ".jpg") != 0) continue;
+            if (!ext) continue;
+            if (type == 0 ? strcmp(ext, ".csv") : (strcmp(ext, ".jpg") && strcmp(ext, ".7z"))) continue;
         }
         char relative[BEE_DAL_FILES_REL_PATH_MAX];
         if (snprintf(relative, sizeof(relative), "%s%s%s%s", volume, folder, *folder ? "/" : "", ent->d_name) >=

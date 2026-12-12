@@ -77,7 +77,11 @@ OBC and EXP tabs have several pages, switched with `<` / `>` (or `,` / `.`). The
 | PDU | Mode, flags, VOUT/+12/+5_TRANS/+5 rails, faults, events; VOUT/TRANS enable, setpoint, fault clear, PDU reset |
 | LOG | Every command, refusal and fault, newest last |
 
-Capture paths follow the flight software: USB `/home/bee/data/images/usb/USBn_NNNNNNNN.jpg`
+Capture JPEG and USB self-test produce one encrypted 7z archive per shot. In SCI1,
+download the archive and open it with 7-Zip using the shared password `slt_dal`.
+The enclosed JPEG retains the archive stem and EXIF capture metadata.
+
+Capture paths follow the flight software: USB `/home/bee/data/images/usb/USBn_MMDDHHMMSS.7z`
 (MJPG), MIPI `/home/bee/data/images/mipi/Mcs_NNNNNN.png` with a matching `.raw`
 (5120x3840 BG10) retained alongside it.
 Frequency, voltage and speed values are *staged*: they change on screen (yellow `->` shows
@@ -97,7 +101,7 @@ supervises the mapped MIN/MAX switches; **HOME** still uses HOME. Read settings 
 mapping before those actions. The built-in simulator models mode selection and finite steps,
 but does not simulate physical optical switch transitions.
 
-In **OBC → Camera**, set **Video duration (s)** (1–60, initially 10), select **Record video**, and watch the USB capture status. **Stop recording** finishes the selected camera's clip early. The OBC also finishes it if the PC disconnects. After **Video saved**, list SCI1 products in Data Transfer and download the `USBn_MMDDHHMMSS.avi` file.
+In **OBC → Camera**, set **Video duration (s)** (1–60, initially 10), select **Record video**, and watch the USB capture status. **Stop recording** finishes the selected camera's clip early. The OBC also finishes it if the PC disconnects. After **Video saved**, list SCI1 products in Data Transfer and download `USBn_MMDDHHMMSSV.7z`. Open it in 7-Zip with the shared password `slt_dal` to extract `USBn_MMDDHHMMSS.avi`. Finalizing includes encryption and archive verification.
 
 ## EXP heater control
 
@@ -327,7 +331,7 @@ FSW and DALTUI on OBC/Pi together; the older power board/mask request is rejecte
 
 ### OBC → Data transfer (ICD v1.2)
 
-DALTUI reads the complete ASCII basename from the 20-byte filename field of the native `dat_sel` reply. New OBC filenames occupy at most 19 bytes including the extension. The file category and naming convention identify the source folder under the data root. Legacy names that fill the field cannot be recovered through this interface.
+DALTUI reads the complete ASCII basename from the 20-byte filename field of the native `dat_sel` reply. New OBC filenames occupy at most 19 bytes including the extension. The file category and naming convention identify the source folder under the data root. A basename occupying all 20 bytes needs no terminator. A valid unfamiliar SCI basename is downloaded under sci1 or sci2. Names longer than 20 bytes cannot be represented in native metadata.
 
 Use List files → Select file → Download file → optional Mark selected → Deselect file.
 The status panel shows OBC counts and selected metadata, transfer progress, CRC32 and local filename.
@@ -340,10 +344,10 @@ relative path under `./data` on the client machine, or `$DAL_TUI_DOWNLOAD_DIR`:
 `logs/hk`, `images/exp`, `images/usb`, `images/mipi`, `logs/lwl`.
 The final basename is identical to the source, with no prefix or suffix; existing
 destinations are rejected rather than renamed or overwritten. Partial files retain `.part` and final
-files are published only after size/CRC32 verification. After an error or reconnect, list/select again.
+files are published only after size/CRC32 verification. RS-422 has a 2000 ms deadline for each complete frame from START. At selection the requested payload is capped to one second of wire time at the configured 8N1 baud rate, including the seven framing bytes. After two unsuccessful retries, an automatic download reselects the same file with half-size chunks (down to 512 bytes), checks its name, category, index, size and CRC32, and resumes at the confirmed byte offset. If the link still fails at the minimum size, press Download file to continue in the same session. After restarting DALTUI, list and select again. A fresh download preserves an earlier partial file by using a numbered temporary filename.
 Only one file-transfer client may use the OBC selection at a time. Simulation does not download files.
 
-File categories: HK (0) = housekeeping only; SCI1 (1) = images; SCI2 (2) = LWL and PC logs. Source folders remain unchanged; re-list after updating FSW.
+The DAL native integration profile authorizes HK and self-test CSV in category 0 and USB 7z (JPEG or AVI), legacy AVI, MIPI RAW/PNG and IR BIN in category 1 as product-format exceptions to ICD rev 1.2 p. 35. Category 2 includes binary LWL logs. Every product uses the same indexed chunks and file CRC32. The native RTC supports read and set only. Reboot and reset use the local OBC console.
 
 
 ### Windows x64 terminal client

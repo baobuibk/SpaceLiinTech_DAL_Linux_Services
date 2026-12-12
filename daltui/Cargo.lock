@@ -101,8 +101,10 @@ name = "daltui"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "libc",
  "ratatui",
  "serialport",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

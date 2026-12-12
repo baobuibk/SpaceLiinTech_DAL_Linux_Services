@@ -16,7 +16,7 @@ STAGED_FILES := dal_obc_fsw/lev/dal_lev.py dal_obc_fsw/lev/start.sh dal_obc_fsw/
                 temp_service/temp_service temp_service/temp.service \
                 hk_service/hk_service hk_service/hk_service.service \
                 dal/dal dal_obc_fsw/dal_obc_fsw dal_obc_fsw/dal_flight_console dal_obc_fsw/dal_obc_fsw.service dal_obc_fsw/dal-obc-fsw.env daltui/daltui \
-                OBC_GUI/obc_gui EXP_GUI/exp_tui exp_test_gui/exp_test_gui usb_cam/usb_cam usb_cam/usb_video dal_pdu/dal-pdu-gui \
+                OBC_GUI/obc_gui EXP_GUI/exp_tui exp_test_gui/exp_test_gui usb_cam/usb_cam usb_cam/usb_video usb_cam/7zzs usb_cam/LICENSE-7zip usb_cam/usb-camera.pass dal_pdu/dal-pdu-gui \
                 fpga_program/fpga_program spi_flash_s25/spi_flash_s25 \
                 spi_eeprom_cat93/spi_eeprom_cat93 samv71_xbld/samv71_xbld avr_xbld/avr_xbld \
                 lite-client/csp-client-lite lite-client/lite-client gs-client/csp-client
@@ -133,7 +133,9 @@ install: preflight
 	install -m 0755 OBC_GUI/obc_gui "$(DESTDIR)$(BIN_DIR)/obc_gui"
 	install -m 0755 EXP_GUI/exp_tui "$(DESTDIR)$(BIN_DIR)/exp_tui"
 	install -m 0755 exp_test_gui/exp_test_gui "$(DESTDIR)$(BIN_DIR)/exp_test_gui"
-	install -m 0755 usb_cam/usb_cam usb_cam/usb_video "$(DESTDIR)$(BIN_DIR)/"
+	install -m 0755 usb_cam/usb_cam usb_cam/usb_video usb_cam/7zzs "$(DESTDIR)$(BIN_DIR)/"
+	install -Dm 0600 usb_cam/usb-camera.pass "$(DESTDIR)/etc/dal/usb-camera.pass"
+	install -Dm 0644 usb_cam/LICENSE-7zip "$(DESTDIR)/usr/share/licenses/7zip/LICENSE"
 	install -m 0755 dal_pdu/dal-pdu-gui "$(DESTDIR)$(BIN_DIR)/dal-pdu-gui"
 	install -m 0755 fpga_program/fpga_program "$(DESTDIR)$(BIN_DIR)/fpga_program"
 	install -m 0755 spi_flash_s25/spi_flash_s25 "$(DESTDIR)$(BIN_DIR)/spi_flash_s25"

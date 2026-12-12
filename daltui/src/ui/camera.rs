@@ -93,7 +93,7 @@ fn shot_status(shot: &Shot) -> (&'static str, Color) {
         ShotState::Capturing => ("capturing", Color::Yellow),
         ShotState::VideoStarting => ("starting video", Color::Yellow),
         ShotState::Recording => ("recording", Color::Yellow),
-        ShotState::Finalizing => ("finalizing AVI", Color::Yellow),
+        ShotState::Finalizing => ("finalizing / encrypting", Color::Yellow),
         ShotState::Saved => ("saved", Color::Green),
         ShotState::Failed => ("failed", Color::Red),
     }

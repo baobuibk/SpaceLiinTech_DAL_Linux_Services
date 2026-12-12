@@ -6,6 +6,7 @@
 #define BEE_DAL_PROTO_H
 
 #include <stdint.h>
+#include <stdbool.h>
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -17,15 +18,16 @@ extern "C" {
  * ========================================================================= */
 #define BEE_DAL_START_BYTE   0xA5U
 #define BEE_DAL_ACK_ERR_MARK 0xFFU   /* ACK/ERR value meaning "error, see ERRCODE" */
-#define BEE_DAL_MARK_RESERVED 0xFFU  /* dat_mark: reserved */
 
-#define BEE_DAL_MAX_PAYLOAD  32768U
+#define BEE_DAL_MAX_PAYLOAD  UINT16_MAX
+#define BEE_DAL_MAX_CHUNK    32768U
 
 #define BEE_DAL_TC_HDR_LEN   5U   /* START+TYPE+ADDR+LENGTH(2) */
 #define BEE_DAL_TM_HDR_LEN   5U   /* START+ACKERR+ADDRERR+LENGTH(2) */
 #define BEE_DAL_FRAME_MIN    7U   /* header + CRC16, LENGTH=0 */
 
-#define BEE_DAL_INTER_BYTE_TIMEOUT_MS 2000U
+#define BEE_DAL_PACKAGE_TIMEOUT_MS 2000U
+#define BEE_DAL_INTER_BYTE_TIMEOUT_MS BEE_DAL_PACKAGE_TIMEOUT_MS
 
 typedef enum {
     BEE_DAL_TYPE_PING      = 0x00,
@@ -109,6 +111,7 @@ typedef struct {
 } bee_dal_decoder_t;
 
 void bee_dal_decoder_init(bee_dal_decoder_t *dec);
+bool bee_dal_decoder_pending(const bee_dal_decoder_t *dec);
 
 bee_dal_dec_result_t bee_dal_decoder_feed(bee_dal_decoder_t *dec, uint8_t byte,
                                            bee_dal_tc_frame_t *out);

@@ -10,9 +10,9 @@ use std::time::Duration;
 
 pub const START: u8 = 0xA5;
 pub const ERR_MARK: u8 = 0xFF;
-/// Inter-byte gap after which the flight decoder resynchronises.
-pub const INTER_BYTE_MS: u64 = 500;
-const MAX_PAYLOAD: usize = 32768;
+/// Maximum elapsed time from START to the last CRC byte.
+pub const PACKAGE_TIMEOUT_MS: u64 = 2000;
+
 
 // ── CRC-16/CCSDS ──────────────────────────────────────────────────────────────
 
@@ -113,12 +113,8 @@ impl Decoder {
             }
             4 => {
                 self.len |= (b as usize) << 8;
-                self.payload = Vec::with_capacity(self.len.min(MAX_PAYLOAD));
-                if self.len > MAX_PAYLOAD {
-                    self.reset();
-                } else {
-                    self.state = if self.len == 0 { 6 } else { 5 };
-                }
+                self.payload = Vec::with_capacity(self.len);
+                self.state = if self.len == 0 { 6 } else { 5 };
             }
             5 => {
                 self.payload.push(b);
@@ -193,9 +189,51 @@ pub struct Cmd {
 }
 
 impl Cmd {
+    pub fn native_tc_valid(&self) -> bool {
+        let n = self.payload.len();
+        match (self.ty, self.addr) {
+            (0, 0) | (1, 0x12 | 0x15 | 0x18 | 0x1b | 0x23) | (2, 0) | (3, 3) | (4, 0) => n == 0,
+            (1, 0) => n == 0 || n == 1,
+            (1, 1) => matches!(n, 0 | 4),
+            (1, 2 | 5) | (4, 1) => matches!(n, 0 | 8),
+            (1, 3) => matches!(n, 0 | 2),
+            (1, 4 | 6) | (3, 0 | 5) => n == 1,
+            (1, 0x10 | 0x13 | 0x16 | 0x19 | 0x21) | (2, 1 | 3 | 5 | 9) => matches!(n, 0 | 32),
+            (1, 0x11 | 0x14 | 0x17 | 0x1a | 0x22) | (2, 2) => n == 8,
+            (1, 0x20) => matches!(n, 0 | 130),
+            (2, 4 | 6) => n <= 1,
+            (2, 7 | 8) => n == 32,
+            (3, 1) => n == 7,
+            (3, 2) => n == 4,
+            (3, 4) => n == 5,
+            _ => false,
+        }
+    }
+
+    pub fn native_reply_valid(&self, n: usize) -> bool {
+        match (self.ty, self.addr) {
+            (0, 0) | (1, 1 | 0x11 | 0x14 | 0x17 | 0x1a | 0x22) |
+            (2, 2 | 7) | (3, 3 | 5) => n == 4,
+            (1, 0) => n == 96,
+            (1, 2 | 5 | 0x15) | (4, 1) => n == 8,
+            (1, 3) => n == 2,
+            (1, 4 | 6) => n <= 200 && n % 2 == 0,
+            (1, 0x10 | 0x13 | 0x16 | 0x19 | 0x21) | (2, 1 | 3 | 5 | 8 | 9) => n == 32,
+            (1, 0x12) => n == 6,
+            (1, 0x18 | 0x1b | 0x23) => n == 16,
+            (1, 0x20) => n == 130,
+            (2, 0 | 4 | 6) => n == 1,
+            (3, 0 | 4) => n == 12,
+            (3, 1) => n == 41,
+            (3, 2) => n <= 32768,
+            (4, 0) => n == 57,
+            _ => false,
+        }
+    }
+
     pub fn implemented_in_v12(&self) -> bool {
         matches!((self.ty, self.addr), (0, 0) | (1, 0..=6 | 0x10..=0x1b | 0x20..=0x23) |
-            (2, 0..=2) | (3, 0..=5) | (4, 0))
+            (2, 0..=4) | (3, 0..=5) | (4, 0))
     }
 }
 
@@ -249,10 +287,10 @@ fn system_command(text: String, object: u8, action: u8, epoch: u32) -> Cmd {
     cmd(format!("sys_rtc_cfg {text}"), 1, 1, payload, 3)
 }
 pub fn sys_rtc_get() -> Cmd {
-    system_command("rtc get".into(), 1, 0, 0)
+    cmd("sys_rtc_cfg rtc get", 1, 1, vec![], 3)
 }
 pub fn sys_rtc_set(epoch: u32) -> Cmd {
-    system_command(format!("rtc set {epoch}"), 1, 1, epoch)
+    cmd(format!("sys_rtc_cfg rtc set {epoch}"), 1, 1, epoch.to_le_bytes().to_vec(), 3)
 }
 pub fn obc_reboot() -> Cmd {
     system_command("obc reboot".into(), 2, 1, 0)
@@ -437,6 +475,57 @@ pub fn thermal_profile_control(i:usize,start:bool) -> Cmd {
 pub fn exp_csp_snapshot(table: u8) -> Cmd {
     cmd(format!("exp_csp_snapshot {table}"), 2, 0x0f, vec![table], 3)
 }
+
+pub fn thp_cfg_set(i: u8, p: &crate::sim::HeaterProfile) -> Cmd {
+    let mut b = vec![0u8; 32];
+    b[0] = 1;
+    b[2] = i;
+    b[3] = p.main_ntc as u8;
+    b[4] = p.sec_ntc as u8;
+    b[5..7].copy_from_slice(&(p.target as i16).to_le_bytes());
+    b[7..9].copy_from_slice(&(p.delta as i16).to_le_bytes());
+    b[9..11].copy_from_slice(&(p.cutoff as i16).to_le_bytes());
+    b[11..13].copy_from_slice(&(p.timeout as u16).to_le_bytes());
+    b[13] = u8::from(p.resume_boot);
+    b[14] = p.slew_up as u8;
+    b[15] = p.slew_down as u8;
+    for (o, v) in [(16, p.kp), (20, p.ki), (24, p.kd)] {
+        b[o..o + 4].copy_from_slice(&((v as f32) / 1000.0).to_le_bytes());
+    }
+    cmd(
+        format!(
+            "thp_cfg heater set {i} {} {} {} {} {} {} {} {} {} {:.3} {:.3} {:.3}",
+            p.main_ntc,
+            p.sec_ntc,
+            p.target,
+            p.delta,
+            p.cutoff,
+            p.timeout,
+            u8::from(p.resume_boot),
+            p.slew_up,
+            p.slew_down,
+            p.kp as f32 / 1000.0,
+            p.ki as f32 / 1000.0,
+            p.kd as f32 / 1000.0
+        ),
+        2,
+        0x03,
+        b,
+        20,
+    )
+}
+pub fn thp_en(i: u8, action: u8) -> Cmd {
+    let name = ["status", "start", "stop", "resume"][action as usize];
+    cmd(
+        format!("thp_en heater {i} {name}"),
+        2,
+        0x04,
+        vec![i | (action << 3)],
+        20,
+    )
+}
+
+
 
 pub fn thm_stat() -> Cmd {
     cmd("thm_stat", 1, 0x15, vec![], 20)
@@ -1361,7 +1450,7 @@ pub fn delivery_cfg(op: u8, dose: &crate::dose::Dose) -> Result<Cmd, String> {
         3 => "exp_cfg delivery status".into(),
         _ => return Err("Invalid delivery configuration operation".into()),
     };
-    Ok(cmd(text, 2, 1, p.to_vec(), 30))
+    Ok(cmd(text, 2, 1, if op == 2 { vec![] } else { p.to_vec() }, 30))
 }
 
 pub fn delivery_ctl(op: u8, step: u8) -> Cmd {

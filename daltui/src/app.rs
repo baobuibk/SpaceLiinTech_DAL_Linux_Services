@@ -1797,7 +1797,7 @@ mod reset_confirmation_tests {
             st.on_key(key(KeyCode::Enter));
             assert_eq!(st.sim.obc.boot_count, boot);
             assert_eq!(st.sim.live.pending, 0);
-            assert!(st.log.iter().any(|line| line.text.contains("send: sys_rtc_cfg obc reboot")));
+            assert_eq!(st.log.iter().any(|line| line.text.contains("send: sys_rtc_cfg obc reboot")), mode == Mode::Console);
         }
     }
 

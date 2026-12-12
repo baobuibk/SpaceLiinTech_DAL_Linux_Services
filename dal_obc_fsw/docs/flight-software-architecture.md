@@ -98,7 +98,7 @@ At `bee-dal>`, use `ping`, `tm_obc_get`, `pwr_stat OBC get`, `pwr_en OBC AI_powe
 
 ### Binary frame socket on the OBC
 
-Set `DAL_OBC_RS422_SOCKET=/run/dal/dal_obc_fsw/rs422.sock` in `/etc/default/dal-obc-fsw` and restart `dal_obc_fsw.service`. The socket is disabled when the variable is unset. It is a Unix stream socket with mode `0600`, so the board client must run as root. Send the same `A5 TYPE ADDR LEN_LO LEN_HI PAYLOAD CRC_LO CRC_HI` bytes used on `/dev/ttyS1`; read one complete TM frame in the same format. There is no text command or extra socket header. A connection can send multiple frames. Invalid CRC frames are discarded, and an incomplete frame is reset after the inter-byte timeout. The real serial port remains active.
+Set `DAL_OBC_RS422_SOCKET=/run/dal/dal_obc_fsw/rs422.sock` in `/etc/default/dal-obc-fsw` and restart `dal_obc_fsw.service`. The socket is disabled when the variable is unset. It is a Unix stream socket with mode `0600`, so the board client must run as root. Send the same `A5 TYPE ADDR LEN_LO LEN_HI PAYLOAD CRC_LO CRC_HI` bytes used on `/dev/ttyS1`; read one complete TM frame in the same format. There is no text command or extra socket header. A connection can send multiple frames. Invalid CRC frames are discarded, and an incomplete frame is reset at the 2000 ms package deadline. The real serial port remains active.
 
 Each input has its own decoder. Completed frames from the serial port, frame socket, and local text console share the dispatcher mutex; each TM goes back to its originating transport. The socket currently serves one connected client at a time. DALTUI can use this endpoint with `--rs422 /run/dal/dal_obc_fsw/rs422.sock`; see the [board run guide](daltui-running.md#use-the-rs-422-frame-socket-on-the-same-obc).
 

@@ -13,6 +13,7 @@ IMPLEMENTED = {
     (0x01, 0x19): "rba_cfg", (0x01, 0x1A): "rba_ctl", (0x01, 0x1B): "rba_stat",
     (0x01, 0x20): "lev_calib", (0x01, 0x21): "lev_cfg",
     (0x01, 0x22): "lev_ctl", (0x01, 0x23): "lev_stat",
+    (0x02, 0x03): "thp_cfg", (0x02, 0x04): "thp_en",
     (0x02, 0x00): "exp_stat", (0x02, 0x01): "exp_cfg", (0x02, 0x02): "exp_ctl",
     (0x03, 0x00): "dat_lst", (0x03, 0x01): "dat_sel", (0x03, 0x02): "dat_get",
     (0x03, 0x03): "dat_des", (0x03, 0x04): "dat_del", (0x03, 0x05): "dat_mrk",
@@ -33,6 +34,8 @@ def unimplemented_error(type_, addr):
     """Error code the dispatcher returns for an address that is not implemented."""
     if (type_, addr) in IMPLEMENTED:
         raise ValueError("implemented")
+    if type_ == 2 and addr in (7, 8):  # the sweep sends zero bytes; these require 32
+        return 0x00
     if type_ in (0x01, 0x02, 0x05):
         return 0x03
     if type_ == 0x04 and addr == 0x01:   # tm_cfg is explicitly "unknown"

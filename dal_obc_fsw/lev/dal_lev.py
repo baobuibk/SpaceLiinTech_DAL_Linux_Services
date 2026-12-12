@@ -10,6 +10,7 @@ import signal
 import socket
 import struct
 import termios
+import zlib
 import threading
 import time
 from pathlib import Path
@@ -104,6 +105,7 @@ class Controller:
         self.identified = False
         self.stopping = self.recover_off = self.fault_latched = False
         self.last_op = None
+        self.prepared_move = None
         self.cancel = threading.Event()
         self.worker = threading.Thread(target=self.run, daemon=True)
         self.worker.start()
@@ -115,6 +117,24 @@ class Controller:
                 flags = int(self.online) | (int(self.valid)<<1) | (int(bool(self.cfg and self.cfg.calibrated))<<2) | (int(self.m1)<<3)
                 return STAT.pack(self.state, flags, self.error, self.count, self.index, age,
                                  self.commits, self.cfg.id if self.cfg else 0)
+            if addr == 0x21 and len(data) == CFG.size and data[:2] == bytes((2, MOVE_TO)):
+                self.prepared_move = None
+                x, y, z, points, interval = struct.unpack_from('<3h2H', data, 2)
+                require(not any(data[12:]) and 2 <= points <= 500 and 10 <= interval <= 5000,
+                        'invalid move configuration')
+                if self.state != ACTIVE or not self.valid or not self.cfg:
+                    raise RuntimeError('start a trap first')
+                self.prepared_move = (zlib.crc32(data[:12]), self.cfg.id, (x, y, z), (points, interval))
+                return data
+            if addr == 0x22 and len(data) == CTL.size and data[0] == 11:
+                op, ch, val, reserved, config_id = CTL.unpack(data)
+                require(not (ch or val or reserved), 'reserved fields')
+                move = self.prepared_move
+                if not move or not self.cfg or move[:2] != (config_id, self.cfg.id):
+                    raise RuntimeError('stale move configuration')
+                self.queue_point(MOVE_TO, 0, *move[2], timing=move[3])
+                self.prepared_move = None
+                return b''
             if addr == 0x22 and len(data) == 12 and data[0] == MOVE_TO:
                 points, interval = struct.unpack_from('<HH', data, 8)
                 require(2 <= points <= 500 and 10 <= interval <= 5000, 'invalid move timing')
@@ -129,9 +149,7 @@ class Controller:
             if addr == 0x20 and data in (b'', b'\x00'):
                 profile = self.store.active()
                 if profile is None:
-                    if data:
-                        return bytes(130)  # NULL, distinct from version-1 all-zero offsets
-                    raise RuntimeError('no active calibration')
+                    return bytes(130)  # no active calibration
                 return bytes([1, 0] + profile['correction_steps'])
             if addr == 0x21 and not data:
                 if not self.cfg:

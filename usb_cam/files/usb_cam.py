@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Select a DAL USB camera and capture one MJPEG frame."""
+"""Select a DAL USB camera and capture encrypted MJPEG photos and video."""
 import argparse
 from contextlib import contextmanager
 from functools import lru_cache
@@ -21,6 +21,9 @@ USB = Path("/sys/bus/usb/devices")
 VIDEO = Path("/sys/class/video4linux")
 DEFAULT_CONFIG = None  # Replaced with usb-cam.json by the Yocto build.
 DEFAULT_SIZE = (1920, 1080)  # Also supports older camera maps without default_resolution.
+ARCHIVER = "/home/root/tools/bin/7zzs"
+ARCHIVE_KEY = Path("/etc/dal/usb-camera.pass")
+RAM_DIR = "/dev/shm"
 PROFILE_DIR = Path(os.environ.get("DAL_UVC_PROFILE_DIR", "/var/lib/dal/uvc"))
 UVC_FIELDS = ((0, 4, 8), (1, 8, 2), (2, 10, 2), (3, 12, 4),
               (4, 16, 1), (5, 17, 4), (6, 21, 2), (7, 23, 1),
@@ -469,50 +472,105 @@ def tag_jpeg(data, metadata):
     return data[:start] + marker + struct.pack(">H", len(segment) + 2) + segment + data[end:]
 
 
-def capture(device, output, width, height, timeout, profile=None, *, rates=MJPG_FPS):
+def photo_paths(output):
+    if output.suffix.lower() == ".7z":
+        return output.with_suffix(".jpg").name, output
+    return output.name, output.with_suffix(".7z")
+
+
+def publish_archive(media, output, *, pass_fds=(), timeout=60):
+    # Send the password via stdin, outside the process argument list.
+    password = ARCHIVE_KEY.read_bytes().rstrip(b"\r\n")
+    if not password or b"\n" in password or b"\r" in password:
+        raise ValueError("Invalid USB camera archive password file")
+    with tempfile.TemporaryDirectory(prefix=".usb-archive-", dir=output.parent) as work:
+        archive = Path(work).resolve() / "capture.7z"
+        subprocess.run([ARCHIVER, "a", "-t7z", "-mx=0", "-mhe=on", "-spd", "-p",
+                        str(archive), "--", "./" + media.name], cwd=media.parent, pass_fds=pass_fds,
+                       input=(password + b"\n") * 2, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=timeout)
+        result = subprocess.run([ARCHIVER, "t", str(archive)], input=password + b"\n",
+                                check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+        if pass_fds:
+            # Refuse an archiver that stored the alias itself as a symlink.
+            length = re.search(rb"^Size:\s+([0-9]+)\s*$", result.stdout, re.MULTILINE)
+            if not length or int(length[1]) != media.stat().st_size:
+                raise RuntimeError("Encrypted archive does not contain the complete AVI")
+        with archive.open("rb") as stream:
+            os.fsync(stream.fileno())
+        os.link(archive, output)
+
+
+def capture(device, output, width, height, timeout, profile=None, *, rates=MJPG_FPS, route=None):
     effective = mode_profile(profile or bytes([1, 1]) + bytes(30), width, height, rates=rates)
-    uvc_apply(device, effective, rates=rates)
-    readback = uvc_readback(device, effective[0], effective, single_frame=True)
-    fd, name = tempfile.mkstemp(prefix=".usb-cam-", dir=output.parent)
-    os.close(fd)
-    temporary = Path(name)
-    try:
+    member, archive = photo_paths(output)
+    with tempfile.TemporaryDirectory(prefix="dal-usb-camera-", dir=RAM_DIR) as work:
+        temporary = Path(work) / member
+        temporary.touch(mode=0o600, exist_ok=False)
         width, height, fps, _ = struct.unpack_from("<HHHH", effective, 8)
         # Only 05a3:4689 selects 1080p60 in camera_rates(). Its first MJPG
         # buffer can contain a duplicated header; keep the next frame instead.
         skip = ["--stream-skip=1"] if (width, height) == HD_USB_1080P and fps == 60 else []
-        started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        run("v4l2-ctl", "-d", device, mjpg_format(width, height), f"--set-parm={fps}",
-            "--stream-mmap", *skip, "--stream-count=1", f"--stream-to={temporary}", timeout=timeout)
-        data = temporary.read_bytes()
-        actual = jpeg_size(data)
+        for attempt in range(2):
+            uvc_apply(device, effective, rates=rates)
+            readback = uvc_readback(device, effective[0], effective, single_frame=True)
+            started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            temporary.write_bytes(b"")
+            try:
+                run("v4l2-ctl", "-d", device, mjpg_format(width, height), f"--set-parm={fps}",
+                    "--stream-mmap", *skip, "--stream-count=1", f"--stream-to={temporary}", timeout=timeout)
+                data = temporary.read_bytes()
+                actual = jpeg_size(data)
+                break
+            except (RuntimeError, subprocess.SubprocessError) as exc:
+                if attempt or route is None:
+                    raise
+                print(f"usb_cam: USB {route} frame failed on {device}: {exc}; retrying once", file=sys.stderr)
+                device = wait_for(lambda: find_camera(route), min(timeout, 3),
+                                  f"USB camera on {route} unavailable after failed frame")
         if actual != (width, height):
             raise RuntimeError(f"JPEG is {actual[0]}x{actual[1]}, expected {width}x{height}")
         temporary.write_bytes(tag_jpeg(data, capture_metadata(effective, readback, started)))
-        # Publish without overwriting an existing file, even if created during capture.
-        os.link(temporary, output)
-    finally:
-        temporary.unlink(missing_ok=True)
+        publish_archive(temporary, archive)
+    return archive
+
+
+def video_paths(output):
+    if output.suffix.lower() == ".7z":
+        stem = output.stem
+        if re.fullmatch(r"USB[0-3]_[0-9]{10}V", stem):
+            stem = stem[:-1]
+        return stem + ".avi", output
+    return output.with_suffix(".avi").name, output.with_suffix(".7z")
 
 
 def record_video(device, output, width, height, fps, seconds, control_fd):
     recorder = os.environ.get("DAL_USB_VIDEO_TOOL", "/home/root/tools/bin/usb_video")
-    fd, name = tempfile.mkstemp(prefix=".usb-video-", suffix=".part", dir=output.parent)
-    os.close(fd)
-    temporary = Path(name)
-    try:
-        subprocess.run([recorder, device, name, str(width), str(height), str(fps), str(seconds),
+    member, archive = video_paths(output)
+    if archive.exists():
+        raise FileExistsError(archive)
+    # avimux seeks back to finish its index. Keep that working file on the
+    # selected volume, unnamed, so process termination leaves no public AVI.
+    with tempfile.TemporaryFile(dir=archive.parent) as video:
+        fd = video.fileno()
+        path = f"/proc/self/fd/{fd}"
+        subprocess.run([recorder, device, path, str(width), str(height), str(fps), str(seconds),
                         str(control_fd if control_fd is not None else -1)],
-                       pass_fds=(() if control_fd is None else (control_fd,)),
+                       pass_fds=(fd,) if control_fd is None else (fd, control_fd),
                        check=True, timeout=seconds + 25)
-        with temporary.open("rb") as stream:
-            header = stream.read(12)
-            if header[:4] != b"RIFF" or header[8:12] != b"AVI ":
-                raise RuntimeError("Recorder did not finalize an AVI")
-            os.fsync(stream.fileno())
-        os.link(temporary, output)
-    finally:
-        temporary.unlink(missing_ok=True)
+        header = video.read(12)
+        if header[:4] != b"RIFF" or header[8:12] != b"AVI ":
+            raise RuntimeError("Recorder did not finalize an AVI")
+        size = os.fstat(fd).st_size
+        if shutil.disk_usage(archive.parent).free < size + 101 * 1024**2:
+            raise RuntimeError("Insufficient space for encrypted video and storage reserve")
+        # The deployed 7zzs follows this private alias. Only the filename is
+        # staged in tmpfs, regardless of clip size.
+        with tempfile.TemporaryDirectory(prefix="dal-video-", dir=RAM_DIR) as work:
+            alias = Path(work) / member
+            alias.symlink_to(path)
+            publish_archive(alias, archive, pass_fds=(fd,), timeout=60 + size // (1024**2))
+    return archive
 
 
 @contextmanager
@@ -540,9 +598,35 @@ def camera_session(lock, camera, self_test):
     try:
         yield
     finally:
-        led("en_switch_usb", 1)
-        for name, value in previous:
-            led(name, value)
+        if any((LEDS / name / "brightness").read_text().strip() != value for name, value in previous):
+            led("en_switch_usb", 1)
+            for name, value in previous:
+                led(name, value)
+
+
+def select_camera(camera, sel0, sel1, route, timeout):
+    pins = {"sel_usb_sw0": sel0, "sel_usb_sw1": sel1,
+            f"usb_{camera}_pwr_en": 1, "en_switch_usb": 0}
+    if all((LEDS / pin / "brightness").read_text().strip() == str(value)
+           for pin, value in pins.items()):
+        device = find_camera(route)
+        if device:
+            return device
+
+    # Break before make, and wait for the old device to disappear.
+    led("en_switch_usb", 1)
+    wait_for(lambda: not (USB / route).exists(), timeout,
+             f"USB {route} did not disconnect; check switch wiring/configuration")
+    led("sel_usb_sw0", sel0)
+    led("sel_usb_sw1", sel1)
+    led(f"usb_{camera}_pwr_en", 1)
+    time.sleep(0.5)
+    led("en_switch_usb", 0)
+    require_switch_enabled()
+    device = wait_for(lambda: find_camera(route), timeout,
+                      f"No UVC camera on {route}; check lsusb/dmesg and switch map")
+    require_switch_enabled()
+    return device
 
 
 def main():
@@ -594,7 +678,8 @@ def main():
     output = args.output or Path(
         f"camera{args.camera}-{time.strftime('%Y%m%d-%H%M%S')}.{'avi' if args.record else 'jpg'}")
     if not args.list_formats:
-        if output.exists():
+        archive = (video_paths if args.record else photo_paths)(output)[1]
+        if output.exists() or archive.exists():
             raise ValueError(f"Output already exists: {output}")
         if not output.parent.is_dir():
             raise ValueError(f"Output directory does not exist: {output.parent}")
@@ -605,19 +690,7 @@ def main():
     os.environ["LC_ALL"] = "C"
     with open("/run/usb-cam.lock", "a") as lock, camera_session(lock, args.camera, args.self_test):
         run("modprobe", "uvcvideo")
-        # Break before make, and wait for the old device to disappear.
-        led("en_switch_usb", 1)
-        wait_for(lambda: not (USB / route).exists(), args.timeout,
-                 f"USB {route} did not disconnect; check switch wiring/configuration")
-        led("sel_usb_sw0", sel0)
-        led("sel_usb_sw1", sel1)
-        led(f"usb_{args.camera}_pwr_en", 1)
-        time.sleep(0.5)
-        led("en_switch_usb", 0)
-        require_switch_enabled()
-        device = wait_for(lambda: find_camera(route), args.timeout,
-                          f"No UVC camera on {route}; check lsusb/dmesg and switch map")
-        require_switch_enabled()
+        device = select_camera(args.camera, sel0, sel1, route, args.timeout)
         if args.list_formats and not (args.uvc_set or args.uvc_get):
             print(f"Camera {args.camera}: SEL0={sel0}, SEL1={sel1}, {device}", flush=True)
             print(run("v4l2-ctl", "-d", device, "--list-formats-ext"))
@@ -643,11 +716,12 @@ def main():
             uvc_apply(device, effective, rates=rates)
             verified = uvc_readback(device, args.camera, effective)
             width, height, num, den = struct.unpack_from("<HHHH", verified, 8)
-            record_video(device, output, width, height, num // den, args.record, args.control_fd)
+            archive = record_video(device, output, width, height, num // den, args.record, args.control_fd)
+            print(f"Saved {archive} ({archive.stat().st_size} bytes)")
         else:
             print(f"Camera {args.camera}: SEL0={sel0}, SEL1={sel1}, {device}", flush=True)
-            capture(device, output, args.width or default_size[0], args.height or default_size[1],
-                    args.timeout, saved, rates=rates)
+            output = capture(device, output, args.width or default_size[0], args.height or default_size[1],
+                    args.timeout, saved, rates=rates, route=route)
             print(f"Saved {output} ({output.stat().st_size} bytes)")
 
 

@@ -230,3 +230,7 @@ dal_flight_console sys_info
 Mở file mới trực tiếp trong /home/bee/data. Để xem file thực nằm trên SD hay eMMC, chạy ls -l /home/bee/data/HK*.csv. Mũi tên trỏ đến thiết bị chứa file. HK ghi sang eMMC có chữ E trước dấu gạch dưới của ngày.
 
 Ảnh USB, MIPI và dữ liệu LWL từ EXP cũng ưu tiên SD. FSW kiểm tra dung lượng cho từng thao tác nên ảnh lớn có thể chuyển sang eMMC sớm hơn HK. Xem [chi tiết lưu trữ và kiểm tra khi SD thiếu chỗ](storage/README.md#dữ-liệu-và-giao-diện).
+
+## Native RS-422 integration
+
+Install the matching DALTUI and FSW together. Native RTC uses a zero-byte read and a four-byte Unix epoch write. LEV timed moves use a 32-byte configuration followed by an eight-byte control. Archive and legacy science formats remain available by operator agreement, including USB 7z, AVI, IR BIN, MIPI RAW/PNG and housekeeping/self-test CSV. The page 35 product-format exceptions do not change frame CRC, file CRC32, package timeout or chunk size.

@@ -14,7 +14,9 @@ use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 #[cfg(unix)]
-use std::os::unix::net::UnixStream;
+use std::os::unix::{fs::OpenOptionsExt, net::UnixStream};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -107,7 +109,7 @@ impl Console {
                 Err(e)
                     if matches!(
                         e.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted
                     ) =>
                 {
                     return Err(format!("no reply within {} s", timeout.as_secs()));
@@ -179,28 +181,54 @@ impl Port {
             false
         }
     }
-    fn write_all(&mut self, b: &[u8]) -> std::io::Result<()> {
-        match self {
-            #[cfg(unix)]
-            Port::Sock(s) => s.write_all(b),
-            #[cfg(unix)]
-            Port::Tty(f) => f.write_all(b),
-            #[cfg(windows)]
-            Port::Serial(s) => {
-                s.set_timeout(Duration::from_secs(5))?;
-                let written = s.write_all(b);
-                let restored = s.set_timeout(Duration::from_millis(200));
-                written?;
-                restored.map_err(Into::into)
+    #[cfg(unix)]
+    fn tty_ready(file: &File, events: i16, timeout: Duration) -> std::io::Result<()> {
+        let mut fd = libc::pollfd { fd: file.as_raw_fd(), events, revents: 0 };
+        // poll borrows a single initialized descriptor for this call.
+        let n = unsafe { libc::poll(&mut fd, 1, timeout.as_millis().max(1) as i32) };
+        if n < 0 { return Err(std::io::Error::last_os_error()); }
+        if n == 0 { return Err(std::io::ErrorKind::TimedOut.into()); }
+        if fd.revents & events == 0 { return Err(std::io::ErrorKind::BrokenPipe.into()); }
+        Ok(())
+    }
+
+    fn write_all(&mut self, mut bytes: &[u8]) -> std::io::Result<()> {
+        let deadline = Instant::now() + Duration::from_millis(proto::PACKAGE_TIMEOUT_MS);
+        while !bytes.is_empty() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() { return Err(std::io::ErrorKind::TimedOut.into()); }
+            let written = match self {
+                #[cfg(unix)]
+                Port::Sock(s) => {
+                    s.set_write_timeout(Some(remaining))?;
+                    s.write(bytes)
+                }
+                #[cfg(unix)]
+                Port::Tty(f) => Self::tty_ready(f, libc::POLLOUT, remaining).and_then(|()| f.write(bytes)),
+                #[cfg(windows)]
+                Port::Serial(s) => {
+                    s.set_timeout(remaining.max(Duration::from_millis(1)))?;
+                    let result = s.write(bytes);
+                    s.set_timeout(Duration::from_millis(200))?;
+                    result
+                }
+            };
+            match written {
+                Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+                Ok(n) => bytes = &bytes[n..],
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock) => continue,
+                Err(e) => return Err(e),
             }
         }
+        if Instant::now() >= deadline { return Err(std::io::ErrorKind::TimedOut.into()); }
+        Ok(())
     }
     fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
         match self {
             #[cfg(unix)]
             Port::Sock(s) => s.read(b),
             #[cfg(unix)]
-            Port::Tty(f) => f.read(b),
+            Port::Tty(f) => Self::tty_ready(f, libc::POLLIN, Duration::from_millis(200)).and_then(|()| f.read(b)),
             #[cfg(windows)]
             Port::Serial(s) => s.read(b),
         }
@@ -211,6 +239,7 @@ pub struct Rs422 {
     pub path: String,
     pub baud: u32,
     port: Option<Port>,
+    chunk_needs_sync: bool,
 }
 
 impl Rs422 {
@@ -219,21 +248,27 @@ impl Rs422 {
             path: path.to_string(),
             baud,
             port: None,
+            chunk_needs_sync: false,
         }
     }
 
     #[cfg(windows)]
     fn open(&self) -> Result<Port, String> {
         let name = windows_com_name(&self.path)?;
-        serialport::new(&name, self.baud)
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Devices::Communication::SetupComm;
+
+        let serial = serialport::new(&name, self.baud)
             .data_bits(serialport::DataBits::Eight)
             .parity(serialport::Parity::None)
             .stop_bits(serialport::StopBits::One)
             .flow_control(serialport::FlowControl::None)
             .timeout(Duration::from_millis(200))
-            .open()
-            .map(Port::Serial)
-            .map_err(|e| format!("open {name}: {e}; check the adapter and close other programs using this COM port"))
+            .open_native()
+            .map_err(|e| format!("open {name}: {e}; check the adapter and close other programs using this COM port"))?;
+        // Best-effort driver queue hint, large enough for a maximum-size TM frame.
+        unsafe { SetupComm(serial.as_raw_handle() as isize, 65536, 4096) };
+        Ok(Port::Serial(Box::new(serial)))
     }
 
     #[cfg(unix)]
@@ -268,6 +303,7 @@ impl Rs422 {
             let f = OpenOptions::new()
                 .read(true)
                 .write(true)
+                .custom_flags(libc::O_NONBLOCK)
                 .open(&self.path)
                 .map_err(|e| format!("open {}: {e}", self.path))?;
             Ok(Port::Tty(f))
@@ -281,30 +317,53 @@ impl Rs422 {
     }
 
     fn txrx(&mut self, cmd: &Cmd) -> Result<Reply, String> {
+        if !cmd.native_tc_valid() { return Err("Command outside ICD v1.2 native contract".into()); }
         if self.port.is_none() {
             self.port = Some(self.open()?);
         }
         let t0 = Instant::now();
         let frame = proto::encode_tc(cmd.ty, cmd.addr, &cmd.payload);
         let port = self.port.as_mut().unwrap();
-        // Drop anything left over from a timed-out earlier exchange.
         port.write_all(&frame).map_err(|e| format!("write: {e}"))?;
 
         let mut dec = Decoder::new();
-        let mut idle = Duration::ZERO;
+        let mut frame_start = t0;
         let mut rx = Vec::new();
         let deadline = t0 + cmd.timeout;
         let mut b = [0u8; 4096];
         while Instant::now() < deadline {
-            match port.read(&mut b) {
+            let read = port.read(&mut b);
+            let now = Instant::now();
+            if dec.busy() && now.duration_since(frame_start) >= Duration::from_millis(proto::PACKAGE_TIMEOUT_MS) {
+                let expected = rx.get(3..5).map(|n: &[u8]| (u16::from_le_bytes([n[0], n[1]]) as usize + 7).to_string())
+                    .unwrap_or_else(|| "unknown".into());
+                return Err(format!("package timeout on {}: {}/{} frame bytes", cmd.text, rx.len(), expected));
+            }
+            match read {
                 Ok(0) if port.is_socket() => return Err("fsw closed the frame socket".into()),
-                Ok(0) => idle += Duration::from_millis(200),
+                Ok(0) => {}
                 Ok(n) => {
-                    idle = Duration::ZERO;
                     for &x in &b[..n] {
+                        if !dec.busy() {
+                            rx.clear();
+                            if x != proto::START { continue; }
+                            frame_start = now;
+                        }
                         rx.push(x);
                         match dec.feed(x) {
                             Fed::Frame(tm) => {
+                                if !tm.is_err() && (tm.ack, tm.code) != (cmd.ty, cmd.addr) {
+                                    continue;
+                                }
+                                if (tm.is_err() && tm.code > 3) ||
+                                    (!tm.is_err() && !cmd.native_reply_valid(tm.payload.len())) {
+                                    return Err(format!("Invalid ICD reply to {}", cmd.text));
+                                }
+                                let trace = if (cmd.ty, cmd.addr) == (3, 2) && rx.len() > 64 {
+                                    format!("{}… ({} bytes)", proto::to_hex(&rx[..32]), rx.len())
+                                } else {
+                                    proto::to_hex(&rx)
+                                };
                                 return Ok(Reply {
                                     ack: tm.ack,
                                     code: tm.code,
@@ -312,7 +371,7 @@ impl Rs422 {
                                     payload: tm.payload,
                                     text: String::new(),
                                     tx: proto::to_hex(&frame),
-                                    rx: proto::to_hex(&rx),
+                                    rx: trace,
                                     ms: t0.elapsed().as_millis() as u64,
                                 })
                             }
@@ -329,17 +388,14 @@ impl Rs422 {
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                     ) =>
                 {
-                    idle += Duration::from_millis(200)
+                    // The next read checks the frame and command deadlines.
                 }
                 Err(e) => {
                     self.port = None;
                     return Err(format!("read: {e}"));
                 }
             }
-            if dec.busy() && idle >= Duration::from_millis(proto::INTER_BYTE_MS) {
-                dec.reset();
-                return Err("inter-byte timeout: reply truncated".into());
-            }
+
         }
         Err(format!("no reply within {} s", cmd.timeout.as_secs()))
     }
@@ -347,12 +403,36 @@ impl Rs422 {
 
 impl Transport for Rs422 {
     fn exec(&mut self, cmd: &Cmd) -> Result<Reply, String> {
-        let r = self.txrx(cmd);
-        if r.is_err() {
-            // A half-read frame would corrupt the next exchange.
-            self.port = None;
+        if (cmd.ty, cmd.addr) != (3, 2) {
+            let result = self.txrx(cmd);
+            if result.is_err() {
+                self.port = None;
+            }
+            return result;
         }
-        r
+
+        // dat_get addresses an explicit chunk, but its reply carries no index.
+        // Before reissuing it, fence late data with a distinct ping response.
+        for attempt in 0..3 {
+            if self.chunk_needs_sync {
+                let pong = self.txrx(&proto::ping()).map_err(|e| format!("{}: sync: {e}", cmd.text))?;
+                if !pong.ok || pong.payload.len() != 4 {
+                    return Err(format!("{}: invalid sync reply", cmd.text));
+                }
+                self.chunk_needs_sync = false;
+            }
+            match self.txrx(cmd) {
+                Ok(reply) => return Ok(reply),
+                Err(e) => {
+                    self.chunk_needs_sync = true;
+                    self.port = None;
+                    if attempt == 2 {
+                        return Err(format!("{} (3 attempts): {e}", cmd.text));
+                    }
+                }
+            }
+        }
+        unreachable!()
     }
 }
 
@@ -550,6 +630,67 @@ fn windows_com_name(path: &str) -> Result<String, String> {
 #[cfg(test)]
 mod platform_tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn rs422_slow_and_truncated_chunks_recover_before_next_index() {
+        use std::os::unix::net::UnixListener;
+
+        let path = std::env::temp_dir().join(format!("dal-chunk-test-{}.sock", std::process::id()));
+        let listener = UnixListener::bind(&path).unwrap();
+        let data = vec![0xa5; 4096];
+        let frame = proto::encode_tc(3, 2, &data);
+        let server = thread::spawn(move || {
+            let (mut wire, _) = listener.accept().unwrap();
+            let mut request = [0; 11];
+            wire.read_exact(&mut request).unwrap();
+            wire.write_all(&frame[..4096]).unwrap();
+            thread::sleep(Duration::from_millis(850));
+            wire.write_all(&frame[4096..]).unwrap();
+
+            wire.read_exact(&mut request).unwrap();
+            assert_eq!(request[5], 1);
+            wire.write_all(&frame[..4096]).unwrap();
+            let (mut wire, _) = listener.accept().unwrap();
+            let mut ping = [0; 7];
+            wire.read_exact(&mut ping).unwrap();
+            assert_eq!(ping, proto::encode_tc(0, 0, &[]).as_slice());
+            wire.write_all(&proto::encode_tc(3, 2, &[42; 4096])).unwrap();
+            wire.write_all(&proto::encode_tc(0, 0, &[0; 4])).unwrap();
+            wire.read_exact(&mut request).unwrap();
+            assert_eq!(request[5], 1);
+            wire.write_all(&frame).unwrap();
+        });
+        let mut link = Rs422::new(path.to_str().unwrap(), 921600);
+        for index in 0..2u32 {
+            let cmd = Cmd { ty: 3, addr: 2, payload: index.to_le_bytes().to_vec(),
+                text: format!("dat_get {index}"), timeout: Duration::from_secs(5) };
+            assert_eq!(link.exec(&cmd).unwrap().payload, data);
+        }
+        server.join().unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn complete_frame_deadline_includes_all_short_gaps() {
+        let (client, mut peer) = UnixStream::pair().unwrap();
+        client.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        let server = thread::spawn(move || {
+            let mut ping = [0; 7];
+            peer.read_exact(&mut ping).unwrap();
+            let reply = proto::encode_tc(0, 0, &[1, 2, 3, 4]);
+            peer.write_all(&reply[..3]).unwrap();
+            thread::sleep(Duration::from_millis(1150));
+            peer.write_all(&reply[3..7]).unwrap();
+            thread::sleep(Duration::from_millis(1150));
+            let _ = peer.write_all(&reply[7..]);
+        });
+        let mut link = Rs422::new("", 921600);
+        link.port = Some(Port::Sock(client));
+        assert!(link.exec(&proto::ping()).unwrap_err().contains("package timeout"));
+        server.join().unwrap();
+    }
+
     #[test]
     fn com_names_and_namespace_are_normalized() {
         for (input, expected) in [

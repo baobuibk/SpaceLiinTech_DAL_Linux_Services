@@ -1858,7 +1858,7 @@ impl Sim {
                 return;
             }
             "obc.dat_mark_value" => {
-                self.transfer.mark = v.clamp(0, 254);
+                self.transfer.mark = v.clamp(0, 255);
                 return;
             }
             _ => {}
@@ -2482,8 +2482,8 @@ impl Sim {
                 self.obc.led_pwm = self.obc.usb_led_pwm[cam];
                 let utc = civil(unix_now() + self.obc.rtc_offset);
                 let stamp: String = utc[5..].chars().filter(char::is_ascii_digit).collect();
-                let ext = if video { "avi" } else { "jpg" };
-                let path = format!("/home/bee/data/USB{cam}_{stamp}.{ext}");
+                let suffix = if video { "V.7z" } else { ".7z" };
+                let path = format!("/home/bee/data/USB{cam}_{stamp}{suffix}");
                 let sh = &mut self.obc.usb_shot[cam];
                 *sh = Shot {
                     state: if video { ShotState::Recording } else { ShotState::Capturing },

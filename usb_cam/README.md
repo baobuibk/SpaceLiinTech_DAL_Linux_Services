@@ -10,7 +10,7 @@ make -C service/usb_cam deploy
 ```
 
 The service-level `make -C service deploy` also stages this command. Install
-the staged file at `/home/root/tools/bin/usb_cam` on the OBC. It needs Python
+the staged helper at `/home/root/tools/bin/usb_cam` on the OBC. It needs Python
 3, `v4l2-ctl`, `uvcvideo`, and access to the USB camera GPIO controls.
 
 The bundled map is in `files/usb-cam.json`. The board's SEL1–SEL0 positions
@@ -19,7 +19,7 @@ stores `[SEL0, SEL1]`, its entries are `[0,0]`, `[1,0]`, `[0,1]`, and `[1,1]`.
 An external map can be supplied with `--config` without rebuilding. The
 program leaves selected camera power and switch state in place after use.
 The switch OE is active low: the command sets `en_switch_usb=1` while changing
-SEL0/SEL1, then sets `en_switch_usb=0` and checks it before using the camera.
+SEL0/SEL1. A powered and enabled route with matching select pins and a live UVC node is reused. When switching, the helper then sets `en_switch_usb=0` and checks it before using the camera.
 
 The flight software's `uvc_cfg <camera> set led_pwm <0..100>` stores CAMERA_LED
 duty in byte 31 of that camera's 32-byte profile (field mask bit 12). The
@@ -68,9 +68,25 @@ The accepted ranges are exposure time 1–5000, focus 1–1023, gain 0–100,
 brightness −64 to 64 and manual white-balance temperature 2800–6500 K.
 These settings apply to both the socket console and RS-422 paths.
 
+### Encrypted still photos
+
+Each successful capture (including USB self-test) publishes one AES-256 7z archive
+with encrypted headers and the Store method. For example, both `-o cam1.jpg` and
+`-o cam1.7z` produce `cam1.7z` containing `cam1.jpg`. Plain JPEG staging uses a
+private directory on /dev/shm. If a stream returns an invalid JPEG or a capture command fails, the helper looks up the video node again on the same route and retries the frame once. It tests the archive before publishing it.
+Extract the JPEG with 7-Zip on the receiver using the fixed shared password
+`slt_dal`. The deploy installer supplies the password file at
+`/etc/dal/usb-camera.pass` (mode 0600) and the standalone ARM archiver.
+Anyone with the installer or this password can decrypt the photos.
+
+The offline vendor archive is 7-Zip 26.06 from
+https://github.com/ip7z/7zip/releases/tag/26.06 (7z2606-linux-arm.tar.xz,
+SHA-256 aeac17d8740c10419fb15759d2831a5221e7b8c0fd3f665cb0564fcec5832c59).
+Its upstream license is staged as LICENSE-7zip. Host camera tests use 7z or 7zz.
+
 ### JPEG capture metadata
 
-USB JPEG captures include JSON in EXIF IFD0 `ImageDescription`. Inspect a downloaded
+USB JPEG captures include JSON in EXIF IFD0 `ImageDescription`. Inspect an extracted
 file with `exiftool -s3 -ImageDescription USB0_MMDDHHMMSS.jpg`. The record contains
 the camera port, UTC time when the OBC starts the capture command, image dimensions,
 and the saved profile's requested LED PWM percentage. The `requested` and
@@ -83,4 +99,4 @@ and places the same JSON in JPEG `Comment` (read with `exiftool -s3 -Comment`).
 
 ### USB video
 
-Use `usb_cam 1 --record 10 -o cam1.avi` on the board for a ten-second clip. The installed `usb_video` companion uses GStreamer v4l2src, capsfilter, avimux and filesink. It copies MJPEG from the selected camera, discards the first frame, and checks subsequent JPEG headers, dimensions and end markers. Frame counts and rejected buffers are written to stderr (FSW journal). The recording starts its timer on receiving valid video. Duration accepts 1–60 seconds. A recording with no valid frames, a stalled stream, an I/O failure, or less than 100 MiB of free storage fails. Only a finalized AVI is published. Flight recordings use the same per-camera profile, LED duty and exclusive mux lock as JPEG capture.
+Use `usb_cam 1 --record 10 -o cam1.avi` on the board for a ten-second clip. The installed `usb_video` companion buffers validated MJPEG in a 16 MiB GStreamer queue before avimux and filesink. The camera and AVI writer run on separate streaming threads. It copies MJPEG from the selected camera, discards the first frame, and checks subsequent JPEG headers, dimensions and end markers. Frame counts, rejected buffers and peak sampled queue size are written to stderr (FSW journal). The recording starts its timer on receiving valid video. Duration accepts 1–60 seconds. A recording with no valid frames, a stalled stream, an I/O failure, or less than 100 MiB of free storage fails. After AVI finalization the helper encrypts the clip with the photo archive settings and verifies it before publication. A manual output of `cam1.avi` produces `cam1.7z` containing `cam1.avi`. Flight names are `USBn_MMDDHHMMSSV.7z` containing `USBn_MMDDHHMMSS.avi`. Recording uses an unnamed, seekable working file on the selected volume. Allow room for both the AVI and archive plus the 100 MiB reserve. The working file is released when closed. Its disk blocks can contain plaintext. Flight recordings use the same per-camera profile, LED duty and exclusive mux lock as JPEG capture.

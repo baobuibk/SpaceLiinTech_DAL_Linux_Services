@@ -726,18 +726,18 @@ class BeeDalRepl(cmd.Cmd):
             print(f"    {name:12s} = {val}")
 
     def do_dat_mrk(self, arg):
-        "dat_mrk <mark 0-254> -- Tag the file selected by dat_sel. TYPE=0x03 ADDR=0x05"
+        "dat_mrk <mark 0-255> -- Tag the file selected by dat_sel. TYPE=0x03 ADDR=0x05"
         parts = arg.split()
         if len(parts) != 1:
-            print("usage: dat_mrk <mark 0-254>")
+            print("usage: dat_mrk <mark 0-255>")
             return
         try:
             mark = int(parts[0], 0)
         except ValueError:
             print("[!] mark must be an integer")
             return
-        if not 0 <= mark < protocol.DAT_MARK_RESERVED:
-            print(f"[!] mark {protocol.DAT_MARK_RESERVED:#04x} is reserved (means 'no filter')")
+        if not 0 <= mark <= 255:
+            print("[!] mark must be in 0..255")
             return
 
         payload = struct.pack(protocol.DAT_MARK_TC_FMT, mark)

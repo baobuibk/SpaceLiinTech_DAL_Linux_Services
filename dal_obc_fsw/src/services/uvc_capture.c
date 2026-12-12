@@ -67,14 +67,14 @@ static int profile_pwm(uint8_t camera, uint8_t *duty)
     return 0;
 }
 
-static bool capture_path(const char *directory, uint8_t camera, const char *ext, char *path, size_t capacity)
+static bool capture_path(const char *directory, uint8_t camera, const char *suffix, char *path, size_t capacity)
 {
     /* A second capture in the same second may use the next actual UTC second. */
     for (unsigned attempt = 0; attempt < 2; ++attempt) {
         time_t now = time(NULL);
         char stamp[11];
         if (!capture_stamp(now, stamp)) return false;
-        int n = snprintf(path, capacity, "%s/USB%u_%s.%s", directory, camera - 1, stamp, ext);
+        int n = snprintf(path, capacity, "%s/USB%u_%s%s", directory, camera - 1, stamp, suffix);
         if (n < 0 || (size_t)n >= capacity) return false;
         struct stat st;
         if (lstat(path, &st) < 0) return errno == ENOENT;
@@ -101,19 +101,20 @@ static void *capture_worker(void *opaque)
     if (entry && !job->seconds) entry->state = 2;
     pthread_mutex_unlock(&lock);
 
-    bool path_ok = capture_path(job->directory, job->camera, job->seconds ? "avi" : "jpg", job->path, sizeof(job->path));
+    bool path_ok = capture_path(job->directory, job->camera, job->seconds ? "V.7z" : ".7z", job->path, sizeof(job->path));
     bool lit = path_ok && job->pwm_duty > 0;
     bool led_ok = !lit || gui_hw_set_led(job->pwm_duty) == 0;
     char seconds[4], control[16];
     snprintf(seconds, sizeof(seconds), "%u", job->seconds);
     snprintf(control, sizeof(control), "%d", job->recorder_fd);
+    fprintf(stderr, "USB camera %u: request=%u %s destination=%s\n", job->camera, job->id,
+            job->seconds ? "record" : "capture", path_ok ? job->path : job->directory);
     pid_t pid = path_ok && led_ok ? fork() : -1;
     int status = 0;
     if (pid == 0) {
         int fd = open("/dev/null", O_WRONLY);
         if (fd >= 0) {
             dup2(fd, STDOUT_FILENO);
-            if (!job->seconds) dup2(fd, STDERR_FILENO);
             close(fd);
         }
         if (job->seconds) {
@@ -136,6 +137,8 @@ static void *capture_worker(void *opaque)
             if (notice == 'R') entry->state = UVC_RECORDING;
             if (notice == 'F') entry->state = UVC_FINALIZING;
             pthread_mutex_unlock(&lock);
+            /* Acquisition is complete. Encryption can take longer than the clip. */
+            if (notice == 'F' && lit && gui_hw_set_led(0) == 0) lit = false;
         }
     }
     if (pid > 0) {
@@ -148,6 +151,9 @@ static void *capture_worker(void *opaque)
     struct stat st;
     bool saved = ok && stat(job->path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
                  !dal_product_link(job->path, false);
+    fprintf(stderr, "USB camera %u: request=%u %s path=%s helper_exit=%d LED_ok=%d\n",
+            job->camera, job->id, saved ? "saved" : "failed", job->path,
+            status >= 0 && WIFEXITED(status) ? WEXITSTATUS(status) : -1, led_ok && led_off_ok);
     pthread_mutex_lock(&lock);
     entry = find_job(job->camera, job->id);
     if (entry) {
@@ -171,7 +177,7 @@ int uvc_capture_queue(uint8_t camera, uint32_t request_id, uint8_t video_seconds
     if (!job) return -1;
     job->camera = camera; job->id = request_id;
     job->seconds = video_seconds;
-    if (dal_camera_directory((video_seconds ? 16 + 6 * video_seconds : 16) * DAL_MIB, job->directory, sizeof(job->directory)) ||
+    if (dal_camera_directory((video_seconds ? 16 + 2 * 21 * video_seconds : 16) * DAL_MIB, job->directory, sizeof(job->directory)) ||
         profile_pwm(camera, &job->pwm_duty)) {
         free(job);
         return -1;

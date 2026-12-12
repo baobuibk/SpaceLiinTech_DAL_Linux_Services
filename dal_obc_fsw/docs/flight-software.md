@@ -109,7 +109,7 @@ temperature, BME, IMU, flow or combined report. See the
 `uvc_cfg get` sends an empty TC and reads the default camera configuration. SET selects a camera in the configuration record. See the [camera configuration layout](icd1.2.md#cmd-01-10-payload).
 
 `uvc_ctl` applies the selected camera’s saved LED duty before capturing one JPEG, turns the LED off afterward, and `uvc_stat` reports completion. Images are
-saved under `/home/bee/data/images/usb/USBn_MMDDHHMMSS.jpg` with camera `n=0..3` and UTC capture start time. If the filename already exists, the worker waits one second and tries once more. The [ICD layout](icd-v1p2-payload-contracts.md#camera-configuration-and-status)
+saved under `/home/bee/data/images/usb/USBn_MMDDHHMMSS.7z` with camera `n=0..3` and UTC capture start time. If the filename already exists, the worker waits one second and tries once more. The [ICD layout](icd-v1p2-payload-contracts.md#camera-configuration-and-status)
 defines their RS-422 frames and status codes.
 
 `pwr_adj_cfg get` reads the PDU VOUT state, and `pwr_adj_cfg set <mV>` writes
@@ -211,8 +211,8 @@ TC and TM frames use these fields:
 The CRC is CRC-16/CCITT with polynomial `0x1021` and initial value `0xFFFF`,
 calculated over **payload bytes only**. A zero-length payload therefore has
 CRC `0xFFFF`. The protocol payload limit is 32768 bytes. Invalid CRC frames
-are discarded. The decoder resynchronizes after a 2000 ms inter-byte timeout
-(checked in 200 ms ticks, so a stalled frame is dropped after 2.0–2.4 s).
+are discarded. The decoder resynchronizes after a 2000 ms package deadline from START through CRC
+(checked on incoming data and idle reads).
 
 Read OBC temperatures with `sen_stat temperature`. The complete OBC housekeeping snapshot is available locally in `/run/dal/dal_obc_fsw/obc_data.json`.
 

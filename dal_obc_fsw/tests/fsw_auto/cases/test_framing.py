@@ -6,9 +6,7 @@ import time
 from fsw_auto import bdal
 from fsw_auto.fixtures import FswTestCase
 
-# Inter-byte timeout (finding D1, resolved): the requirement is 2000 ms
-# (BEE_DAL_INTER_BYTE_TIMEOUT_MS). Decoder ticks arrive every ~200 ms, so a stall is dropped
-# between 2.0 and ~2.4 s. A gap of 1.6 s must survive and a gap of 2.8 s must not.
+# The complete package has 2000 ms from START, including all gaps.
 SHORT_GAP, LONG_GAP = 1.6, 2.8
 
 
@@ -48,11 +46,9 @@ class Framing(FswTestCase):
         tm = self.link.txrx(0, 0, bytes(range(256)) * (bdal.MAX_PAYLOAD // 256), timeout=30)
         tm.expect_err(0)
 
-    def test_frm_06_over_max_length_resets_decoder(self):
-        self.link.write(bytes((0xA5, 0x00, 0x00)) + struct.pack("<H", bdal.MAX_PAYLOAD + 1))
-        self.link.write(bdal.encode_tc(0, 0))
-        self.link.read_tm().expect_ack(0, 0)
-        self.link.expect_silence(0.5, "oversize header")
+    def test_frm_06_full_u16_range_keeps_synchronization(self):
+        self.link.txrx(0, 0, bytes(65535), timeout=30).expect_err(0)
+        self.link.txrx(0, 0).expect_ack(0, 0)
 
     def _split_ping(self):
         payload = bytes.fromhex("01 02 03 04")
@@ -69,11 +65,10 @@ class Framing(FswTestCase):
         self.link.txrx(0, 0).expect_ack(0, 0)
 
     def test_frm_08_two_frames_in_one_write(self):
-        self.fsw.wait_tm_obc()
-        self.link.write(bdal.encode_tc(0, 0) + bdal.encode_tc(4, 2) + bdal.encode_tc(0, 0))
+        self.link.write(bdal.encode_tc(0, 0) + bdal.encode_tc(1, 1) + bdal.encode_tc(0, 0))
         first, second, third = (self.link.read_tm() for _ in range(3))
         first.expect_ack(0, 0)
-        second.expect_ack(4, 2, length=64)
+        second.expect_ack(1, 1, length=4)
         third.expect_ack(0, 0)
 
     def test_frm_09_slow_sender_within_timeout(self):

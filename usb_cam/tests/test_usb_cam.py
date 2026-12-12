@@ -1,6 +1,7 @@
 import fcntl
 import importlib.util
 import json
+import shutil
 import struct
 from pathlib import Path
 import subprocess
@@ -16,6 +17,19 @@ spec.loader.exec_module(cam)
 
 
 class CameraTests(unittest.TestCase):
+    def setUp(self):
+        ram = tempfile.TemporaryDirectory()
+        self.addCleanup(ram.cleanup)
+        tool = shutil.which("7zz") or shutil.which("7z") or shutil.which("7za")
+        config = patch.multiple(cam, RAM_DIR=ram.name, ARCHIVER=tool,
+                                ARCHIVE_KEY=SOURCE.with_name("usb-camera.pass"))
+        config.start()
+        self.addCleanup(config.stop)
+
+    def unpack(self, archive, member):
+        return subprocess.check_output([cam.ARCHIVER, "x", "-so", "-pslt_dal",
+                                        str(archive), "--", member])
+
     def test_self_test_waits_for_lock_and_restores_route_after_capture_error(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -38,6 +52,35 @@ class CameraTests(unittest.TestCase):
                 release.join()
                 for pin, value in original.items():
                     self.assertEqual((root / pin / "brightness").read_text().strip(), value)
+
+    def test_keep_live_selected_camera_but_switch_for_other_camera(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, value in {"sel_usb_sw0": "0", "sel_usb_sw1": "0", "en_switch_usb": "0",
+                                "usb_1_pwr_en": "1", "usb_2_pwr_en": "1"}.items():
+                (root / name).mkdir()
+                (root / name / "brightness").write_text(value)
+            with patch.object(cam, "LEDS", root), patch.object(cam, "USB", root), \
+                    patch.object(cam, "find_camera", return_value="/dev/video2"), \
+                    patch.object(cam, "led", wraps=cam.led) as led, patch.object(cam.time, "sleep"):
+                self.assertEqual(cam.select_camera(1, 0, 0, "1-3", 1), "/dev/video2")
+                led.assert_not_called()
+                self.assertEqual(cam.select_camera(2, 1, 0, "1-3", 1), "/dev/video2")
+                self.assertEqual(led.call_args_list[0].args, ("en_switch_usb", 1))
+                self.assertEqual(led.call_args_list[-1].args, ("en_switch_usb", 0))
+
+    def test_retry_frame_on_reenumerated_device_before_publishing_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "camera.7z"
+            with patch.object(cam, "uvc_apply") as apply, patch.object(cam, "uvc_readback"), \
+                    patch.object(cam, "run"), patch.object(cam, "find_camera", return_value="/dev/video4"), \
+                    patch.object(cam, "jpeg_size", side_effect=[RuntimeError("empty JPEG"), (1920, 1080)]), \
+                    patch.object(cam, "capture_metadata"), patch.object(cam, "tag_jpeg", return_value=b"tagged"), \
+                    patch.object(cam, "publish_archive", side_effect=OSError("SD read-only")) as publish:
+                with self.assertRaisesRegex(OSError, "SD read-only"):
+                    cam.capture("/dev/video2", output, 1920, 1080, 1, route="1-3")
+                self.assertEqual([call.args[0] for call in apply.call_args_list], ["/dev/video2", "/dev/video4"])
+                publish.assert_called_once()
 
     def test_manual_params_set_modes_before_absolute_values_and_read_back(self):
         listing = """auto_exposure 0x009a0901 (menu) : value=3
@@ -303,32 +346,55 @@ class CameraTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "camera reports 60/1"):
                     cam.uvc_readback("/dev/video2", 1, profile)
                 cam.capture("/dev/video2", output, 1920, 1080, 1)
-                published = output.read_bytes()
+                archive = output.with_suffix(".7z")
+                self.assertFalse(output.exists())
+                original_archive = archive.read_bytes()
+                self.assertTrue(original_archive.startswith(b"7z\xbc\xaf\x27\x1c"))
+                published = self.unpack(archive, output.name)
+                wrong = subprocess.run([cam.ARCHIVER, "l", "-pwrong", str(archive)],
+                                       capture_output=True)
+                self.assertNotEqual(wrong.returncode, 0)
+                self.assertNotIn(output.name.encode(), wrong.stdout)
                 end = 4 + int.from_bytes(published[4:6], "big")
                 self.assertEqual(published[2:4], b"\xff\xe1")
                 self.assertEqual(published[:2] + published[end:], frame(*expected))
                 self.assertIn(b'"fps":"60/1"', published[6:end])
                 with self.assertRaises(FileExistsError):
                     cam.capture("/dev/video2", output, 1920, 1080, 1)
-                self.assertEqual(output.read_bytes(), published)
+                self.assertEqual(archive.read_bytes(), original_archive)
                 rates = {**cam.MJPG_FPS, (1920, 1080): 60}
                 fresh = root / "first-hd.jpg"
                 cam.capture("video", fresh, *cam.DEFAULT_SIZE, 1, rates=rates)
-                self.assertEqual(cam.jpeg_size(fresh.read_bytes()), expected)
+                self.assertEqual(cam.jpeg_size(self.unpack(fresh.with_suffix(".7z"), fresh.name)), expected)
                 expected = (3264, 2448)
                 updated = cam.mode_profile(bytes([2, 1]) + bytes(30), *expected)
                 with self.assertRaisesRegex(RuntimeError, "JPEG is 1920x1080, expected 3264x2448"):
                     cam.capture("video", root / "wrong.jpg", 1920, 1080, 1, updated)
-                self.assertFalse((root / "wrong.jpg").exists())
+                self.assertFalse((root / "wrong.7z").exists())
                 emitted = expected
                 cam.capture("video", root / "large.jpg", 1920, 1080, 1, updated)
-                self.assertEqual(cam.jpeg_size((root / "large.jpg").read_bytes()), expected)
+                self.assertEqual(cam.jpeg_size(self.unpack(root / "large.7z", "large.jpg")), expected)
             with patch.object(cam, "configure_format"), patch.object(
                     cam, "run", side_effect=subprocess.TimeoutExpired("v4l2-ctl", 1)):
                 with self.assertRaises(subprocess.TimeoutExpired):
                     cam.capture("/dev/video2", root / "failed.jpg", 1920, 1080, 1)
-            self.assertFalse((root / "failed.jpg").exists())
+            self.assertFalse((root / "failed.7z").exists())
             self.assertEqual(list(root.glob(".usb-cam-*")), [])
+
+    def test_archive_test_failure_publishes_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "USB3_0109173319.7z"
+            jpeg = Path(cam.RAM_DIR) / "USB3_0109173319.jpg"
+            jpeg.write_bytes(b"sample")
+            self.assertEqual(cam.photo_paths(archive), (jpeg.name, archive))
+            def failed_verify(args, **kwargs):
+                if args[1] == "a":
+                    Path(args[args.index("--")-1]).write_bytes(b"incomplete")
+                else:
+                    raise subprocess.CalledProcessError(2, args)
+            with patch.object(subprocess, "run", failed_verify), self.assertRaises(subprocess.CalledProcessError):
+                cam.publish_archive(jpeg, archive)
+            self.assertEqual(list(archive.parent.iterdir()), [])
 
     def test_empty_capture_not_published(self):
         with tempfile.TemporaryDirectory() as directory:

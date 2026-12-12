@@ -18,7 +18,7 @@ dal_flight_console --json tm_obc_get
 dal_flight_console dat_sel 0 0 1024
 ```
 
-On RS-422, send a **binary TC frame**, not the command text. The UART is 921600 baud, 8N1. Integer fields are little-endian. The current decoder accepts up to 32768 payload bytes and has a 2000 ms inter-byte timeout.
+On RS-422, send a **binary TC frame**, not the command text. The UART is 921600 baud, 8N1. Integer fields are little-endian. The current decoder accepts up to 32768 payload bytes and has a 2000 ms package deadline from START through CRC.
 
 | Byte offset | TC field | Size |
 | ---: | --- | ---: |
@@ -118,11 +118,11 @@ Default storage root on the OBC: **`/home/bee/data`**.
 | ---: | --- | --- |
 | `0` HK | `/home/bee/data/logs/hk/` | Housekeeping CSV: `HK0_YYYYMMDD.csv` (OBC), `HK1_YYYYMMDD.csv` (EXP) |
 | `2` SCI2 | `/home/bee/data/logs/lwl/` | LWL firmware diagnostic logs; collected EXP objects: `LWL_1203143522.bin` |
-| `1` Images | `/home/bee/data/images/usb/` | USB camera images, e.g. `USB0_MMDDHHMMSS.jpg` |
+| `1` Images | `/home/bee/data/images/usb/` | USB photo `USB0_MMDDHHMMSS.7z` or video `USB0_MMDDHHMMSSV.7z` |
 | `1` Images | `/home/bee/data/images/mipi/` | MIPI camera `.raw` frames and converted `.png` images, e.g. `M00_1203143522.raw` |
 | `1` Images | `/home/bee/data/images/exp/` | EXP IR camera frames, e.g. `IR1_1203143522.bin` |
 | `0` HK | `self_test/` | Self-test report, e.g. `ST_1203143522.csv` |
-| `1` Images | `self_test/` | Matching USB sample, e.g. `ST_1203143522U1.jpg` (channels 1–4) |
+| `1` Images | `self_test/` | Matching USB sample, e.g. `ST_1203143522U1.7z` (channels 1–4) |
 
 Timestamps are UTC MMDDHHMMSS. Self-test JPEGs share the report timestamp. MIPI uses the capture start time for both RAW and PNG. EXP uses the OBC's first collection time. Each EXP output directory keeps a hidden SQLite index (`.exp_objects.sqlite`, table `objects`) mapping boot ID, object ID, encoding and source to filename across retries and restarts. MIPI and EXP append A–Z if the base name is taken. Self-test tries the next actual second if the report or any matching sample exists. Existing short filenames remain downloadable.
 

@@ -384,6 +384,27 @@ impl Sim {
     }
 
     /// Live-mode replacement for the physics step.
+    pub fn drain_link_replies(&mut self) {
+        let done = match &self.live.link {
+            Some(l) => l.drain(),
+            None => Vec::new(),
+        };
+        for d in done {
+            self.live.pending = self.live.pending.saturating_sub(1);
+            if d.why == Why::Poll {
+                let good = match (&d.state, &d.result) {
+                    (Some(st), _) => st.is_ok(),
+                    (None, Ok(r)) => !r.is_err(),
+                    _ => false,
+                };
+                self.round_progress(good, d.deferred);
+            }
+            if !d.deferred {
+                apply(self, d);
+            }
+        }
+    }
+
     pub fn live_tick(&mut self, dt: f64) {
         self.t += dt;
         if self.live.buffer_probe_attempts == 0 {
@@ -418,24 +439,7 @@ impl Sim {
         if self.exp.ht_status_at.is_some_and(|at| self.t - at > 3.0) {
             self.exp.ht_status_seen = [false; 4];
         }
-        let done = match &self.live.link {
-            Some(l) => l.drain(),
-            None => Vec::new(),
-        };
-        for d in done {
-            self.live.pending = self.live.pending.saturating_sub(1);
-            if d.why == Why::Poll {
-                let good = match (&d.state, &d.result) {
-                    (Some(st), _) => st.is_ok(),
-                    (None, Ok(r)) => !r.is_err(),
-                    _ => false,
-                };
-                self.round_progress(good, d.deferred);
-            }
-            if !d.deferred {
-                apply(self, d);
-            }
-        }
+        self.drain_link_replies();
         if self.live.buffer_probe_attempts < 3 && self.t >= self.live.buffer_probe_at
             && self.live.link.is_some() && self.live.pending == 0
         {
@@ -791,13 +795,15 @@ pub fn unwired(id: &str) -> Option<&'static str> {
 }
 
 pub fn unwired_in(mode: Mode, id: &str) -> Option<&'static str> {
+    if mode == Mode::Rs422 && matches!(id, "obc.reboot" | "exp.reset" | "pdu.reset") {
+        return Some("Reset requires the OBC console; ICD v1.2 has no reset command");
+    }
     if mode == Mode::Console && id.starts_with("exp.collect_") {
         return Some("Collect requires RS-422 mode");
     }
     if mode != Mode::Sim && !is_local(id) && (
         (id.starts_with("exp.cam_") && !id.starts_with("exp.cam_pi_") && !matches!(id,
             "exp.cam_apply" | "exp.cam_capture" | "exp.cam_status" | "exp.cam_init" | "exp.cam_buffer_on" | "exp.cam_buffer_off")) ||
-        id.starts_with("exp.ht_toggle") || matches!(id, "exp.ht_profile_read" | "exp.ht_profile_apply" | "exp.ht_start" | "exp.ht_stop" | "exp.ht_resume") ||
         matches!(id,
             "pdu.fault_clear" | "pdu.heartbeat" | "pdu.led_on" | "pdu.led_off" |
             "exp.mlimits_apply" |
@@ -960,11 +966,12 @@ pub fn plan(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
 }
 
 fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
+    if id == "obc.lev_move_start" { return Ok(vec![s.lev.command("move_setup")?, s.lev.command("move_start")?]); }
     if let Some(action) = id.strip_prefix("obc.lev_") { return Ok(vec![s.lev.command(action)?]); }
     if id.starts_with("exp.flow_") { return s.exp.flows.plan(id); }
     if id.starts_with("exp.collect_") { return s.exp.collect.plan(id); }
     if id.starts_with("obc.dat_") {
-        return s.transfer.plan(id);
+        return s.transfer.plan(id, (s.live.mode == Mode::Rs422).then_some(s.live.baud));
     }
     if let Some((i, field)) = crate::controls::ir_field(id) {
         let c = s.exp.ir_setup[i];
@@ -1105,6 +1112,47 @@ fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
         "exp.motor" => one(proto::pwr_en(Board::Exp, 2, on, false)),
         "exp.power_all_on" => one(proto::pwr_en_mask(Board::Exp, 7, true, false)),
         "exp.power_all_off" => one(proto::pwr_en_mask(Board::Exp, 7, false, false)),
+        "exp.ht_profile_read" => {
+            if e.ht_sel != 0 { return Err("The native empty THP GET reads heater 0".into()); }
+            one(proto::cmd("thp_cfg get", 2, 3, vec![], 20))
+        }
+        "exp.ht_profile_apply" => {
+            let p = e.ht_profile[e.ht_sel];
+            if p.cutoff <= p.target {
+                return Err("cutoff must exceed target".into());
+            }
+            if p.slew_up < 1 || p.slew_down < 1 {
+                return Err("profile slew must be 1..100".into());
+            }
+            one(proto::thp_cfg_set(e.ht_sel as u8, &p))
+        }
+        "exp.ht_toggle0" | "exp.ht_toggle1" | "exp.ht_toggle2" | "exp.ht_toggle3" => {
+            let i = id.as_bytes()[id.len() - 1] - b'0';
+            if !e.ht_status_seen[i as usize] {
+                return Err(format!(
+                    "profile {i} status unavailable; use Read status first"
+                ));
+            }
+            if !e.ht_running[i as usize] && !e.exp12v {
+                return Err("EXP 12 V is OFF; enable it before starting a heater profile".into());
+            }
+            if !e.ht_running[i as usize] && !e.ht_configured[i as usize] {
+                return Err(format!("profile {i} is not configured on EXP"));
+            }
+            if !e.ht_running[i as usize]
+                && (!e.ht_main_temp[i as usize].is_finite()
+                    || !e.ht_sec_temp[i as usize].is_finite())
+            {
+                return Err(format!("profile {i} NTC readings are unavailable"));
+            }
+            one(proto::thp_en(
+                i,
+                if e.ht_running[i as usize] { 2 } else { 1 },
+            ))
+        }
+        "exp.ht_start" => one(proto::thp_en(e.ht_sel as u8, 1)),
+        "exp.ht_stop" => one(proto::thp_en(e.ht_sel as u8, 2)),
+        "exp.ht_resume" => one(proto::thp_en(e.ht_sel as u8, 3)),
         "exp.ht_limits_read" => one(proto::thm_cfg_get()),
         "exp.ht_limits_apply" => {
             let p = e.ht_profile[e.ht_sel];
@@ -1395,7 +1443,7 @@ mod rtc_tests {
         let commands = plan(&mut sim, "obc.rtc_set", &Act::Epoch(epoch)).unwrap();
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].text, format!("sys_rtc_cfg rtc set {epoch}"));
-        assert_eq!(commands[0].payload, [&[1,1,0,0][..], &epoch.to_le_bytes()].concat());
+        assert_eq!(commands[0].payload, epoch.to_le_bytes());
     }
 
     #[test]
@@ -3021,8 +3069,52 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             }
             None => bad("rba_stat"),
         },
-        (2, 1) if cmd.payload.first()==Some(&1) => {
-            if s.exp.dose.receive_record(cmd.payload[2],p,s.t) {(Level::Ok,"Delivery record received".into())}
+        (2, 3) if p.len() == 32 && p[1] == 0 && p[2] < 4 => {
+            let i = p[2] as usize;
+            let hp = &mut s.exp.ht_profile[i];
+            hp.main_ntc = p[3] as usize;
+            hp.sec_ntc = p[4] as usize;
+            hp.target = i16::from_le_bytes([p[5], p[6]]) as i32;
+            hp.delta = i16::from_le_bytes([p[7], p[8]]) as i32;
+            hp.cutoff = i16::from_le_bytes([p[9], p[10]]) as i32;
+            hp.timeout = u16::from_le_bytes([p[11], p[12]]) as i32;
+            hp.resume_boot = p[13] != 0;
+            hp.slew_up = p[14] as i32;
+            hp.slew_down = p[15] as i32;
+            hp.kp = (f32::from_le_bytes(p[16..20].try_into().unwrap()) * 1000.0).round() as i32;
+            hp.ki = (f32::from_le_bytes(p[20..24].try_into().unwrap()) * 1000.0).round() as i32;
+            hp.kd = (f32::from_le_bytes(p[24..28].try_into().unwrap()) * 1000.0).round() as i32;
+            s.exp.ht_loaded[i] = true;
+            s.exp.ht_main_temp[i] = s.exp.ntc.get(hp.main_ntc).copied().unwrap_or(f32::NAN);
+            s.exp.ht_sec_temp[i] = s.exp.ntc.get(hp.sec_ntc).copied().unwrap_or(f32::NAN);
+            (Level::Info, format!("heater {i} profile read from EXP"))
+        }
+        (2, 0x04) if p.len() == 1 => {
+            let i = (cmd.payload.first().copied().unwrap_or(0) & 3) as usize;
+            s.exp.ht_native_seen_at[i] = Some(s.t);
+            s.exp.ht_status_seen[i] = true;
+            s.exp.ht_phase[i] = p[0] & 7;
+            s.exp.ht_reason[i] = (p[0] >> 3) & 7;
+            s.exp.ht_configured[i] = p[0] & 0x40 != 0;
+            s.exp.ht_running[i] = p[0] & 0x80 != 0;
+            let level = if s.exp.ht_phase[i] == 2 {
+                Level::Warn
+            } else {
+                Level::Info
+            };
+            (
+                level,
+                format!(
+                    "heater {i} phase={} reason={} configured={} running={}",
+                    s.exp.ht_phase[i],
+                    s.exp.ht_reason[i],
+                    s.exp.ht_configured[i],
+                    s.exp.ht_running[i]
+                ),
+            )
+        }
+        (2, 1) if cmd.payload.is_empty() || cmd.payload.first()==Some(&1) => {
+            if s.exp.dose.receive_record(cmd.payload.get(2).copied().unwrap_or(2),p,s.t) {(Level::Ok,"Delivery record received".into())}
             else {bad("Delivery record")}
         }
         (2, 0) if p.len() == 1 => (Level::Info, format!("Delivery {}", ["idle", "B1", "B2", "B3", "done", "fault", "busy", "unknown"][(p[0] >> 5) as usize])),
@@ -3057,12 +3149,13 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                 match phase {
                     6..=8 => {
                         shot.state = [ShotState::VideoStarting, ShotState::Recording, ShotState::Finalizing][(phase - 6) as usize];
-                        s.live.uvc[cam].get_or_insert((0, s.t));
+                        let pending = s.live.uvc[cam].get_or_insert((0, s.t));
+                        if phase == 8 { pending.1 = s.t; }
                     }
                     9 | 10 => {
                         shot.state = if phase == 9 { ShotState::Saved } else { ShotState::Failed };
                         shot.path.clear();
-                        shot.note = if phase == 9 { "Video saved (AVI)" } else { "Video recording failed" }.into();
+                        shot.note = if phase == 9 { "Video saved (encrypted 7z)" } else { "Video recording failed" }.into();
                         s.live.uvc[cam] = None;
                     }
                     1 | 2 => shot.state = ShotState::Capturing,
@@ -3889,7 +3982,7 @@ pub fn apply(s: &mut Sim, d: Done) {
             s.live.send(proto::fld_stat(), Why::Action("exp.collect_readback".into()));
         }
     }
-    if cmd.ty == 1 && cmd.addr == 0x20 && cmd.payload == [0] {
+    if cmd.ty == 1 && cmd.addr == 0x20 && cmd.payload.is_empty() {
         s.lev.reading_offsets = false;
         s.lev.offset_status = "Read failed".into(); // replaced only after a valid readback
     }
@@ -3955,7 +4048,9 @@ pub fn apply(s: &mut Sim, d: Done) {
                 clear_exp_payload(s);
             }
             if cmd.ty == 3 {
-                s.transfer.fail(&e);
+                if let Some(next) = s.transfer.transport_error(&cmd, &e, s.live.mode == Mode::Rs422) {
+                    s.live.send(next, Why::Action("obc.dat_download".into()));
+                }
             }
             if matches!(&d.why, Why::Action(id) if matches!(id.as_str(), "exp.cam_capture" | "exp.cam_init" | "exp.cam_detect" | "exp.cam_address_set"))
             {
@@ -4440,6 +4535,10 @@ mod exp_reset_tests {
             let mut s = Sim::new();
             s.live.mode = mode;
             for (id, object, action) in [("exp.reset",3,1)] {
+                if mode == Mode::Rs422 {
+                    assert!(plan(&mut s, id, &Act::Run).is_err());
+                    continue;
+                }
                 assert!(unwired_in(mode, id).is_none(), "{id}");
                 let c = plan(&mut s, id, &Act::Run).unwrap().remove(0);
                 assert_eq!((c.ty, c.addr, c.payload), (1, 1, vec![object,action,0,0,0,0,0,0]));
@@ -4900,6 +4999,10 @@ mod obc_reboot_command_tests {
             let mut s = Sim::new();
             s.live.mode = mode;
             for (id, object, action) in [("obc.reboot",2,1), ("pdu.reset",4,1)] {
+                if mode == Mode::Rs422 {
+                    assert!(plan(&mut s, id, &Act::Run).is_err());
+                    continue;
+                }
                 assert!(unwired_in(mode, id).is_none(), "{id}");
                 let c = plan(&mut s, id, &Act::Run).unwrap().remove(0);
                 assert_eq!((c.ty, c.addr, c.payload), (1, 1, vec![object,action,0,0,0,0,0,0]));
@@ -4920,7 +5023,9 @@ mod dose_control_tests {
             for id in ["exp.dose_apply","exp.dose_stop","exp.dose_status"] {
                 assert!(unwired_in(mode,id).is_none());
                 for cmd in plan(&mut s,id,&Act::Run).unwrap() {
-                    assert_eq!((cmd.ty,cmd.payload[0]),(2,1));
+                    assert_eq!(cmd.ty, 2);
+                    assert!(cmd.native_tc_valid());
+                    if !cmd.payload.is_empty() { assert_eq!(cmd.payload[0], 1); }
                 }
             }
         }

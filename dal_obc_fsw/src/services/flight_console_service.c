@@ -260,6 +260,13 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
     else if (!strcmp(cmd,"lev_ctl")) {
         const char *ops[]={"apply_static","hold_start","play","step_next","step_back","stop_off","drive_one","ref_set","trap_at","move_to"};
         char *action=token(&save);
+        if (action && !strcmp(action, "move_configured")) {
+            if (number(token(&save), UINT32_MAX, &a) || token(&save)) return -1;
+            *type=1; *addr=0x22; *length=8;
+            memset(payload, 0, 8); payload[0]=11;
+            bee_dal_put_u32(payload, &(size_t){4}, a);
+            return 0;
+        }
         unsigned op=0;
         while (action && op<10 && strcasecmp(action,ops[op])) op++;
         if (!action || op==10) return -1;
@@ -304,11 +311,10 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         if (arg && !strcmp(arg,"rtc")) {
             char *action=token(&save);
             if (!action) return -1;
-            *length=8; memset(payload,0,8); payload[0]=1;
             if (!strcmp(action,"set")) {
                 if (number(token(&save),UINT32_MAX,&a)) return -1;
-                payload[1]=1;
-                bee_dal_put_u32(payload,&(size_t){4},a);
+                *length=4;
+                bee_dal_put_u32(payload,&(size_t){0},a);
             } else if (strcmp(action,"get")) return -1;
         } else if (arg && (!strcmp(arg,"obc") || !strcmp(arg,"exp") || !strcmp(arg,"pdu"))) {
             char *action=token(&save);
@@ -607,6 +613,65 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         if ((action && strcasecmp(action,"get")) || token(&save)) return -1;
         *type=2;*addr=0x00;
     }
+    else if (!strcmp(cmd,"thp_cfg")) {
+        char *kind=token(&save),*action=token(&save);
+        uint32_t profile;
+        if (kind && !strcmp(kind,"get") && !action) {
+            *type=2;*addr=0x03;return 0;
+        }
+        if (!kind || !action) return -1;
+        memset(payload,0,32);*type=2;*addr=0x03;*length=32;
+        if (!strcasecmp(kind,"heater")) payload[1]=0;
+        else if (!strcasecmp(kind,"ir")) payload[1]=1;
+        else return -1;
+        if (!strcasecmp(action,"get")) {
+            if (payload[1] || number(token(&save),0,&profile) || token(&save)) return -1;
+            *length=0; return 0;
+        }
+        else if (!strcasecmp(action,"set")) payload[0]=1;
+        else return -1;
+        if (number(token(&save),payload[1]?1:3,&profile)) return -1;
+        payload[2]=(uint8_t)profile;
+        if (!payload[0]) {if (token(&save)) return -1;}
+        else if (!payload[1]) {
+            if (thp_u8_arg(&save,payload,3,3) || thp_u8_arg(&save,payload,4,3) ||
+                thp_i16_arg(&save,payload,5,-10000,20000) || thp_i16_arg(&save,payload,7,1,32767) ||
+                thp_i16_arg(&save,payload,9,1,20000) || thp_u16_arg(&save,payload,11,1,60000) ||
+                thp_u8_arg(&save,payload,13,1) || thp_u8_arg(&save,payload,14,100) ||
+                thp_u8_arg(&save,payload,15,100) || thp_gain_arg(&save,payload,16) ||
+                thp_gain_arg(&save,payload,20) || thp_gain_arg(&save,payload,24) || token(&save)) return -1;
+        } else {
+            if (thp_u8_arg(&save,payload,3,1) || thp_u8_arg(&save,payload,4,31) ||
+                thp_u8_arg(&save,payload,5,23) || thp_u8_arg(&save,payload,6,32) ||
+                thp_u8_arg(&save,payload,7,24) || thp_i16_arg(&save,payload,8,-32768,32766) ||
+                thp_i16_arg(&save,payload,10,-32767,32767) || thp_i16_arg(&save,payload,12,1,32767) ||
+                thp_u16_arg(&save,payload,14,250,10000) || thp_u16_arg(&save,payload,16,251,60000) ||
+                thp_u8_arg(&save,payload,18,25) || thp_u8_arg(&save,payload,19,100) ||
+                thp_gain_arg(&save,payload,20) || thp_gain_arg(&save,payload,24) ||
+                thp_gain_arg(&save,payload,28) || token(&save)) return -1;
+        }
+    }
+    else if (!strcmp(cmd,"thp_en")) {
+        char *kind=token(&save),*index=token(&save),*action=token(&save);
+        if (kind && !strcmp(kind,"get") && !index && !action) {
+            *type=2;*addr=4;return 0;
+        }
+        uint32_t channel;
+        if (!kind || !index || !action || token(&save)) return -1;
+        *type=2;*addr=0x04;*length=1;
+        uint8_t kind_code;
+        if (!strcasecmp(kind,"heater")) kind_code=0;
+        else if (!strcasecmp(kind,"ir")) kind_code=1;
+        else return -1;
+        if (number(index,kind_code?1:3,&channel)) return -1;
+        uint8_t action_code;
+        if (!strcasecmp(action,"status")) action_code=0;
+        else if (!strcasecmp(action,"start")) action_code=1;
+        else if (!strcasecmp(action,"stop")) action_code=2;
+        else if (!strcasecmp(action,"resume") && !kind_code) action_code=3;
+        else return -1;
+        payload[0]=(uint8_t)(channel|(kind_code<<2)|(action_code<<3));
+    }
     else if ((!strcmp(cmd,"exp_cfg") || !strcmp(cmd,"exp_ctl")) && save &&
              !strncmp(save+strspn(save," \t"),"system",6) &&
              isspace((unsigned char)save[strspn(save," \t")+6])) {
@@ -649,11 +714,12 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         char *group=token(&save),*name;
         bool delivery=strcmp(cmd,"fld_cfg")!=0;
         *type=delivery?2:1;*addr=delivery?0x01:0x16;
+        if (!group || !strcasecmp(group, "get")) return token(&save) ? -1 : 0;
         if (delivery && group && (!strcasecmp(group,"delivery") || !strcasecmp(group,"dosing"))) {
             name=token(&save);
             if (!name) return -1;
             *length=32; memset(payload,0,32); payload[0]=1; payload[1]=1;
-            if (!strcasecmp(name,"get")) payload[2]=2;
+            if (!strcasecmp(name,"get")) { *length=0; return token(&save) ? -1 : 0; }
             else if (!strcasecmp(name,"status")) payload[2]=3;
             else if (!strcasecmp(name,"set")) {
                 uint32_t v[12];
@@ -931,7 +997,7 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         bee_dal_put_u8(payload, &off, a); bee_dal_put_u32(payload, &off, b);
     }
     else if (!strcmp(cmd, "dat_mrk")) {
-        if (number(token(&save), 254, &a)) return -1;
+        if (number(token(&save), 255, &a)) return -1;
         *type = 3; *addr = 5; *length = 1; payload[0] = a;
     }
     else if (!strcmp(cmd, "raw")) {
@@ -1419,6 +1485,8 @@ static void handle_client(int fd)
                            "exp_cfg delivery get|status|set <v1 v2 p1 p2 flow Hz Vpp prime drop delivery timeout delay [p4]>\n"
                            "exp_ctl delivery start <1|2|3|all> | exp_ctl delivery stop\n"
                            "exp_stat [get] (Delivery summary)\n"
+                           "thp_cfg get | thp_cfg heater|ir set <channel> <profile fields>\n"
+                           "thp_en get | thp_en heater|ir <channel> status|start|stop (heater also supports resume)\n"
                            "exp_cfg system <32-byte hex record> | exp_ctl system <8-byte hex record>\n"
                            "fld_ctl pump <u11|u15> on|off|frequency <Hz>|voltage [channel] <Vpp>\n"
                            "fld_stat [get] (valves and U11/U15 pump actuator state)\n"

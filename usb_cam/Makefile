@@ -25,3 +25,7 @@ deploy: target
 	install -d "$(DEPLOY_DIR)"
 	install -m 0755 $(TARGET) "$(DEPLOY_DIR)/usb_cam"
 	install -m 0755 build-target/usb_video "$(DEPLOY_DIR)/usb_video"
+	install -m 0600 files/usb-camera.pass "$(DEPLOY_DIR)/usb-camera.pass"
+	tar -xJOf vendor/7z2606-linux-arm.tar.xz 7zzs > "$(DEPLOY_DIR)/7zzs"
+	chmod 0755 "$(DEPLOY_DIR)/7zzs"
+	tar -xJOf vendor/7z2606-linux-arm.tar.xz License.txt > "$(DEPLOY_DIR)/LICENSE-7zip"

@@ -27,6 +27,11 @@ static void dec_reset(bee_dal_decoder_t *dec)
     dec->idle_ms  = 0;
 }
 
+bool bee_dal_decoder_pending(const bee_dal_decoder_t *dec)
+{
+    return dec->state != ST_WAIT_START;
+}
+
 void bee_dal_decoder_init(bee_dal_decoder_t *dec)
 {
     memset(dec, 0, sizeof(*dec));
@@ -65,11 +70,6 @@ bee_dal_dec_result_t bee_dal_decoder_feed(bee_dal_decoder_t *dec, uint8_t b,
 
     case ST_LEN_HI:
         dec->length  |= (uint16_t)((uint16_t)b << 8);
-        if (dec->length > BEE_DAL_MAX_PAYLOAD) {
-            /* Can't buffer this frame */
-            dec_reset(dec);
-            break;
-        }
         dec->data_idx = 0;
         dec->state = (dec->length == 0) ? ST_CRC_LO : ST_PAYLOAD;
         break;

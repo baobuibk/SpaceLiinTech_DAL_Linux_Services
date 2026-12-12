@@ -27,8 +27,8 @@ ROWS = [
     (1, 0x16, "fld_cfg", (0, 32)), (1, 0x17, "fld_ctl", (8,)),
     (1, 0x18, "fld_stat", (0,)), (1, 0x19, "rba_cfg", (0, 32)),
     (1, 0x1a, "rba_ctl", (8,)), (1, 0x1b, "rba_stat", (0,)),
-    (1, 0x20, "lev_calib", (0, 1, 130)), (1, 0x21, "lev_cfg", (0, 32)),
-    (1, 0x22, "lev_ctl", (8,12)), (1, 0x23, "lev_stat", (0,)),
+    (1, 0x20, "lev_calib", (0, 130)), (1, 0x21, "lev_cfg", (0, 32)),
+    (1, 0x22, "lev_ctl", (8,)), (1, 0x23, "lev_stat", (0,)),
     (2, 0, "exp_stat", (0,)), (2, 1, "exp_cfg", (0, 32)),
     (2, 2, "exp_ctl", (8,)), (2, 3, "thp_cfg", (0, 32)),
     (2, 4, "thp_en", (0, 1)), (2, 5, "mon_cfg", (0, 32)),
@@ -40,7 +40,7 @@ ROWS = [
     (4, 0, "tm_get", (0,)), (4, 1, "tm_cfg", (0, 8)),
 ]
 MISSING = {
-    (2, a) for a in range(3, 10)} | {(4, 1)}
+    (2, a) for a in range(5, 10)} | {(4, 1)}
 
 
 class IcdV12Audit(FswTestCase):
@@ -55,6 +55,22 @@ class IcdV12Audit(FswTestCase):
         self.assertEqual(tm.raw[-2:], struct.pack("<H", bdal.crc16(payload)))
         return payload
 
+    def test_canonical_config_reads_and_extended_lengths(self):
+        self.exp_responder.extra["flow_status 0"] = (
+            "Flow 0: address=0x0a state=ready desired=water mode=water configured=1 valid=1 "
+            "product=0x1234 error=0 sequence=7 generation=1 errors=0")
+        self.exp_responder.extra["sensor_status flow0"] = (
+            "SENSOR flow0 desired=1 applied=1 pending=0 lifecycle=ready status=valid valid=1")
+        self.exp_responder.extra["dose_status"] = (
+            "v1=1 v2=2 pump=0 air=1 flow=1 Hz=100 Vpp=12 prime=10 drop=20 "
+            "delivery_ms=100 timeout_ms=1000 delay_ms=50 p4=3")
+        self.assertEqual(self.ack(1, 0x16, length=32)[:3], bytes([4,1,4]))
+        self.assertEqual(self.ack(2, 1, length=32)[:3], bytes([1,1,2]))
+        self.ack(2, 3, length=32)
+        self.ack(2, 4, length=1)
+        for addr, payload in [(1, bytes([1])+bytes(7)), (0x20, bytes(1)), (0x22, bytes(12))]:
+            self.link.txrx(1, addr, payload).expect_err(0)
+
     def test_retired_job_addresses_are_rejected(self):
         for addr in (0x33, 0x34, 0x35):
             with self.subTest(addr=addr):
@@ -63,7 +79,7 @@ class IcdV12Audit(FswTestCase):
     def test_pdf_inventory_and_missing_handlers(self):
         self.assertEqual(len(ROWS), 42)
         self.assertEqual(len({(t, a) for t, a, _, _ in ROWS}), 42)
-        self.assertEqual(len(MISSING), 8)
+        self.assertEqual(len(MISSING), 6)
         for kind, addr, name, lengths in ROWS:
             if (kind, addr) in MISSING:
                 for length in lengths:
@@ -139,8 +155,7 @@ class IcdV12Audit(FswTestCase):
         self.ack(3, 5, b"\x07", 4)
         self.assertEqual(struct.unpack("<III", self.ack(3, 0, b"\x07", 12)), (1, 0, 0))
         self.ack(3, 1, struct.pack("<BIH", 0, 0, 32), 41)
-        # Characterize a DAL restriction absent from the PDF's U8 MarkValue definition.
-        self.link.txrx(3, 5, b"\xff").expect_err(0)
+        self.ack(3, 5, b"\xff", 4)
         self.assertEqual(struct.unpack("<III", self.ack(3, 4, struct.pack("<BI", 0, 0), 12)),
                          (0, 0, 0))
         self.assertFalse(path.exists())
@@ -166,16 +181,14 @@ class IcdV12Audit(FswTestCase):
         self.assertFalse(attrs[0] & (termios.IXON | termios.IXOFF))
 
     def test_characterize_decoder_cap_and_timeout_scope(self):
-        # General PDF LENGTH allows 65535; current C decoder silently rejects >32768.
         for length in (32769, 65535):
-            self.link.write(b"\xa5\x00\x00" + struct.pack("<H", length))
-            self.link.expect_silence(0.05, "oversize header")
+            self.link.txrx(0, 0, bytes(length)).expect_err(0)
             self.ack(0, 0, length=4)
-        # A complete frame can take >2000 ms if no individual gap reaches 2000 ms.
-        # This documents inter-byte semantics, not compliance with a total-frame deadline.
+        # Short individual gaps still expire a package older than two seconds.
         frame = bdal.encode_tc(0, 0)
         self.link.write(frame[:2])
         for part in (frame[2:3], frame[3:4], frame[4:]):
             time.sleep(0.8)
             self.link.write(part)
-        self.link.read_tm().expect_ack(0, 0, 4)
+        self.link.expect_silence(0.4, "accepted a package after its deadline")
+        self.ack(0, 0, length=4)

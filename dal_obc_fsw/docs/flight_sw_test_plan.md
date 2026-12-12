@@ -23,7 +23,7 @@ content, and the `usb_cam` tool.
 
 | # | Finding | Evidence | Action |
 | --- | --- | --- | --- |
-| D1 | **Inter-byte timeout — resolved: 2000 ms.** The docs said 2000 ms while the code dropped a stalled frame after about 600 ms (`BEE_DAL_INTER_BYTE_TIMEOUT_MS = 500`, 200 ms ticks). The owner chose 2000 ms, so the constant is now 2000. The decoder is ticked every 200 ms (`DAL_OBC_RS422_READ_TIMEOUT_MS`), so a stalled frame is dropped between 2.0 and about 2.4 s. | `bee_dal_proto.h` | Done. T-FRM-07 (gap 2.8 s dropped) and T-FRM-09 (gap 1.6 s survives) pin it. |
+| D1 | **Package timeout of 2000 ms.** Measure from START to the final CRC byte. Check expiry on arrival and during idle reads. | `BEE_DAL_PACKAGE_TIMEOUT_MS` in `bee_dal_proto.h` | T-FRM-07 and T-FRM-09 cover stalls. The decoder-cap and timeout-scope audit covers an overlong package with short individual gaps. |
 | D2 | **`flight-command-register.md` and `flight-software.md` omit 11 implemented commands.** `01/13`–`01/18`, `01/1A`, `01/1B` are in the dispatcher (and in `icd-v1p2-console-mapping.md`) but not in the register table. The register's "Unsupported entries" paragraph also lists the "supported" set without them. | `bee_dal_tmtc_service.c:1365-1372`, `flight_console_service.c:373-647` | Add rows to the register. |
 | D3 | Native motor configuration implemented. | [01/19 fields](icd1.2.md#cmd-01-19-payload) | Host RS-422 and console tests cover readback and rejection. |
 | D4 | PC client `tool/pc_client` has no `thm_*`, `fld_*`, `rba_*` commands. Automation cannot rely on it for those. | `repl.py` command list | Plan uses its own framing library (section 4). |

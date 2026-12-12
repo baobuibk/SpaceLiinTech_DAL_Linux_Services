@@ -197,7 +197,7 @@ fn run_tui(mut st: State) -> io::Result<()> {
 
     while !st.quit {
         term.draw(|f| ui::draw(f, &mut st))?;
-        if event::poll(Duration::from_millis(100))? {
+        if wait_for_input(&mut st, Duration::from_millis(100), event::poll)? {
             if let Event::Key(k) = event::read()? {
                 if k.kind == KeyEventKind::Press {
                     st.on_key(k);
@@ -212,6 +212,24 @@ fn run_tui(mut st: State) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+// Service completed file reads between screen updates. ICD still has one
+// outstanding chunk, and keyboard input (including Pause) takes priority.
+fn wait_for_input(
+    st: &mut State,
+    timeout: Duration,
+    mut wait: impl FnMut(Duration) -> io::Result<bool>,
+) -> io::Result<bool> {
+    let deadline = Instant::now() + timeout;
+    while st.sim.transfer.automatic && Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if wait(remaining.min(Duration::from_millis(4)))? {
+            return Ok(true);
+        }
+        st.sim.drain_link_replies();
+    }
+    wait(deadline.saturating_duration_since(Instant::now()))
 }
 
 fn parse_key(s: &str) -> Option<KeyEvent> {
@@ -239,7 +257,10 @@ fn settle(st: &mut State) {
     // First pass lets the poll timer fire; then wait until nothing is in flight.
     let mut idle_ticks = 0;
     while t0.elapsed() < Duration::from_secs(12) {
-        std::thread::sleep(Duration::from_millis(40));
+        let _ = wait_for_input(st, Duration::from_millis(40), |duration| {
+            std::thread::sleep(duration);
+            Ok(false)
+        });
         st.tick(0.05);
         if st.sim.live.pending == 0 {
             idle_ticks += 1;
@@ -321,7 +342,7 @@ fn compare(console: &str, rs422: &str, baud: u32) -> i32 {
         (proto::ping(), "uptime"),
         (proto::sys_info(), "epoch header"),
         (proto::sys_rtc_get(), "epoch"),
-        (proto::tm_obc_get(), "epoch"),
+        (proto::tm_get(), "epoch"),
         (proto::pwr_stat(), "availability flags"),
         (proto::pdu_vout_get(), ""),
         (proto::thm_stat(), ""),
@@ -339,7 +360,7 @@ fn compare(console: &str, rs422: &str, baud: u32) -> i32 {
                 let (mut pa, mut pb) = (a.payload.clone(), b.payload.clone());
                 mask(c, &mut pa);
                 mask(c, &mut pb);
-                let same = pa == pb && a.ack == b.ack && a.code == b.code;
+                let same = a.ok && b.ok && pa == pb && a.ack == b.ack && a.code == b.code;
                 if !same {
                     bad += 1;
                 }
@@ -396,7 +417,7 @@ fn mask(c: &proto::Cmd, p: &mut [u8]) {
     match (c.ty, c.addr) {
         (0, 0) | (1, 1) => z(p, 0..p.len()),
         (1, 0) => z(p, 2..12),
-        (4, 2) => z(p, 2..6),
+        (4, 0) => z(p, 0..4),
         (1, 4) => {
             z(p, 2..6);
             let n = p.get(1).copied().unwrap_or(0) as usize;
