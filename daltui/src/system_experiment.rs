@@ -1,8 +1,46 @@
 //! SYSTEM experiment drafts and the asynchronous OBC job protocol.
-use crate::{controls, lev, link::Why, proto, sim::Sim};
+use crate::{controls, link::Why, proto, sim::Sim};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-type Point = [i16; 3];
+// Keep the entered millimetres to micron precision until each actuator is encoded.
+type Point = [i32; 3];
+const RBA_HOME_UM: i32 = 42_435;
+const RBA_LIMIT_UM: i32 = 26_285;
+const RBA_Z_RANGE: &str = "Nozzle Z must be 26.285–42.435 mm (HOME 42.435)";
+
+fn nozzle_steps(z_um: i32) -> Result<u16, &'static str> {
+    if !(RBA_LIMIT_UM..=RBA_HOME_UM).contains(&z_um) {
+        return Err(RBA_Z_RANGE);
+    }
+    let travel = RBA_HOME_UM - RBA_LIMIT_UM;
+    Ok((((RBA_HOME_UM - z_um) * controls::MOTOR_TRAVEL_STEPS + travel / 2) / travel) as u16)
+}
+
+fn mm_label(um: i32) -> String {
+    format!("{:.3}", f64::from(um) / 1000.)
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_owned()
+}
+
+fn parse_um(text: &str) -> Option<i32> {
+    let (_, fraction) = text.split_once('.').unwrap_or((text, ""));
+    if fraction.len() > 3
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'.'))
+    {
+        return None;
+    }
+    let mm = text.parse::<f64>().ok()?;
+    (-3276.8..=3276.7)
+        .contains(&mm)
+        .then(|| (mm * 1000.).round() as i32)
+}
+
+fn lev_deci_mm(um: i32) -> i16 {
+    ((um + 50 * um.signum()) / 100) as i16
+}
 const STATE: &[&str] = &[
     "Idle", "Running", "Complete", "Stopping", "Stopped", "Failed",
 ];
@@ -36,7 +74,6 @@ pub struct Experiment {
     pub confirm: bool,
     starts: Option<Point>,
     ends: [Option<Point>; 2],
-    rba: [Option<u16>; 2],
     dwell: Option<u32>,
     pub report: Option<([u8; 32], f64)>,
     pub note: String,
@@ -55,7 +92,6 @@ pub const POSITION_LABELS: [&str; 2] = [
 ];
 pub const AXES: [&str; 3] = ["X", "Y", "Z"];
 
-pub const RBA_LABELS: [&str; 2] = ["RBA Delivery Point (Z:mm)", "RBA Collect Point (Z:mm)"];
 pub const COLLECT_TIME_LABEL: &str = "Collect Time (0 = Unlimited / ms)";
 
 pub struct NumberEditor<const N: usize> {
@@ -116,26 +152,28 @@ impl<const N: usize> NumberEditor<N> {
 
 impl NumberEditor<3> {
     fn from_point(point: Option<Point>) -> Self {
-        Self::new(
-            point
-                .map(|p| p.map(|v| lev::millimetres(i32::from(v))))
-                .unwrap_or_default(),
-        )
+        Self::new(point.map(|p| p.map(mm_label)).unwrap_or_default())
     }
 
-    fn position(&mut self) -> Option<Point> {
+    fn position(&mut self, nozzle: bool) -> Option<Point> {
         let mut point = [0; 3];
         for (axis, value) in self.values.iter().enumerate() {
-            let parsed = lev::parse_mm(value).and_then(|v| i16::try_from(v).ok());
+            let parsed = parse_um(value);
             let error = match parsed {
-                Some(v) if axis == 1 && !(-299..=299).contains(&v) => {
+                Some(v) if axis == 1 && !(-29_900..=29_900).contains(&v) => {
                     "Y must be between -29.9 and 29.9 mm".to_owned()
+                }
+                Some(v) if axis == 2 && nozzle && nozzle_steps(v).is_err() => {
+                    RBA_Z_RANGE.to_owned()
                 }
                 Some(v) => {
                     point[axis] = v;
                     continue;
                 }
-                None => format!("{}: enter a value in mm with up to one decimal", AXES[axis]),
+                None => format!(
+                    "{}: enter a value in mm with up to three decimals",
+                    AXES[axis]
+                ),
             };
             self.focus(axis);
             self.error = Some(error);
@@ -146,7 +184,7 @@ impl NumberEditor<3> {
 }
 
 fn point(p: Point) -> String {
-    p.map(|axis| lev::millimetres(i32::from(axis))).join("  ")
+    p.map(mm_label).join("  ")
 }
 fn get32(p: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(p[offset..offset + 4].try_into().unwrap())
@@ -181,18 +219,21 @@ impl Experiment {
             return;
         }
         // Keep Start and Stop aligned across the extra Collect dwell field.
-        if self.row >= 3 + self.column {
+        if self.row >= 2 + self.column {
             self.row = self.row - self.column + column;
-        } else if self.row == 3 {
-            self.row = 2;
+        } else if self.row == 2 {
+            self.row = 1;
         }
         self.column = column;
     }
 
     fn held(&self) -> Option<Point> {
         let (r, _) = self.report.as_ref()?;
-        (r[6] == 1)
-            .then(|| std::array::from_fn(|i| i16::from_le_bytes([r[16 + 2 * i], r[17 + 2 * i]])))
+        (r[6] == 1).then(|| {
+            std::array::from_fn(|i| {
+                i32::from(i16::from_le_bytes([r[16 + 2 * i], r[17 + 2 * i]])) * 100
+            })
+        })
     }
     pub fn status(&self, now: f64) -> Vec<String> {
         let Some((r, t)) = self.report else {
@@ -217,10 +258,6 @@ impl Experiment {
             format!("Updated {:.1} s ago    {}", (now - t).max(0.), self.note),
         ]
     }
-    fn rba_mm(&self, col: usize) -> Option<String> {
-        self.rba[col].map(|steps| controls::motor_mm(steps.into()))
-    }
-
     pub fn fields(&self, col: usize) -> Vec<String> {
         let pos = |p: Option<Point>| p.map(point).unwrap_or_else(|| "—".into());
         let mut rows = vec![
@@ -230,11 +267,6 @@ impl Experiment {
                 pos(if col == 0 { self.starts } else { self.held() })
             ),
             format!("{}   {}", POSITION_LABELS[1], pos(self.ends[col])),
-            format!(
-                "{}   {}",
-                RBA_LABELS[col],
-                self.rba_mm(col).unwrap_or_else(|| "—".into())
-            ),
         ];
         if col == 1 {
             rows.push(format!(
@@ -256,7 +288,7 @@ impl Experiment {
                 .ok_or("Complete Delivery first; read OBC status")?
         };
         let end = self.ends[col].ok_or("Enter ending position")?;
-        let rba = self.rba[col].ok_or("Enter RBA distance from HOME")?;
+        let rba = nozzle_steps(if col == 0 { start[2] } else { end[2] })?;
         let dwell = if col == 1 {
             self.dwell.ok_or("Enter Collect Time in milliseconds")?
         } else {
@@ -264,7 +296,7 @@ impl Experiment {
         };
         let mut p = vec![3 + col as u8, 1, 1, timing.0];
         for v in start.into_iter().chain(end) {
-            p.extend(v.to_le_bytes());
+            p.extend(lev_deci_mm(v).to_le_bytes());
         }
         for v in [rba, timing.1, timing.2] {
             p.extend(v.to_le_bytes());
@@ -275,24 +307,12 @@ impl Experiment {
         Ok(p)
     }
     fn save_field(&mut self, text: &str) -> Result<(), String> {
-        match self.row {
-            2 => {
-                self.rba[self.column] = Some(
-                    controls::motor_distance_steps(text)
-                        .ok_or("Enter a travel distance up to 16.15 mm")?
-                        as u16,
-                )
-            }
-            3 => {
-                self.dwell = Some(
-                    text.parse::<u32>()
-                        .ok()
-                        .filter(|v| *v <= 86_400_000)
-                        .ok_or("Enter 0–86400000 ms (0 = unlimited)")?,
-                )
-            }
-            _ => return Err("Select a field".into()),
-        }
+        self.dwell = Some(
+            text.parse::<u32>()
+                .ok()
+                .filter(|v| *v <= 86_400_000)
+                .ok_or("Enter 0–86400000 ms (0 = unlimited)")?,
+        );
         Ok(())
     }
 }
@@ -303,7 +323,7 @@ pub fn key(sim: &mut Sim, k: KeyEvent) {
         match k.code {
             KeyCode::Esc => e.edit = None,
             KeyCode::Enter => {
-                if let Some(point) = editor.position() {
+                if let Some(point) = editor.position(e.row == e.column) {
                     if e.row == 0 {
                         e.starts = Some(point);
                     } else {
@@ -353,7 +373,7 @@ pub fn key(sim: &mut Sim, k: KeyEvent) {
         return;
     }
     let col = e.column;
-    let last = 4 + col;
+    let last = 3 + col;
     match k.code {
         KeyCode::Char('<' | '>') => e.select_column(1 - col),
         KeyCode::Up | KeyCode::Char('k') => e.row = e.row.saturating_sub(1),
@@ -395,7 +415,6 @@ pub fn key(sim: &mut Sim, k: KeyEvent) {
             e.edit = Some(match e.row {
                 0 => FieldEdit::Position(NumberEditor::from_point(e.starts)),
                 1 => FieldEdit::Position(NumberEditor::from_point(e.ends[col])),
-                2 => FieldEdit::Value(NumberEditor::new([e.rba_mm(col).unwrap_or_default()])),
                 _ => FieldEdit::Value(NumberEditor::new([e
                     .dwell
                     .map(|ms| ms.to_string())
@@ -470,7 +489,7 @@ mod tests {
     #[test]
     fn switching_columns_keeps_start_and_stop_on_the_same_action() {
         let mut e = Experiment::default();
-        for row in [3, 4] {
+        for row in [2, 3] {
             e.row = row;
             e.select_column(1);
             assert_eq!(e.row, row + 1);
@@ -478,9 +497,9 @@ mod tests {
             assert_eq!(e.row, row);
         }
         e.select_column(1);
-        e.row = 3; // Collect dwell
+        e.row = 2; // Collect dwell
         e.select_column(0);
-        assert_eq!(e.row, 2);
+        assert_eq!(e.row, 1);
     }
 
     #[test]
@@ -492,7 +511,7 @@ mod tests {
         press(&mut st, KeyCode::Tab);
         type_value(&mut st, "30");
         press(&mut st, KeyCode::Right);
-        type_value(&mut st, "5");
+        type_value(&mut st, "35.125");
         press(&mut st, KeyCode::Enter);
         let Some(FieldEdit::Position(editor)) = &st.sim.experiment.edit else {
             panic!("expected open position editor");
@@ -503,15 +522,15 @@ mod tests {
         type_value(&mut st, "29.9");
         press(&mut st, KeyCode::Enter);
         assert!(st.sim.experiment.edit.is_none());
-        assert_eq!(st.sim.experiment.starts, Some([-12, 299, 50]));
+        assert_eq!(st.sim.experiment.starts, Some([-1200, 29900, 35125]));
         press(&mut st, KeyCode::Enter);
         let Some(FieldEdit::Position(editor)) = &st.sim.experiment.edit else {
             panic!("expected saved coordinates");
         };
-        assert_eq!(editor.values, ["-1.2", "29.9", "5.0"]);
+        assert_eq!(editor.values, ["-1.2", "29.9", "35.125"]);
         type_value(&mut st, "0");
         press(&mut st, KeyCode::Esc);
-        assert_eq!(st.sim.experiment.starts, Some([-12, 299, 50]));
+        assert_eq!(st.sim.experiment.starts, Some([-1200, 29900, 35125]));
     }
 
     #[test]
@@ -519,7 +538,7 @@ mod tests {
         let mut st = State::new();
         press(&mut st, KeyCode::Right);
         press(&mut st, KeyCode::Down);
-        for z in ["2", "7"] {
+        for z in ["2", "26.285"] {
             press(&mut st, KeyCode::Enter);
             type_value(&mut st, "0");
             press(&mut st, KeyCode::Tab);
@@ -531,7 +550,7 @@ mod tests {
         }
         assert_eq!(
             st.sim.experiment.ends,
-            [Some([0, -10, 20]), Some([0, -10, 70])]
+            [Some([0, -1000, 2000]), Some([0, -1000, 26285])]
         );
         press(&mut st, KeyCode::Char('>'));
         press(&mut st, KeyCode::Up);
@@ -541,39 +560,33 @@ mod tests {
     }
 
     #[test]
-    fn rba_dialog_saves_per_experiment_and_cancels_replacement() {
-        let mut st = State::new();
-        press(&mut st, KeyCode::Right);
-        press(&mut st, KeyCode::Down);
-        press(&mut st, KeyCode::Down);
-        for value in ["16.15", "8.075"] {
-            press(&mut st, KeyCode::Enter);
-            type_value(&mut st, value);
-            press(&mut st, KeyCode::Enter);
-            assert!(st.sim.experiment.edit.is_none());
-            press(&mut st, KeyCode::Char('>'));
+    fn nozzle_range_and_precision_on_delivery_wire() {
+        let mut e = Experiment {
+            ends: [Some([0, 0, -5000]), None],
+            ..Default::default()
+        };
+        for (z, steps, lev_z) in [(42435, 0, 424i16), (34360, 340, 344), (26285, 680, 263)] {
+            e.starts = Some([11025, -1550, z]);
+            let p = e.plan((0, 2, 10), 1).unwrap();
+            assert_eq!(u16::from_le_bytes([p[16], p[17]]), steps);
+            assert_eq!(i16::from_le_bytes([p[8], p[9]]), lev_z);
+            assert_eq!(&p[4..8], &[110, 0, 240, 255]);
         }
-        assert_eq!(st.sim.experiment.rba, [Some(680), Some(340)]);
-        press(&mut st, KeyCode::Enter);
-        let Some(FieldEdit::Value(editor)) = &st.sim.experiment.edit else {
-            panic!("expected Z dialog");
-        };
-        assert_eq!(editor.values, ["16.15"]);
-        type_value(&mut st, "17");
-        press(&mut st, KeyCode::Enter);
-        let Some(FieldEdit::Value(editor)) = &st.sim.experiment.edit else {
-            panic!("expected validation error");
-        };
-        assert!(editor.error.is_some());
-        press(&mut st, KeyCode::Esc);
-        assert_eq!(st.sim.experiment.rba, [Some(680), Some(340)]);
+        for z in [26284, 42436] {
+            e.starts = Some([0, 0, z]);
+            assert!(e.plan((0, 2, 10), 1).is_err());
+        }
+        let mut dialog = NumberEditor::new(["0".into(), "0".into(), "42.436".into()]);
+        assert!(dialog.position(true).is_none());
+        assert_eq!(dialog.axis, 2);
+        assert!(dialog.position(false).is_some());
     }
 
     #[test]
     fn collect_time_dialog_keeps_zero_and_reports_invalid_input_in_place() {
         let mut st = State::new();
         press(&mut st, KeyCode::Left);
-        for _ in 0..3 {
+        for _ in 0..2 {
             press(&mut st, KeyCode::Down);
         }
         press(&mut st, KeyCode::Enter);
@@ -601,7 +614,7 @@ mod tests {
     fn collect_time_requires_explicit_zero_for_unlimited() {
         let mut e = Experiment {
             column: 1,
-            row: 3,
+            row: 2,
             ..Default::default()
         };
         assert!(e.save_field("").is_err());
@@ -614,13 +627,12 @@ mod tests {
     }
 
     #[test]
-    fn collect_uses_delivery_readback_and_distinct_motor_distance() {
+    fn collect_uses_delivery_readback_and_end_z_for_motor() {
         let mut e = Experiment {
             column: 1,
             ..Default::default()
         };
-        e.ends[1] = Some([20, -30, 50]);
-        e.rba[1] = Some(100);
+        e.ends[1] = Some([2000, -3000, 34360]);
         e.dwell = Some(750);
         assert!(e.plan((1, 50, 10), 17).is_err());
         let mut report = [0; 32];
@@ -630,7 +642,7 @@ mod tests {
         let p = e.plan((1, 50, 10), 17).unwrap();
         assert_eq!(p.len(), 32);
         assert_eq!(&p[..10], &[4, 1, 1, 1, 0xf6, 0xff, 5, 0, 0, 0]);
-        assert_eq!(&p[16..22], &[100, 0, 50, 0, 10, 0]);
+        assert_eq!(&p[16..22], &[84, 1, 50, 0, 10, 0]);
         assert_eq!(get32(&p, 22), 750);
         assert_eq!(get32(&p, 26), 17);
     }

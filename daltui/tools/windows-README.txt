@@ -33,8 +33,9 @@ Overview. Left or comma moves back.
 On SYSTEM > Experiment, press Enter on LEV starting Position (X Y Z:mm) or LEV ending Position (X Y Z:mm).
 Enter X, Y and Z in the three columns. Tab or Left/Right selects a column,
 Enter saves the position and Esc cancels. Collect inherits its start from Delivery.
-Press Enter on either RBA Point to enter the Z distance in mm or on Collect Time
-to enter milliseconds. Enter saves the value and Esc cancels. Set Collect Time and EXP > Collection_cfg > Auto-stop after to 0
+RBA follows Delivery start Z or Collect end Z. Enter 26.285 mm (680 steps) to
+42.435 mm (HOME). XYZ accepts three decimals. LEV rounds to 0.1 mm.
+Press Enter on Collect Time to enter milliseconds. Set Collect Time and EXP > Collection_cfg > Auto-stop after to 0
 for continuous suction. Select Stop in SYSTEM > Collect to end the run.
 The Windows client supports simulation and physical COM ports. --console and
 --compare use Linux Unix sockets and are not available on Windows.

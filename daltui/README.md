@@ -557,13 +557,14 @@ points per segment and frame interval. The SYSTEM plan uses those LEV settings.
 
 Within Experiment, use ↑/↓ to select a field and Enter to edit.
 Select **LEV starting Position (X Y Z:mm)** or **LEV ending Position (X Y Z:mm)** and press Enter.
-In the dialog, enter X, Y and Z in separate columns, with up to one decimal place.
+In the dialog, enter X, Y and Z in separate columns, with up to three decimal places.
 Use Tab or ←/→ to change columns, Enter to save all three coordinates and Esc to cancel.
 Collect takes its starting position from the last completed Delivery.
-Press Enter on either RBA Point to edit the Z distance from HOME in mm (up to 16.15),
-or on Collect Time to edit milliseconds. Enter saves the value and Esc cancels.
-For Delivery, it locates the dispensing tip at the start; for Collect, it locates the tip
-at the end. Choose Start and press Enter again to confirm. The OBC sequences the run
+The RBA target follows Delivery start Z or Collect end Z, in the LEV coordinate system.
+Enter a nozzle Z from 26.285 mm (680 steps) to 42.435 mm (HOME, 0 steps).
+RBA uses the nearest motor step and LEV uses the nearest 0.1 mm on the wire.
+The Delivery destination can be outside nozzle travel. Collect Time is entered in milliseconds.
+Choose Start and press Enter again to confirm. The OBC sequences the run
 independently of the terminal. Status shows the run ID, phase, elapsed time, fault and
 age of the last report. Press `r` to refresh. Motion completion and fluid state come from
 hardware telemetry. Confirm droplet presence visually where required.

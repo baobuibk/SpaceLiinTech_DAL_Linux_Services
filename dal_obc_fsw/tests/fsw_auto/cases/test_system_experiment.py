@@ -101,8 +101,8 @@ else:
             return f"QUEUED dose id={self.doses}; query dose_status"
         return self.motor.handle(cmd, None) or "ERROR unknown"
 
-    def plan(self, kind, token, start, end, dwell=0):
-        record = struct.pack("<4B6h3H2I2x", kind, 1, 1, 0, *start, *end, 100, 2, 10, dwell, token)
+    def plan(self, kind, token, start, end, dwell=0, steps=100):
+        record = struct.pack("<4B6h3H2I2x", kind, 1, 1, 0, *start, *end, steps, 2, 10, dwell, token)
         self.assertEqual(self.fsw.link.txrx(2, 1, record).expect_ack(2, 1, 32), record)
 
     def ctl(self, kind, token, op=1):
@@ -133,6 +133,16 @@ else:
         self.assertEqual(self.wait(2)[6:8], bytes([0,4]))
         self.assertEqual(self.events[-3:], ["motor5_move 1 100",(10,end),"motor5_home 1"])
         self.assertEqual(self.collect_state.read_text(),"STANDBY")
+
+    def test_home_nozzle_operates_without_motor_motion(self):
+        start, end = (0, 0, 424), (0, 0, 0)
+        self.plan(3, 62, start, end, steps=0)
+        self.ctl(3, 62).expect_ack(2, 2, 4)
+        self.wait(2)
+        self.plan(4, 63, end, start, dwell=1, steps=0)
+        self.ctl(4, 63).expect_ack(2, 2, 4)
+        self.wait(2)
+        self.assertEqual(self.events, [(9, start), "dose_start all", (10, end), (10, start)])
 
     def test_status_and_stop_while_motor_reply_is_pending(self):
         self.slow_motor = True

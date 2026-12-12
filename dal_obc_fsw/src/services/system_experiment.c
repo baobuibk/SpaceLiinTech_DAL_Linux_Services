@@ -58,7 +58,7 @@ static bool valid_plan(const uint8_t *p)
 {
     int y0 = (int16_t)u16(p+6), y1 = (int16_t)u16(p+12);
     return p[3] <= 1 && y0 > -300 && y0 < 300 && y1 > -300 && y1 < 300 &&
-        u16(p+16) >= 1 && u16(p+16) <= 680 &&
+        u16(p+16) <= 680 &&
         u16(p+18) >= 2 && u16(p+18) <= 500 && u16(p+20) >= 10 && u16(p+20) <= 5000 &&
         (p[0] == DELIVERY ? !u32(p+22) : u32(p+22) <= 86400000) &&
         u32(p+26) && zero(p+30, 2);
@@ -275,9 +275,10 @@ static void *worker(void *unused)
         held_id=0;
         pthread_mutex_unlock(&lock);
     }
-    if (!err && step(RBA_OUT)) {
+    unsigned travel=u16(run+16);
+    if (!err && travel && step(RBA_OUT)) {
         motor=true;
-        err=motor_move(u16(run+16));
+        err=motor_move(travel);
         if (!err) motor=false;
     }
     if (!err && step(delivery?STATIC_TRAP:MOVE_TRAP)) {
@@ -318,7 +319,8 @@ static void *worker(void *unused)
         }
         if (!err && !cancel) fluid=false;
     }
-    if (!err && step(RBA_HOME)) {
+    if (!err && !travel && motor_at(0)!=1) err=RBA_ERROR;
+    if (!err && travel && step(RBA_HOME)) {
         motor=true;
         err=motor_move(0);
         if (!err) motor=false;

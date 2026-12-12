@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::sim::Sim;
-use crate::system_experiment::{FieldEdit, NumberEditor, AXES, COLLECT_TIME_LABEL, POSITION_LABELS, RBA_LABELS};
+use crate::system_experiment::{FieldEdit, NumberEditor, AXES, COLLECT_TIME_LABEL, POSITION_LABELS};
 
 pub fn draw(f: &mut Frame, st: &State, area: Rect) {
     let [tabs,area]=Layout::vertical([Constraint::Length(1),Constraint::Min(1)]).areas(area);
@@ -32,10 +32,8 @@ pub fn draw(f: &mut Frame, st: &State, area: Rect) {
             let experiment = if e.column == 0 { "Delivery" } else { "Collect" };
             match edit {
                 FieldEdit::Position(editor) => draw_number_fields(
-                    f, area, &format!("{experiment} · {}", POSITION_LABELS[e.row]), AXES, editor,
-                ),
-                FieldEdit::Value(editor) if e.row == 2 => draw_number_fields(
-                    f, area, RBA_LABELS[e.column], ["Z distance from HOME (mm)"], editor,
+                    f, area, &format!("{experiment} · {}", POSITION_LABELS[e.row]),
+                    if e.row == e.column { ["X", "Y", "Z: 26.285–42.435"] } else { AXES }, editor,
                 ),
                 FieldEdit::Value(editor) => draw_number_fields(
                     f, area, COLLECT_TIME_LABEL, ["Time (ms)"], editor,
