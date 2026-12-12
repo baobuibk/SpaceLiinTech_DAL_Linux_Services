@@ -330,13 +330,13 @@ pub static CONTROLS: &[Control] = &[
     Control {group:"Process parameters",id:"exp.dose_delivery",label:"Delivery time",kind:Kind::Step{min:1,max:86400000,_step:1,unit:"ms"},hint:"B3: P2 ON duration after both valves close."},
     Control {group:"Process parameters",id:"exp.dose_timeout",label:"Timeout (all steps)",kind:Kind::Step{min:1,max:86400000,_step:1,unit:"ms"},hint:"Common per-step deadline including preparation, valve operations and water detection. Default 3000 ms."},
     Control {group:"Process parameters",id:"exp.dose_delay",label:"Inter-step delay",kind:Kind::Step{min:0,max:86400000,_step:1,unit:"ms"},hint:"Minimum wait after both valves close, before the next automatic step. Default 10 ms."},
-    Control { group:"Run", id:"exp.dose_apply", label:"Apply configuration", kind:Kind::Action, hint:"Send and verify configuration; resets sequence to B1." },
-    Control { group:"Run", id:"exp.dose_all", label:"Run all steps", kind:Kind::Danger, hint:"EXP runs B1, B2 and B3 in order. STOP or a fault ends the sequence." },
-    Control { group:"Run", id:"exp.dose_b1", label:"Start B1 - primer", kind:Kind::Danger, hint:"Run priming; complete then wait for the user to start B2." },
-    Control { group:"Run", id:"exp.dose_b2", label:"Start B2 - dose", kind:Kind::Danger, hint:"Requires B1 DONE. Complete then wait for the user to start B3." },
-    Control { group:"Run", id:"exp.dose_b3", label:"Start B3 - delivery", kind:Kind::Danger, hint:"Requires B2 DONE. Close both valves, run P2 for Delivery time." },
-    Control { group:"Run", id:"exp.dose_stop", label:"STOP experiment", kind:Kind::Action, hint:"Stop the active pump, close both valves and reset sequence to B1." },
-    Control { group:"Run", id:"exp.dose_status", label:"Read status", kind:Kind::Action, hint:"Read EXP step states and actual applied settings." },
+    Control { group:"Config", id:"exp.dose_apply", label:"Apply configuration", kind:Kind::Action, hint:"Send and verify configuration; resets sequence to B1." },
+    Control { group:"Manual run", id:"exp.dose_all", label:"Run all steps", kind:Kind::Danger, hint:"EXP runs B1, B2 and B3 in order. STOP or a fault ends the sequence." },
+    Control { group:"Manual run", id:"exp.dose_b1", label:"Start B1 - primer", kind:Kind::Danger, hint:"Run priming; complete then wait for the user to start B2." },
+    Control { group:"Manual run", id:"exp.dose_b2", label:"Start B2 - dose", kind:Kind::Danger, hint:"Requires B1 DONE. Complete then wait for the user to start B3." },
+    Control { group:"Manual run", id:"exp.dose_b3", label:"Start B3 - delivery", kind:Kind::Danger, hint:"Requires B2 DONE. Close both valves, run P2 for Delivery time." },
+    Control { group:"Manual run", id:"exp.dose_stop", label:"STOP experiment", kind:Kind::Action, hint:"Stop the active pump, close both valves and reset sequence to B1." },
+    Control { group:"Manual run", id:"exp.dose_status", label:"Read status", kind:Kind::Action, hint:"Read EXP step states and actual applied settings." },
 
 ];
 

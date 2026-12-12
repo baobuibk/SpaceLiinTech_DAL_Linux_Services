@@ -34,7 +34,7 @@ On SYSTEM > Experiment, press Enter on LEV starting Position (X Y Z:mm) or LEV e
 Enter X, Y and Z in the three columns. Tab or Left/Right selects a column,
 Enter saves the position and Esc cancels. Collect inherits its start from Delivery.
 Press Enter on either RBA Point to enter the Z distance in mm or on Collect Time
-to enter milliseconds. Enter saves the value and Esc cancels. Set Collect Time and EXP > Collect > Auto-stop after to 0
+to enter milliseconds. Enter saves the value and Esc cancels. Set Collect Time and EXP > Collection_cfg > Auto-stop after to 0
 for continuous suction. Select Stop in SYSTEM > Collect to end the run.
 The Windows client supports simulation and physical COM ports. --console and
 --compare use Linux Unix sockets and are not available on Windows.
@@ -109,7 +109,7 @@ Camera errors, stopped monitoring, feedback timeout, power faults and overheatin
 turn output off. Profiles are RAM-only. Closing DALTUI or stopping OBC FSW does
 not stop heating; send Stop to each active pair.
 
-## EXP → Delivery: Primer / Dose / Delivery
+## EXP → Delivery_cfg: Primer / Dose / Delivery
 
 The step parameters are Vprime (default 100 uL), Vdrop
 (default 23 uL), Delivery time (default 1000 ms), and common per-step Timeout

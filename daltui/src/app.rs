@@ -419,8 +419,8 @@ mod panel_navigation_tests {
     fn exp_page_keys_visit_the_operator_tabs_in_order() {
         let mut st = State::new();
         st.tab = Tab::Exp;
-        let order = ["Overview", "Pump U11", "Pump U15", "Flow sensors", "Motor", "Delivery",
-                     "Collect", "IR LEDs", "IR Camera", "IR Temp", "Burn wire", "Heater", "Sensor"];
+        let order = ["Overview", "Pump U11", "Pump U15", "Flow sensors", "Motor", "Delivery_cfg",
+                     "Collection_cfg", "IR LEDs", "IR Camera", "IR Temp", "Burn wire", "Heater", "Sensor"];
         for expected in order {
             let page = st.page[Sub::Exp.idx()];
             assert!(Sub::Exp.pages().contains(&(page, expected)));

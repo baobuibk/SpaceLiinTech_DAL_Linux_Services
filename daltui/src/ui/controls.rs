@@ -16,7 +16,7 @@ pub fn draw(f: &mut Frame, st: &State, sub: Sub, area: Rect) {
 }
 
 pub fn draw_dose(f: &mut Frame, st: &State, area: Rect) {
-    draw_filtered(f, st, Sub::Exp, area, "DELIVERY CONTROL", |_| true);
+    draw_filtered(f, st, Sub::Exp, area, "DELIVERY_CFG CONTROL", |_| true);
 }
 
 pub fn draw_flow(f: &mut Frame, st: &State, area: Rect) {
@@ -187,6 +187,8 @@ fn draw_filtered_channel(
                 ),
                 if mode_panel && active {
                     Style::default().fg(Color::Green)
+                } else if sub == Sub::Exp && matches!(page, 10 | 13) {
+                    Style::default().fg(Color::LightBlue).add_modifier(Modifier::DIM)
                 } else {
                     dim()
                 },

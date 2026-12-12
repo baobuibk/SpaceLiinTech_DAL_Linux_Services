@@ -73,7 +73,7 @@ OBC and EXP tabs have several pages, switched with `<` / `>` (or `,` / `.`). The
 | --- | --- |
 | SYSTEM | Housekeeping, Power Supply and Self-test each show status on the left and controls in the right third. On wide terminals the control column lines up with the PDU card below. |
 | OBC | **Overview**: system, devices, temperatures, 8 PAC1934 rails; eFuses, editable UTC Set Time, reboot. **Camera**: USB controls and JPEG capture on the left; CAMERA_LED PWM, four USB power switches, camera selection and manual exposure/focus. Select **Resolution**, choose the MJPG size, then press Enter to apply it to the selected USB camera (Esc cancels). The OBC saves the verified size and selects the matching frame rate. The initial resolution is 1920x1080. Choose **Frame rate (fps)** and press Enter to send a rate-only `uvc_cfg` request for that camera. The row initially shows 60 (default) and displays the verified rate after a configuration reply. With the HD USB Camera (05a3:4689), select **Capture JPEG** directly to capture at 1920x1080 and 60 fps. A saved resolution takes precedence. Under **Settings**, edit **Exposure** and **Focus**, then select **Apply settings** to send them to that camera. MIPI controls and PNG capture on the right; two boards with four sensors each. Select the board and sensor, turn Power (selected) ON and press Capture PNG. The original RAW is retained. Capture status and saved paths appear below the controls. |
-| EXP | **Overview**: rails, heaters, IR, burn wire, MCU reset. **Pump U11** (single pump): set/read type, detect, init, frequency, voltage, enable. **Pump U15** (four-channel): detect, init, channel, shared frequency, per-channel voltage, enable. **Flow sensors**: F1/F2 status and settings. **Motor**: MOTOR rail, DRV8910, per-motor mode, max speed, PWM, optical MIN/MAX mapping and polarity; separate MANUAL and OPERATION command panels. **Delivery**: hardware mapping and the B1–B3 sequence. **Collect**: valve and pump mapping, auto-stop and collection status. **IR LEDs**: output status and limits, select channel, stage duty and PWM limits, queue configuration, read status, on/off. **IR Camera**: configure either EXP MLX9064x camera, enable its I2C buffer, detect/init/capture, inspect the PSRAM object ID, automatically display the full-frame maximum and its coordinates after capture, and request fresh point/window temperatures using center X/Y and delta. **IR Temp**: temperature monitor and heater control. **Burn wire**: runtime and both wire status cards, separate controls per wire, Set config, Read status, and a timed Burn request confirmation. **Heater**: manual limits/duty, PID profile configuration, auto start/stop/resume and profile status. **Sensor**: BME688 and IMU settings. |
+| EXP | **Overview**: rails, heaters, IR, burn wire, MCU reset. **Pump U11** (single pump): set/read type, detect, init, frequency, voltage, enable. **Pump U15** (four-channel): detect, init, channel, shared frequency, per-channel voltage, enable. **Flow sensors**: F1/F2 status and settings. **Motor**: MOTOR rail, DRV8910, per-motor mode, max speed, PWM, optical MIN/MAX mapping and polarity; separate MANUAL and OPERATION command panels. **Delivery_cfg**: hardware mapping and the B1–B3 sequence. **Collection_cfg**: valve and pump mapping, auto-stop and collection status. **IR LEDs**: output status and limits, select channel, stage duty and PWM limits, queue configuration, read status, on/off. **IR Camera**: configure either EXP MLX9064x camera, enable its I2C buffer, detect/init/capture, inspect the PSRAM object ID, automatically display the full-frame maximum and its coordinates after capture, and request fresh point/window temperatures using center X/Y and delta. **IR Temp**: temperature monitor and heater control. **Burn wire**: runtime and both wire status cards, separate controls per wire, Set config, Read status, and a timed Burn request confirmation. **Heater**: manual limits/duty, PID profile configuration, auto start/stop/resume and profile status. **Sensor**: BME688 and IMU settings. |
 | PDU | Mode, flags, VOUT/+12/+5_TRANS/+5 rails, faults, events; VOUT/TRANS enable, setpoint, fault clear, PDU reset |
 | LOG | Every command, refusal and fault, newest last |
 
@@ -468,7 +468,7 @@ OBC BME688 **Gas resist** is the compensated gas resistance in **Ohm**, not
 a percentage or IAQ value. Missing/invalid gas samples show `n/a`; humidity
 continues to use `%RH`. The FSW wire payload remains unchanged.
 
-## EXP → Delivery: Primer / Dose / Delivery
+## EXP → Delivery_cfg: Primer / Dose / Delivery
 
 The editable process parameters are Vprime (default 100 uL), Vdrop
 (default 23 uL), Delivery time (default 1000 ms), common per-step Timeout
@@ -524,9 +524,9 @@ set resumes after completion, rejection or timeout. Explicit operator reads are
 preserved. A transient status transport error triggers another status read. This scheduling change needs only a rebuilt
 DALTUI client; it does not change FSW or RS-422 frame/payload definitions.
 
-### EXP Collect
+### EXP Collection_cfg
 
-In **EXP**, use `.` or `,` to reach **Collect** (between Delivery and IR LEDs). **Read status** shows the phase, firmware error and transport.
+In **EXP**, use `.` or `,` to reach **Collection_cfg** (between Delivery_cfg and IR LEDs). **Read status** shows the phase, firmware error and transport.
 **Start collection** asks for confirmation. **Stop collection** requests that
 EXP stop the pumps and park the collection path. The panel distinguishes an
 accepted command from the subsequent EXP phase. If the outcome is unconfirmed,
@@ -573,6 +573,6 @@ and moves the trap to the destination. Collect inherits that confirmed destinati
 positions RBA at the collection end, moves and holds the trap there, then starts suction.
 **Collect Time (0 = Unlimited / ms)** starts at the first confirmed COLLECTING report.
 For 1–86400000 ms, the OBC stops suction at the deadline, verifies STANDBY and homes RBA.
-Zero disables the OBC deadline. Set EXP → Collect → Auto-stop after to 0 as well
+Zero disables the OBC deadline. Set EXP → Collection_cfg → Auto-stop after to 0 as well
 for continuous suction. The OBC monitors Collect until operator Stop or a fault. Stop cancels the remaining steps and leaves recovery or
 homing to the operator. After an OBC FSW restart a new Delivery must establish a handoff.

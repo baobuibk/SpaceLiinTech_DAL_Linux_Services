@@ -757,7 +757,7 @@ fn draw_subsystem(f: &mut Frame, st: &State, sub: Sub, area: Rect) {
         ];
         f.render_widget(Paragraph::new(status).wrap(Wrap { trim: false })
             .block(Block::bordered().title(" EXP Collect status ")), areas[0]);
-        controls::draw_filtered(f, st, sub, areas[1], "Collect controls", |_| true);
+        controls::draw_filtered(f, st, sub, areas[1], "COLLECTION_CFG CONTROL", |_| true);
         return;
     }
     if sub == Sub::Exp && st.page[sub.idx()] == 12 {
