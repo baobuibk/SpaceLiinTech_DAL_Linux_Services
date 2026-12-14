@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DALTUI · Commissioning và vận hành thí nghiệm</title>
+<style>
+:root{color-scheme:light;--paper:#fbfcfa;--ink:#172f34;--muted:#435f64;--line:#c8d7d2;--accent:#005f55;--light:#e9f4ef}
+*{box-sizing:border-box}html{scroll-padding:1rem}body{margin:0;color:var(--ink);background:var(--paper);font:16px/1.57 system-ui,sans-serif}header{background:#153e40;color:white;padding:2.4rem max(1.25rem,calc((100% - 1100px)/2))}h1{max-width:26ch;font-size:clamp(1.85rem,4vw,2.8rem);line-height:1.12;margin:0 0 .6rem}header p{margin:0;color:#daebe5;max-width:75ch}.layout{max-width:1140px;margin:auto;display:grid;grid-template-columns:15rem minmax(0,1fr);gap:2.5rem;padding:2rem 1.25rem 4rem}nav{align-self:start;position:sticky;top:1rem;max-height:94vh;overflow:auto}nav strong{display:block;margin-bottom:.45rem}nav a{display:block;color:var(--accent);text-decoration:none;padding:.27rem .2rem}a:hover,a:focus-visible{text-decoration:underline}section{border-top:1px solid var(--line);padding:.9rem 0 1.3rem}main>section:first-child{border:0;padding-top:0}h2{font-size:1.4rem;line-height:1.3;margin:.3rem 0 .35rem}h3{font-size:1.05rem;margin:1rem 0 .35rem}p{margin:.4rem 0 .65rem}.path{color:var(--muted);font-weight:600}ol,ul{padding-left:1.5rem;margin:.55rem 0}li{padding-left:.18rem;margin:.35rem 0}pre{background:#163639;color:#f5fffe;border-radius:5px;padding:.85rem;overflow-x:auto}code{font: .92em ui-monospace,monospace}.check{border-left:3px solid var(--accent);background:var(--light);padding:.55rem .8rem;margin:.8rem 0 0}.note{color:var(--muted)}table{border-collapse:collapse;width:100%;margin:.6rem 0}th,td{padding:.45rem .55rem;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}th{background:var(--light)}@media(max-width:800px){.layout{display:block;padding-top:1rem}nav{position:static;max-height:none;columns:2;margin-bottom:1rem}nav strong{column-span:all}nav a{break-inside:avoid}}@media print{header{background:white;color:black;padding:0}header p,.path{color:black}.layout{display:block;padding:0;max-width:none}nav{display:none}body{background:white;color:black;font-size:10.5pt}section{padding:.6rem 0}h2,h3,.path{break-after:avoid}li,tr,.check,pre{break-inside:avoid}pre{color:black;background:white;border:1px solid #999}}
+</style></head>
+<body><header><h1>Commissioning và vận hành thí nghiệm bằng DALTUI</h1>
+<p>Thực hiện bước 1–7 sau khi khởi động hệ thống. Chạy Delivery trước, sau đó chạy Collect trên cùng giọt. Phần IR ở cuối dùng khi thí nghiệm cần camera nhiệt hoặc điều khiển nhiệt độ.</p></header>
+<div class="layout"><nav aria-label="Mục lục"><strong>Trình tự thao tác</strong>
+<a href="#connect">Kết nối DALTUI</a><a href="#power">1. Cấp nguồn</a><a href="#selftest">2. Self-test và tải CSV</a><a href="#pump">3. Pump U11 và U15</a><a href="#flow">4. Khởi tạo flow sensor</a><a href="#motor">5. Khởi tạo motor và HOME</a><a href="#fluid">6. Delivery_cfg và Collection_cfg</a><a href="#lev">7. Khởi tạo và hiệu chuẩn LEV</a><a href="#delivery">8. Delivery Experiment</a><a href="#collect">9. Collect Experiment</a><a href="#camera">IR Camera</a><a href="#led">IR LEDs</a><a href="#temp">IR Temp</a>
+</nav><main>
+<section id="connect"><h2>Kết nối DALTUI với OBC</h2>
+<p>Trên máy Windows, mở PowerShell tại thư mục có <code>daltui.exe</code>. Thay <code>COM30</code> bằng cổng của bộ chuyển RS‑422 nếu cần.</p>
+<pre><code>.&#92;daltui.exe --rs422 COM30 --baud 921600 --control-only</code></pre>
+<p>Dùng <b>Read status</b> để đọc trạng thái. Nếu hiện <b>RS‑422 NO LINK</b>, kiểm tra cổng COM và kết nối OBC.</p></section>
+
+<section id="power"><h2>1. Cấp nguồn hệ thống</h2><p class="path">PDU → Overview · SYSTEM → Overview → Power Supply Control</p>
+<ol><li>Kiểm tra <b>VOUT target</b>. Nếu khác <b>12000 mV</b>, chỉnh lại và xác nhận setpoint trước khi bật nguồn.</li>
+<li>Trên SYSTEM, chọn <b>Power Supply [ON]</b>. Chờ <b>Power Supply Status</b> báo <b>13/13 rails confirmed ON</b>. Nếu chưa xác nhận đủ, đọc lại trạng thái PDU, OBC và EXP trước khi thao tác tiếp.</li></ol>
+<p class="check"><b>Điều kiện chuyển bước</b> · PDU xác nhận TRANS và VOUT bật, OBC có nguồn FPGA, EXP có MOTOR và SLN / HD. Trạng thái bật nguồn và điện áp đo được là hai thông tin riêng.</p></section>
+
+<section id="selftest"><h2>2. Chạy self-test và đọc báo cáo</h2><p class="path">SYSTEM → Overview → Self-test Control</p>
+<ol><li>Nhấn <b>Run self-test [RUN]</b> một lần. Thông báo <b>Self-test accepted</b> xác nhận OBC đã nhận lệnh. Chờ FSW hoàn tất và công bố file.</li>
+<li>Mở <b>Result CSV [Data transfer]</b>. Đặt <b>Mark filter = 255</b>, chọn <b>List files → HK</b>. Dùng <b>File index → Select file</b> để tìm <code>ST_MMDDHHMMSS.csv</code> của lần chạy theo giờ UTC.</li>
+<li>Nhấn <b>Download file</b>, chờ xác minh CRC32 rồi mở CSV tại đường dẫn DALTUI hiển thị. Đọc các cột <code>board, device, test, value, status</code>. Với phần cứng cần cho lượt thử, xử lý <code>FAIL</code>, <code>MISS</code> hoặc <code>BLOCK</code> trước khi chạy. <code>UNSUP</code> nghĩa là phép kiểm tra chưa được hỗ trợ.</li></ol>
+</section>
+
+<section id="pump"><h2>3. Cấu hình bơm U11 và U15</h2><p class="path">EXP → Pump U11 · EXP → Pump U15</p>
+<ol><li><b>U11.</b> Dùng <b>Read type</b> và đối chiếu driver lắp thực tế. Nếu cần đổi, khi hệ thống đang rảnh hãy tắt <b>SLN / HD rail</b>, chọn <b>Fitted driver</b> đúng loại, nhấn <b>Set type</b>, kiểm tra lại bằng <b>Read type</b> rồi bật lại rail. Nếu loại đã đúng, giữ nguồn để thực hiện <b>Detect</b>.</li>
+<li>Khi đã xác nhận detect thành công, nhập <b>Frequency</b> (Hz) → <b>Set frequency</b>, rồi <b>Voltage</b> (Vpp) → <b>Set voltage</b>. Dùng thông số cho loại driver và bơm đang lắp.</li>
+<li><b>U15.</b> Đảm bảo SLN / HD đang bật. Bấm <b>Detect</b>, đặt <b>Frequency → Set frequency</b> một lần cho cả bốn kênh. Với từng kênh sẽ dùng cho P1–P5, chọn <b>Output channel</b> rồi đặt <b>Voltage → Set voltage</b>.</li></ol>
+<p class="check"><b>Kiểm tra</b> · Nhấn <b>Read state</b> ở từng panel. Giữ <b>Output enable</b> tắt trong bước chuẩn bị. Nút <b>Initialize</b> của U11/U15 hiện không khả dụng qua ICD v1.2. Nếu driver vẫn chưa sẵn sàng sau Detect, dừng ở bước này để kiểm tra; ACK hay trạng thái QUEUED chưa xác nhận bơm sẵn sàng.</p></section>
+
+<section id="flow"><h2>4. Khởi tạo cảm biến lưu lượng</h2><p class="path">EXP → Flow sensors</p>
+<ol><li>Chọn <b>Flow channel</b>. Bấm <b>Enable sensor</b> → <b>Initialize sensor</b>. Chờ lệnh trên kênh hiện tại hoàn tất.</li>
+<li>Chọn <b>Calibration</b> theo chất lỏng sử dụng (water hoặc IPA), nhấn <b>Set calibration</b>. Nhấn <b>Acquire sample</b> → <b>Read status + data</b>.</li>
+<li>Lặp lại cho kênh dùng khi Delivery và cho <b>F2</b> dùng khi Collect. Trong panel Flow sensors, F1 tương ứng <b>Flow 0 / 0x0A</b>, F2 tương ứng <b>Flow 1 / 0x0B</b>. Đối chiếu đúng kênh, trạng thái đã bật, mẫu hợp lệ và đơn vị µL/min. Lưu lượng có thể gần 0 khi bơm đang tắt.</li></ol></section>
+
+<section id="motor"><h2>5. Khởi tạo motor và đưa RBA về HOME</h2><p class="path">EXP → Motor → MOTOR 1 CONTROL</p>
+<ol><li>Kiểm tra <b>MOTOR rail</b> đang bật. Nhấn <b>Initialize driver</b> rồi <b>Driver status</b> để kiểm tra DRV8910. Đối chiếu công tắc hành trình và trạng thái MIN/MAX với cơ cấu trước khi ra lệnh HOME.</li>
+<li>Khi motor đứng yên, dùng <b>Mode → OPERATION → Set mode</b>, rồi <b>Read mode</b>. Nếu cần, đặt tốc độ và duty theo thông số đã xác nhận cho cơ cấu.</li>
+<li>Dùng <b>HOME</b> trong nhóm <b>OPERATION commands</b>. Đọc lại trạng thái Motor 1, xác nhận đã tham chiếu, vị trí bằng 0 bước, đã dừng và không có fault.</li></ol>
+<p class="note">Tài liệu commissioning có bước HOME cho cả motor 0 và 1. Panel hiện tại điều khiển Motor 1, cũng là trục mà hai thí nghiệm SYSTEM sử dụng. Nếu cần xác nhận riêng motor 0 hoặc sửa mapping công tắc hành trình, cần thực hiện ở giao diện bảo trì có hỗ trợ.</p></section>
+
+<section id="fluid"><h2>6. Cấu hình đường chất lỏng</h2><p>Hai panel EXP dùng để cấu hình và thử tay. Ở lượt commissioning, chỉ áp dụng cấu hình, đọc lại và để đường chất lỏng ở trạng thái nghỉ.</p>
+<h3>EXP → Delivery_cfg</h3><ol><li>Trong <b>Hardware</b>, gán <b>Valve 1</b> và <b>Valve 2</b> tới hai van khác nhau. Gán <b>Pump 1 (water pump)</b>, <b>Pump 2 (air pump)</b> và <b>Pump 4 (air pump)</b> tới ba ngõ ra khác nhau, đúng dây thực tế. Chọn <b>Flow sensor</b> đã khởi tạo. P4 chạy cùng P1 ở B1/B2.</li>
+<li>Nhập <b>Vprime</b> và <b>Vdrop</b> (µL), <b>Delivery time</b>, <b>Timeout (all steps)</b> và <b>Inter-step delay</b> (ms). B1 mồi dịch, B2 định lượng giọt, B3 chạy P2 theo Delivery time.</li>
+<li>Nhấn <b>Apply configuration → Read status</b>. Xác nhận cấu hình đã áp dụng, <code>busy=0</code> và bước tiếp theo là B1. Để SYSTEM khởi động chuỗi B1–B3 ở bước 8.</li></ol>
+<h3>EXP → Collection_cfg</h3><ol><li>Gán <b>Valve 3</b>, <b>Valve 4</b> tới hai van khác nhau. Gán <b>Pump 3 (water pump)</b> và <b>Pump 5 (air pump)</b> tới hai kênh U15 khác nhau. Cảm biến thu là F2.</li>
+<li>Đặt <b>Auto-stop after</b> theo <b>giây</b>. Giá trị 0 tắt bộ hẹn giờ riêng của EXP. Nếu muốn SYSTEM quyết định thời gian hút ở bước 9, chọn 0 tại đây; nếu dùng cả hai bộ hẹn giờ, kiểm tra để EXP không dừng hút trước thời gian dự kiến.</li>
+<li>Khi Collect ở <b>STANDBY</b> và Delivery rảnh, nhấn <b>Apply configuration → Read configuration → Read status</b>. Đối chiếu mapping đã áp dụng và trạng thái STANDBY.</li></ol>
+<p class="check"><b>Đối chiếu số kênh U15</b> · Panel Pump U15 ghi <b>Ch 0…Ch 3</b>. Trong hai panel mapping, cùng bốn ngõ ra đó ghi <b>U15 ch1…ch4</b>, tương ứng theo thứ tự. Ví dụ <b>Ch 0</b> ở Pump U15 là <b>U15 ch1</b> trong mapping.</p></section>
+
+<section id="lev"><h2>7. Khởi tạo FPGA và nạp bảng bù pha LEV</h2><p class="path">OBC → LEV</p>
+<ol><li>Kiểm tra <b>Power FPGA</b> đang bật. Khi FPGA khởi động xong và đầu ra đang tắt, <b>Read status</b> phải báo <b>IDLE · Online 1 · Valid 1 · Channels 0</b>.</li>
+<li>Khi các đầu ra đã dừng, chọn <b>Read offset</b>. Nếu đã có bảng đúng cho hai mảng đang lắp, giữ bảng đó. Nếu hiện <b>NULL</b> hoặc cần thay bảng, mở <b>Edit offset</b>, nhập số bù pha đã đo (0–31) cho 128 kênh A‑L1…A‑L64 và B‑L1…B‑L64.</li>
+<li>Chọn <b>Save</b> để lưu bản nháp, rồi <b>Config offset</b> và xác nhận để ghi xuống OBC. Bấm <b>Read offset</b> lần nữa, đối chiếu các giá trị. Chọn <b>Phase correction → Use calibration</b> để dùng bảng đã xác minh.</li>
+<li>Đặt <b>Points per segment</b> và <b>Time between frames (ms)</b> cho chuyển động trap. SYSTEM dùng hai giá trị này cùng lựa chọn bù pha. Có thể để LEV rảnh trước Delivery; FSW sẽ tạo static trap trong quá trình chạy.</li></ol>
+<p class="note"><b>Edit offset</b> là nơi nhập kết quả đo pha. Nút này không đo hoặc tự sinh bảng hiệu chuẩn. <b>Base phases</b> là lựa chọn riêng khi kế hoạch thử yêu cầu dùng pha cơ sở.</p></section>
+
+<section id="delivery"><h2>8. Chạy Delivery Experiment</h2><p class="path">SYSTEM → Experiment → Delivery Experiment</p>
+<ol><li>Nhập <b>LEV starting Position</b> tại điểm tạo giọt và <b>LEV ending Position</b> tại điểm giữ giọt sau Delivery. Tọa độ tính bằng mm theo hệ LEV, gốc ở giữa hai mảng. DALTUI tự lấy <b>Z của điểm bắt đầu</b> để đặt RBA. Dải Z của đầu vòi là <b>26.285–42.435 mm</b>, HOME = <b>42.435 mm</b>. Y trong khoảng −29.9…29.9 mm.</li>
+<li>Kiểm tra RBA đã HOME, LEV sẵn sàng, Delivery đã cấu hình và sẵn sàng ở B1. Chọn <b>Start</b>, kiểm tra tọa độ rồi xác nhận.</li></ol>
+<p><b>Quan sát thứ tự</b> · RBA tới điểm tạo giọt → LEV giữ trap tại đó → FLD chạy B1–B3 → RBA về HOME → LEV đưa giọt tới điểm kết thúc và giữ tại đó.</p>
+<p class="check"><b>Trước khi qua Collect</b> · Chờ Delivery báo <b>Complete</b>, kiểm tra giọt tại điểm đích và giữ nguyên trap.</p></section>
+
+<section id="collect"><h2>9. Chạy Collect Experiment</h2><p class="path">SYSTEM → Experiment → Collect Experiment</p>
+<ol><li><b>LEV starting Position</b> được lấy từ điểm cuối Delivery vừa hoàn tất. FSW kiểm tra trap đó vẫn đang giữ giọt.</li>
+<li>Nhập <b>LEV ending Position</b> tại điểm hút. RBA lấy <b>Z của điểm kết thúc</b>, cùng dải 26.285–42.435 mm. Nhập <b>Collect Time</b> theo <b>ms</b> (3000 ms = 3 giây). Chọn thời gian hữu hạn để SYSTEM tự kết thúc và đưa RBA về HOME. <b>0 = Unlimited</b> cần người vận hành dừng.</li>
+<li>Kiểm tra FLD ở STANDBY và RBA đã HOME, rồi chọn <b>Start</b> và xác nhận. Theo dõi RBA đến điểm hút → LEV đưa trap tới RBA và giữ → FLD hút → hết Collect Time, FLD dừng và về STANDBY → RBA về HOME.</li></ol>
+<p class="check"><b>Kết thúc lượt</b> · Chờ <b>Complete</b> và xác nhận HOME. Nếu bấm <b>Stop</b> hoặc gặp <b>Failed</b>, đọc trạng thái job, RBA, FLD và LEV; xác nhận lại HOME và vị trí giọt trước lượt sau. Dừng giữa chừng có thể để RBA tại vị trí đang đứng.</p></section>
+
+<section id="camera"><h2>IR Camera · Cấu hình và chụp</h2><p class="path">EXP → IR Camera</p>
+<ol><li>Chọn Camera 0 hoặc Camera 1. Chọn đúng <b>Sensor model</b> (MLX90640/MLX90642), <b>I2C address</b> theo thập phân, <b>Pixel format</b>, <b>Refresh rate</b> (Hz) và <b>Emissivity</b> (milli; 950 tương ứng 0.950). Dùng thông số của cảm biến đang lắp.</li>
+<li>Nhấn <b>Apply config → I2C enable → Initialize camera → Read status</b>. Sau mỗi lần đổi cấu hình, khởi tạo lại camera. Chỉ bật đồng thời hai nhánh I²C khi đã xác minh chúng dùng địa chỉ khác nhau.</li>
+<li>Khi khởi tạo đã hoàn tất, nhấn <b>Capture</b> rồi <b>Read status</b>. Chờ kết quả của đúng camera trước khi yêu cầu ảnh tiếp theo.</li></ol></section>
+
+<section id="led"><h2>IR LEDs · Đặt giới hạn và thử từng kênh</h2><p class="path">EXP → IR LEDs → IR 0 hoặc IR 1</p>
+<ol><li>Chọn đúng nhóm <b>IR 0</b> hoặc <b>IR 1</b>. Nhấn <b>Read status</b> để xem giá trị đang áp dụng. Khi thử tay, dừng vòng điều khiển nhiệt của cùng cặp trước.</li>
+<li>Nhập <b>Max duty</b> (%), <b>Duty</b> (%), <b>PWM</b> (Hz) và <b>On time</b> (ms). Đặt Duty trong giới hạn Max duty. Chọn <b>Set config</b> để áp dụng cả bốn; nhấn <b>Read status</b> và đối chiếu cột <b>Output / EXP</b> với bản nháp.</li>
+<li>Nếu cần thử phát, nhấn <b>IR ON</b>. <b>On time = 0</b> duy trì phát cho đến lệnh dừng. Kết thúc bằng <b>IR OFF</b>, rồi đọc lại trạng thái kênh.</li></ol></section>
+
+<section id="temp"><h2>IR Temp · Điều khiển nhiệt độ theo điểm ảnh</h2><p class="path">EXP → IR Temp</p>
+<ol><li>Chọn <b>Profile 1</b> cho Camera 0 / IR 0, hoặc <b>Profile 2</b> cho Camera 1 / IR 1. Chọn <b>Read profile / status</b>; nếu vòng điều khiển đang chạy, nhấn <b>Stop</b> và xác nhận đã dừng trước khi sửa.</li>
+<li>Đặt <b>Point (x,y)</b> tại pixel phản hồi (X 0–31, Y 0–23), <b>Target temp</b> (°C) và <b>Overtemp</b> lớn hơn nhiệt độ mục tiêu. Overtemp áp dụng cho nhiệt độ cực đại toàn khung.</li>
+<li>Đặt <b>PI max duty</b> trong giới hạn LED đã áp dụng, <b>PI Kp</b>, <b>PI Ki</b>, <b>Duty rise limit</b> (%/s) và <b>Feedback timeout</b> (s) theo quy trình nhiệt của mẫu. Kp/Ki nhập theo milli, ít nhất một hệ số phải dương.</li>
+<li>Nhấn <b>Set config → Read profile / status</b> và đối chiếu giá trị. Chỉ nhấn <b>Start</b> khi muốn bắt đầu gia nhiệt. Theo dõi pha điều khiển, duty và nhiệt độ phản hồi; kết thúc bằng <b>Stop</b> rồi xác nhận trạng thái và duty của đúng kênh.</li></ol></section>
+</main></div></body></html>

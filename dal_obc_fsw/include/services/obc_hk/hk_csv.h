@@ -21,6 +21,13 @@ typedef struct {
     time_t last_sample_ts;
 } HkCsv;
 
+enum hk_log { HK_LOG_OBC, HK_LOG_EXP };
+#define HK_DEFAULT_INTERVAL_S 60U
+uint32_t hk_log_interval(enum hk_log log);
+/* Zero preserves the corresponding interval. Return both applied values together. */
+void hk_log_configure(uint32_t obc, uint32_t exp, uint32_t applied[2]);
+uint32_t hk_csv_seconds_remaining(const HkCsv *csv, time_t now);
+
 void hk_csv_init(HkCsv *csv, const char *base_dir, const char *prefix,
                  uint32_t min_interval_s);
 

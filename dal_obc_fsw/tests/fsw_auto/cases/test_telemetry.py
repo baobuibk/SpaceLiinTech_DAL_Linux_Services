@@ -81,8 +81,6 @@ class ObcTelemetry(FswTestCase):
         self.assertEqual(struct.unpack_from("<h",p,23)[0],-32768)
         self.link.txrx(4,0,b"\x00").expect_err(0)
 
-    def test_tm_06_tm_cfg_not_implemented(self):
-        self.link.txrx(4, 1).expect_err(3)
 
 
 class ObcTelemetryFromColdStart(FswTestCase):

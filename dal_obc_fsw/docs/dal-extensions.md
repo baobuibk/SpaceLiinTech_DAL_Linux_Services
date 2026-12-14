@@ -10,7 +10,6 @@ The LEV commands are implemented in the [LEV service](LEV_ICD.md). The entries b
 | --- | --- | --- |
 | 02/05 | mon_cfg | Read or set monitoring configuration |
 | 02/06 | mon_en | Read or set monitoring enable |
-| 04/01 | tm_cfg | Read or set payload telemetry configuration |
 | 02/07 | rsv_op1 | Reserved operation 1 |
 | 02/08 | rsv_op2 | Reserved operation 2 |
 | 02/09 | rsv_op3 | Reserved operation 3 |

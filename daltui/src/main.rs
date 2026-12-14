@@ -343,6 +343,7 @@ fn compare(console: &str, rs422: &str, baud: u32) -> i32 {
         (proto::sys_info(), "epoch header"),
         (proto::sys_rtc_get(), "epoch"),
         (proto::tm_get(), "epoch"),
+        (proto::tm_cfg_get(), ""),
         (proto::pwr_stat(), "availability flags"),
         (proto::pdu_vout_get(), ""),
         (proto::thm_stat(), ""),

@@ -520,6 +520,33 @@ mod panel_navigation_tests {
     }
 
     #[test]
+    fn periodic_capture_requires_explicit_enable_after_setting_interval() {
+        let mut st = State::new();
+        st.tab = Tab::Obc;
+        st.page[Sub::Obc.idx()] = 1;
+        st.sel[Sub::Obc.idx()][1] = Sub::Obc.controls(1).iter()
+            .position(|c| c.id == "obc.auto_interval").unwrap();
+        st.on_key(key(KeyCode::Enter));
+        st.on_key(key(KeyCode::Char('2')));
+        st.on_key(key(KeyCode::Enter));
+        st.tick(3.0);
+        assert_eq!(st.sim.live.auto_intervals[0], Some(2));
+        assert_eq!(st.sim.live.auto_mask, Some(0));
+        assert_eq!(st.sim.obc.usb_shot[0].state, crate::sim::ShotState::Idle);
+        st.on_key(key(KeyCode::Down));
+        st.on_key(key(KeyCode::Enter));
+        assert_eq!(st.sim.live.auto_mask, Some(1));
+        st.tick(1.0);
+        assert_eq!(st.sim.obc.usb_shot[0].state, crate::sim::ShotState::Idle);
+        st.tick(1.0);
+        assert_eq!(st.sim.obc.usb_shot[0].state, crate::sim::ShotState::Capturing);
+        st.on_key(key(KeyCode::Enter));
+        assert_eq!(st.sim.live.auto_mask, Some(0));
+        st.tick(3.0);
+        assert_eq!(st.sim.obc.usb_shot[0].state, crate::sim::ShotState::Saved);
+    }
+
+    #[test]
     fn first_usb_capture_uses_the_default_mode_without_setup() {
         let mut st = State::new();
         st.sim.run("obc.capture");
@@ -607,6 +634,28 @@ mod panel_navigation_tests {
         }
         st.on_key(key(KeyCode::Enter));
         assert!(matches!(st.sim.value("exp.ht_target"), Val::Num(-20)));
+    }
+
+    #[test]
+    fn cfg_edits_each_csv_interval_independently() {
+        let mut st = State::new();
+        st.tab = Tab::Cfg;
+        st.cfg_sel = 4;
+        assert_eq!(st.sim.live.hk_intervals, Some([60, 60]));
+        st.on_key(key(KeyCode::Enter));
+        st.on_key(key(KeyCode::Char('7')));
+        st.on_key(key(KeyCode::Enter));
+        st.on_key(key(KeyCode::Down));
+        st.on_key(key(KeyCode::Enter));
+        st.on_key(key(KeyCode::Char('0')));
+        st.on_key(key(KeyCode::Enter));
+        assert!(st.cfg_edit.is_some());
+        assert_eq!(st.sim.live.hk_intervals, Some([7, 60]));
+        st.on_key(key(KeyCode::Backspace));
+        st.on_key(key(KeyCode::Char('3')));
+        st.on_key(key(KeyCode::Enter));
+        assert_eq!(st.sim.live.hk_intervals, Some([7, 3]));
+        assert_eq!(st.sim.live.poll_every, 2.0);
     }
 
     #[test]
@@ -868,6 +917,12 @@ impl State {
         self.push_local(Sub::Obc, Level::Info, &format!("data source: {what}"));
     }
 
+    fn read_hk_intervals(&mut self) {
+        if self.sim.live.mode != Mode::Sim {
+            self.sim.live.send(crate::proto::tm_cfg_get(), crate::link::Why::Action("cfg.hk_read".into()));
+        }
+    }
+
     fn cfg_key(&mut self, k: KeyEvent) {
         if self.cfg_ports {
             return self.cfg_port_key(k);
@@ -889,6 +944,26 @@ impl State {
                             self.sim.transfer = crate::data_transfer::Transfer::default();
                             self.sim.experiment = Default::default();
                             self.sim.live.reconnect();
+                        } else if matches!(self.cfg_sel, 4 | 5) {
+                            let Ok(seconds) = v.parse::<u32>() else {
+                                self.cfg_edit = Some(v);
+                                self.push_local(Sub::Obc, Level::Err, "Enter whole seconds from 1 to 4294967295");
+                                return;
+                            };
+                            if seconds == 0 {
+                                self.cfg_edit = Some(v);
+                                self.push_local(Sub::Obc, Level::Err, "Interval must be at least 1 second");
+                                return;
+                            }
+                            let index = self.cfg_sel - 4;
+                            if self.sim.live.mode == Mode::Sim {
+                                self.sim.live.hk_intervals.get_or_insert([60, 60])[index] = seconds;
+                            } else {
+                                let mut update = [0, 0];
+                                update[index] = seconds;
+                                self.sim.live.send(crate::proto::tm_cfg_set(update),
+                                    crate::link::Why::Action("cfg.hk_set".into()));
+                            }
                         } else if self.cfg_sel == 3 {
                             match v.parse::<f64>() {
                                 Ok(seconds) if (0.5..=10.0).contains(&seconds) => {
@@ -915,6 +990,7 @@ impl State {
             }
             return;
         }
+        let count = crate::ui::cfg::ROWS.len();
         let step = |m: Mode, d: isize| {
             Mode::ALL[((Mode::ALL.iter().position(|&x| x == m).unwrap_or(0) as isize + d)
                 .rem_euclid(3)) as usize]
@@ -929,12 +1005,13 @@ impl State {
             | KeyCode::Char('l') => {
                 self.cfg_ports = true;
             }
-            KeyCode::Up | KeyCode::Char('k') => self.cfg_sel = (self.cfg_sel + 5) % 6,
-            KeyCode::Down | KeyCode::Char('j') => self.cfg_sel = (self.cfg_sel + 1) % 6,
+            KeyCode::Up | KeyCode::Char('k') => self.cfg_sel = (self.cfg_sel + count - 1) % count,
+            KeyCode::Down | KeyCode::Char('j') => self.cfg_sel = (self.cfg_sel + 1) % count,
             KeyCode::PageUp => {
                 self.cfg_scroll =
                     (self.cfg_scroll + 5).min(self.sim.live.hist.len().saturating_sub(1))
             }
+            KeyCode::Char('r' | 'R') if matches!(self.cfg_sel, 4 | 5) => self.read_hk_intervals(),
             KeyCode::PageDown => self.cfg_scroll = self.cfg_scroll.saturating_sub(5),
             KeyCode::Enter | KeyCode::Char(' ') => match self.cfg_sel {
                 0 => self.set_mode(step(self.sim.live.mode, 1)),
@@ -946,13 +1023,17 @@ impl State {
                     });
                 }
                 3 => self.cfg_edit = Some(format!("{:.1}", self.sim.live.poll_every)),
-                4 => {
+                4 | 5 => {
+                    self.read_hk_intervals();
+                    self.cfg_edit = Some(String::new());
+                }
+                6 => {
                     self.sim.transfer = crate::data_transfer::Transfer::default();
                     self.sim.experiment = Default::default();
                     self.sim.live.reconnect();
                     self.push_local(Sub::Obc, Level::Info, "link re-opened");
                 }
-                5 => {
+                7 => {
                     self.sim.live.hist.clear();
                     self.cfg_scroll = 0;
                 }
@@ -1046,6 +1127,11 @@ impl State {
                     live.power_supply_note = "Waiting for FSW".into();
                     live.send(crate::proto::system_power_on(), crate::link::Why::Action("system.power_on".into()));
                 }
+            }
+            KeyCode::Enter | KeyCode::Char(' ') if self.home_sel == 4 && self.sim.live.mode == Mode::Rs422 => {
+                self.tab = Tab::Obc;
+                self.page[Sub::Obc.idx()] = 2;
+                self.sel[Sub::Obc.idx()][2] = 1; // List files
             }
             KeyCode::Enter | KeyCode::Char(' ') if self.home_sel >= 3 && !self.sim.live.power_supply_pending => {
                 if self.sim.live.mode == crate::link::Mode::Sim {
@@ -1231,6 +1317,7 @@ impl State {
                 KeyCode::Enter => {
                     let (min, max) = match control_by_id(id).map(|c| &c.kind) {
                         Some(Kind::Step { min, max, .. }) => (*min as i64, *max as i64),
+                        Some(Kind::Unsigned) if id == "obc.auto_interval" => (1, u32::MAX as i64),
                         Some(Kind::Unsigned) => (0, u32::MAX as i64),
                         _ => return,
                     };
@@ -1246,6 +1333,8 @@ impl State {
                             self.num_edit = None;
                             if self.sim.lev.edit(id, value) {
                                 // The LEV draft retains the full unsigned wire value.
+                            } else if id == "obc.auto_interval" {
+                                self.sim.set_auto_interval(value as u32);
                             } else if id == "obc.dat_index" {
                                 self.sim.transfer.index = value as u32;
                             } else {
@@ -1366,6 +1455,7 @@ impl State {
         if self.tab == Tab::Cfg && self.cfg_edit.is_some() {
             return self.cfg_key(k);
         }
+        let previous_tab = self.tab;
         let coarse = k.modifiers.contains(KeyModifiers::SHIFT);
         match k.code {
             KeyCode::Char('q') | KeyCode::Char('Q') => self.quit = true,
@@ -1389,6 +1479,9 @@ impl State {
                 Tab::Home => self.home_key(k.code),
                 _ => self.control_key(k.code, coarse),
             },
+        }
+        if previous_tab != Tab::Cfg && self.tab == Tab::Cfg && !self.sim.live.control_only {
+            self.read_hk_intervals();
         }
     }
 
@@ -1571,12 +1664,15 @@ impl State {
                 if let Val::Unsigned(v) = self.sim.value(c.id) {
                     self.num_edit = Some((c.id, v.to_string()));
                     self.num_edit_replace = true;
+                } else if c.id == "obc.auto_interval" {
+                    self.num_edit = Some((c.id, String::new()));
+                    self.num_edit_replace = false;
                 }
             }
             Kind::Toggle => {
                 if let Val::Bool(b) = self.sim.value(c.id) {
                     self.sim.set_bool(c.id, !b);
-                } else if c.id == "obc.fpga_power" {
+                } else if matches!(c.id, "obc.fpga_power" | "obc.auto_capture") {
                     self.sim.run(c.id);
                 }
             }

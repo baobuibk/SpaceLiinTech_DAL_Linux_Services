@@ -193,19 +193,22 @@ impl Cmd {
         let n = self.payload.len();
         match (self.ty, self.addr) {
             (0, 0) | (1, 0x12 | 0x15 | 0x18 | 0x1b | 0x23) | (2, 0) | (3, 3) | (4, 0) => n == 0,
-            (1, 0) => n == 0 || n == 1,
+            (1, 0) => matches!(self.payload.as_slice(), [] | [1]),
             (1, 1) => matches!(n, 0 | 4),
             (1, 2 | 5) | (4, 1) => matches!(n, 0 | 8),
             (1, 3) => matches!(n, 0 | 2),
-            (1, 4 | 6) | (3, 0 | 5) => n == 1,
+            (1, 4) => matches!(self.payload.as_slice(), [0..=3]),
+            (1, 6) => matches!(self.payload.as_slice(), [0..=4]),
+            (3, 0 | 5) => n == 1,
             (1, 0x10 | 0x13 | 0x16 | 0x19 | 0x21) | (2, 1 | 3 | 5 | 9) => matches!(n, 0 | 32),
             (1, 0x11 | 0x14 | 0x17 | 0x1a | 0x22) | (2, 2) => n == 8,
             (1, 0x20) => matches!(n, 0 | 130),
             (2, 4 | 6) => n <= 1,
             (2, 7 | 8) => n == 32,
-            (3, 1) => n == 7,
+            (3, 1) => matches!(self.payload.as_slice(), [0..=2, _, _, _, _, lo, hi]
+                if (1..=32768).contains(&u16::from_le_bytes([*lo, *hi]))),
             (3, 2) => n == 4,
-            (3, 4) => n == 5,
+            (3, 4) => matches!(self.payload.as_slice(), [0..=2, _, _, _, _]),
             _ => false,
         }
     }
@@ -233,7 +236,7 @@ impl Cmd {
 
     pub fn implemented_in_v12(&self) -> bool {
         matches!((self.ty, self.addr), (0, 0) | (1, 0..=6 | 0x10..=0x1b | 0x20..=0x23) |
-            (2, 0..=4) | (3, 0..=5) | (4, 0))
+            (2, 0..=4) | (3, 0..=5) | (4, 0..=1))
     }
 }
 
@@ -337,6 +340,17 @@ pub fn pdu_heartbeat_set(action: u8, value: u32) -> Cmd {
 pub fn tm_get() -> Cmd {
     cmd("tm_get", 4, 0, vec![], 3)
 }
+pub fn tm_cfg_get() -> Cmd {
+    cmd("tm_cfg get", 4, 1, vec![], 3)
+}
+
+pub fn tm_cfg_set(intervals: [u32; 2]) -> Cmd {
+    let [obc, exp] = intervals;
+    let mut payload = obc.to_le_bytes().to_vec();
+    payload.extend_from_slice(&exp.to_le_bytes());
+    cmd(format!("tm_cfg set {obc} {exp}"), 4, 1, payload, 3)
+}
+
 pub fn tm_obc_get() -> Cmd {
     cmd("tm_obc_get", 4, 2, vec![], 3)
 }
@@ -569,6 +583,20 @@ pub fn uvc_capture(camera: u8, id: u32) -> Cmd {
     let mut p = vec![1, camera, 0, 1];
     p.extend_from_slice(&id.to_le_bytes());
     cmd(format!("uvc_ctl {camera} capture {id}"), 1, 0x11, p, 5)
+}
+
+pub fn uvc_auto_interval(camera: u8, seconds: u32) -> Cmd {
+    let mut payload = vec![0; 32];
+    payload[..4].copy_from_slice(&[1, camera, 0, 2]);
+    payload[4..8].copy_from_slice(&seconds.to_le_bytes());
+    cmd(format!("uvc_cfg usb {camera} set auto_interval {seconds}"), 1, 0x10, payload, 5)
+}
+
+pub fn uvc_auto_control(camera: u8, enable: bool, id: u32) -> Cmd {
+    let action = if enable { "auto_enable" } else { "auto_disable" };
+    let mut payload = vec![1, camera, 0, if enable { 4 } else { 5 }];
+    payload.extend_from_slice(&id.to_le_bytes());
+    cmd(format!("uvc_ctl usb {camera} {action} {id}"), 1, 0x11, payload, 5)
 }
 
 pub fn uvc_video(camera: u8, seconds: Option<u8>, id: u32) -> Cmd {
@@ -1233,6 +1261,28 @@ pub fn dec_exp_text(p: &[u8]) -> Option<(u8, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_tc_checks_enumerated_fields_before_transmitting() {
+        assert!(sys_info().native_tc_valid());
+        for selector in 0..=255 {
+            assert_eq!(cmd("", 1, 0, vec![selector], 1).native_tc_valid(), selector == 1);
+        }
+        for (addr, last) in [(4, 3), (6, 4)] {
+            for selector in 0..=255 {
+                assert_eq!(cmd("", 1, addr, vec![selector], 1).native_tc_valid(), selector <= last);
+            }
+        }
+        for kind in [0, 1, 2, 3, 255] {
+            for chunk in [0u16, 1, 257, 32768, 32769, 65535] {
+                let mut payload = vec![kind, 0xff, 0xff, 0xff, 0xff];
+                assert_eq!(cmd("", 3, 4, payload.clone(), 1).native_tc_valid(), kind <= 2);
+                payload.extend_from_slice(&chunk.to_le_bytes());
+                assert_eq!(cmd("", 3, 1, payload, 1).native_tc_valid(),
+                    kind <= 2 && (1..=32768).contains(&chunk));
+            }
+        }
+    }
 
     #[test]
     fn motor_limits_use_only_valid_optical_channels() {

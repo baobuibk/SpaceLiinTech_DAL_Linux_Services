@@ -77,6 +77,8 @@ OBC and EXP tabs have several pages, switched with `<` / `>` (or `,` / `.`). The
 | PDU | Mode, flags, VOUT/+12/+5_TRANS/+5 rails, faults, events; VOUT/TRANS enable, setpoint, fault clear, PDU reset |
 | LOG | Every command, refusal and fault, newest last |
 
+On RS-422, **SYSTEM → Run self-test** sends sys_info with one byte (01). **Result CSV [Data transfer]** opens the file page. After completion, list files, choose HK, select the index showing ST_MMDDHHMMSS.csv, then download. The local console also supports Read status.
+
 Capture JPEG and USB self-test produce one encrypted 7z archive per shot. In SCI1,
 download the archive and open it with 7-Zip using the shared password `slt_dal`.
 The enclosed JPEG retains the archive stem and EXIF capture metadata.
@@ -139,6 +141,10 @@ In SYSTEM → Overview → Housekeeping Control, select **Mode** with ↑/↓ an
   and writes one line to LOG. The raw TC/TM of each command is in the CFG command history. Use it to test commands
   without the flight log scrolling. Control actions (rails, pumps, motors) are still sent when you press them.
 * Start in MANUAL with `daltui --manual`. In SIM there is no link, so UPDATE only prints a note.
+
+In **CFG → Configuration**, **HK0 interval** controls OBC CSV logging and **HK1 interval** controls EXP CSV logging. Select a row, press Enter, type whole seconds (1–4294967295) and press Enter to apply. R reads both intervals. Live values come from the OBC reply. The FSW default is 60 seconds per file at each service start. The separate Poll interval controls DALTUI reads.
+
+In OBC → Camera → USB cameras, select the camera, edit Auto Capture Interval (s), then press Auto Capture to enable it. If it shows [READ], press Enter to read the current enabled flags first. The first JPEG is due after one interval. Disable stops future shots. Busy slots are skipped. FSW schedules the captures while DALTUI is disconnected. After an FSW restart, set the interval and enable the schedule again.
 
 ## Talking to the flight software
 
@@ -504,8 +510,7 @@ Requests are polled to DONE/terminal error; queued is never physical completion.
 The status shows signed µL/min, °C, validity, desired/applied enable, MCU mode,
 product/error and sample-matched air/high-flow/smoothing flags. Periodic data
 comes from cached `exp_csp_snapshot 2`; CLI details are read on request, with no
-extra acquisition task. FSW logs both channels to `logs/hk/HK2_YYYYMMDD.csv`
-every 5 s. Update OBC FSW and DALTUI together. The current EXP Flow Service CLI
+extra acquisition task. Flow samples are available live in the EXP panel. Update OBC FSW and DALTUI together. The current EXP Flow Service CLI
 is required; some older firmware documentation incorrectly labels channels 1/2.
 See `dal_obc_fsw/docs/exp-flow-sensors.md` for the complete workflow.
 

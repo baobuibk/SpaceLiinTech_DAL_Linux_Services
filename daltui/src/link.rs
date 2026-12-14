@@ -331,7 +331,9 @@ impl Rs422 {
         let mut rx = Vec::new();
         let deadline = t0 + cmd.timeout;
         let mut b = [0u8; 4096];
-        while Instant::now() < deadline {
+        // Once START is received in time, the package has its own 2000 ms
+        // budget, even if the command's wait for a reply is about to expire.
+        while dec.busy() || Instant::now() < deadline {
             let read = port.read(&mut b);
             let now = Instant::now();
             if dec.busy() && now.duration_since(frame_start) >= Duration::from_millis(proto::PACKAGE_TIMEOUT_MS) {
@@ -347,6 +349,9 @@ impl Rs422 {
                         if !dec.busy() {
                             rx.clear();
                             if x != proto::START { continue; }
+                            if now >= deadline {
+                                return Err(format!("no reply within {} s", cmd.timeout.as_secs()));
+                            }
                             frame_start = now;
                         }
                         rx.push(x);
@@ -668,6 +673,27 @@ mod platform_tests {
         }
         server.join().unwrap();
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timely_start_can_finish_after_command_wait() {
+        let (client, mut peer) = UnixStream::pair().unwrap();
+        client.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let server = thread::spawn(move || {
+            let mut request = [0; 7];
+            peer.read_exact(&mut request).unwrap();
+            let reply = proto::encode_tc(0, 0, &42u32.to_le_bytes());
+            peer.write_all(&reply[..1]).unwrap();
+            thread::sleep(Duration::from_millis(650));
+            peer.write_all(&reply[1..]).unwrap();
+        });
+        let mut link = Rs422::new("", 921600);
+        link.port = Some(Port::Sock(client));
+        let mut cmd = proto::ping();
+        cmd.timeout = Duration::from_millis(350);
+        assert_eq!(link.exec(&cmd).unwrap().payload, 42u32.to_le_bytes());
+        server.join().unwrap();
     }
 
     #[cfg(unix)]

@@ -57,7 +57,7 @@ Lengths below are **payload bytes**, excluding the five-byte header and two-byte
 | 03/04 | dat_del | 5 | 12 | Type U8, index U32; three U32 counts |
 | 03/05 | dat_mrk | 1 | 4 | Mark U8; uptime ACK |
 | 04/00 | tm_get | 0 | 57 | [Fixed telemetry layout](icd-v1p2-console-mapping.md#tm_get-0400-native-v12) |
-| 04/01 | tm_cfg | 0 / 8 | 8 | Unavailable — no OBC handler |
+| 04/01 | tm_cfg | 0 / 8 | 8 | [HK0 and HK1 log intervals](native-v12.md), two little-endian U32 values in seconds |
 
 The remaining unavailable commands return `ERR 03`; they do not return fabricated configuration, status or success ACKs. Hardware support for these commands is still a separate TODO.
 
@@ -107,6 +107,8 @@ TC is one U8 selector, exactly as the PDF: 0 all, 1 temperature, 2 BME, 3 IMU, 4
 The values come from existing OBC/EXP/PDU snapshots. No new camera capture is triggered. Unavailable or expired cache channels have clear mask bits and invalid sentinels.
 
 ## Camera configuration and status
+
+The [periodic JPEG schedule](native-v12.md#periodic-usb-jpeg-capture) assigns USB config action 2, control actions 4/5 and the low four bits of status byte 2.
 
 All three camera families use the common order **family → camera/board → sensor → action**. The PDF lengths are 0/32 → 32 for configuration, 8 → uptime ACK for control, and 0 → 6 for status. The empty configuration GET reads USB 1. A single MIPI capture selects the route and captures. For IR, initialization and capture have separate completion states, and the collector confirms when the image reaches OBC storage. See [configuration fields](icd1.2.md#cmd-01-10-payload), [control examples](icd1.2.md#cmd-01-11-payload) and [status fields](icd1.2.md#cmd-01-12-payload).
 

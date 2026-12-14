@@ -9,6 +9,7 @@
 #include "services/mipi_job.h"
 #include "services/ir_camera.h"
 #include "services/tm_payload.h"
+#include "hk_csv.h"
 #include "services/obc_hk_wire.h"
 #include "services/exp_uart_service.h"
 #include "services/gui_state.h"
@@ -282,7 +283,7 @@ static void sys_info_sd_usage(uint8_t *payload)
 
 static void handle_sys_info(const bee_dal_tc_frame_t *f)
 {
-    if (f->length == 1 && (f->payload[0] == 1 || f->payload[0] == 2)) {
+    if (f->length == 1 && (f->payload[0] == 1 || (g_local_reply && f->payload[0] == 2))) {
         uint8_t summary[SYS_INFO_PAYLOAD_SIZE];
         self_test_request(f->payload[0] == 1, summary);
         send_ack(f, summary, sizeof(summary));
@@ -1330,6 +1331,16 @@ static void handle_uvc_cfg(const bee_dal_tc_frame_t *f)
         send_err(BEE_DAL_ERR_TC_INVALID); return;
     }
     const uint8_t *p = f->payload;
+    if (f->length == 32 && p[0] == 1 && p[3] == 2) {
+        size_t offset = 4;
+        uint32_t seconds = bee_dal_get_u32(p, &offset);
+        if (p[2] || memcmp(p + 8, (uint8_t[24]){0}, 24) || uvc_auto_configure(p[1], seconds)) {
+            send_err(BEE_DAL_ERR_TC_INVALID);
+            return;
+        }
+        send_ack(f, p, 32);
+        return;
+    }
     if (f->length && p[0] == 2) {
         size_t off = 4;
         uint32_t id = bee_dal_get_u32(p,&off);
@@ -1417,6 +1428,10 @@ static void handle_uvc_ctl(const bee_dal_tc_frame_t *f)
         rc = uvc_capture_queue(p[1], id, p[2]);
     else if (p[0]==1 && p[3]==3 && !p[2])
         rc = uvc_record_stop(p[1], id);
+    else if (p[0] == 1 && (p[3] == 4 || p[3] == 5)) {
+        if (p[1] < 1 || p[1] > 4 || p[2] || !id) { send_err(BEE_DAL_ERR_TC_INVALID); return; }
+        rc = uvc_auto_control(p[1], p[3] == 4);
+    }
     else if (p[0]==2 && p[3]==1)
         rc = mipi_job_request(1,p[1],p[2],id);
     else if (p[0]==3 && !p[2])
@@ -1430,14 +1445,14 @@ static void handle_uvc_stat(const bee_dal_tc_frame_t *f)
 {
     if (f->length) { send_err(BEE_DAL_ERR_TC_INVALID); return; }
     uint8_t summary[6];
-    uvc_capture_summary(summary);
+    uint8_t auto_mask = uvc_capture_summary(summary);
     uint16_t mipi = mipi_job_summary();
     /* USB: one nibble per camera; 4 capture failure, 5 missing output. */
     for (unsigned i=0;i<4;++i) {
         unsigned shift=(i%2)*4;
         if (((summary[2+i/2]>>shift)&15)==2 && ((summary[i/2]>>shift)&15)==4) summary[i/2] |= 1u<<shift;
     }
-    summary[2]=(uint8_t)mipi;
+    summary[2]=(uint8_t)mipi | auto_mask;
     summary[3]=(uint8_t)(mipi>>8);
     ir_camera_summary(summary + 4);
     send_ack(f, summary, sizeof(summary));
@@ -1610,9 +1625,9 @@ static void handle_dat_sel(const bee_dal_tc_frame_t *f)
     if (data_type > BEE_DAL_DATA_TYPE_SCI2) { send_err(BEE_DAL_ERR_TC_INVALID); return; }
 
     if (chunk_size == 0 || chunk_size > BEE_DAL_MAX_CHUNK) {
-        fprintf(stderr, "[BEE-DAL] dat_sel: chunk_size=%u exceeds current max %u\n",
+        fprintf(stderr, "[BEE-DAL] dat_sel: chunk_size=%u outside 1..%u\n",
                 chunk_size, (unsigned)BEE_DAL_MAX_CHUNK);
-        send_err(BEE_DAL_ERR_DATA);
+        send_err(BEE_DAL_ERR_TC_INVALID);
         return;
     }
 
@@ -1728,6 +1743,29 @@ static void handle_dat_mark(const bee_dal_tc_frame_t *f)
 }
 
 /* ICD v1.2 TYPE 04/00: 57-byte payload, 64-byte TM, CRC at offset 62. */
+static void handle_tm_cfg(const bee_dal_tc_frame_t *f)
+{
+    uint32_t obc = 0, exp = 0, applied[2];
+    size_t offset = 0;
+    if (f->length == 8) {
+        obc = bee_dal_get_u32(f->payload, &offset);
+        exp = bee_dal_get_u32(f->payload, &offset);
+        if (!obc && !exp) {
+            send_err(BEE_DAL_ERR_TC_INVALID);
+            return;
+        }
+    } else if (f->length != 0) {
+        send_err(BEE_DAL_ERR_TC_INVALID);
+        return;
+    }
+    hk_log_configure(obc, exp, applied);
+    uint8_t reply[8];
+    offset = 0;
+    bee_dal_put_u32(reply, &offset, applied[0]);
+    bee_dal_put_u32(reply, &offset, applied[1]);
+    send_ack(f, reply, sizeof(reply));
+}
+
 static void handle_tm_get(const bee_dal_tc_frame_t *f)
 {
     if(f->length!=0) {send_err(BEE_DAL_ERR_TC_INVALID);return;}
@@ -1875,7 +1913,7 @@ static void dispatch(const bee_dal_tc_frame_t *f)
     case BEE_DAL_TYPE_TELEMETRY:
         switch (f->addr) {
         case BEE_DAL_TM_GET: handle_tm_get(f); return;
-        case BEE_DAL_TM_CFG: send_err(BEE_DAL_ERR_UNKNOWN); return; 
+        case BEE_DAL_TM_CFG: handle_tm_cfg(f); return;
         default: break;
         }
         break;

@@ -106,7 +106,7 @@ empty), little-endian fields, 32768-byte payload cap, `0xFE` debug ACK, 41-byte
 | --- | --- |
 | `01/07`–`01/0F`, `01/1F`–`01/FF` | `FF/03` |
 | `02/05`–`02/09`, `02/0D`–`02/FF` | `FF/03` |
-| `04/01` (`tm_cfg`), `05/xx` (SFU) | `FF/03` |
+| `05/xx` (SFU) | `FF/03` |
 | `00/01`–`00/FF`, `03/06`–`03/FF`, `04/03`–`04/FF`, TYPE `06`–`FE`, `FF/02`–`FF/FF` | `FF/00` |
 
 ### 2.3 Console-only (local Unix socket `/run/dal/dal_obc_fsw/console.sock`)
@@ -310,7 +310,7 @@ IDs are stable; "A/B/C" gives the tiers where the case is meaningful.
 | T-TM-03 | snapshot older than 30 s / missing / schema ≠ 1 | A | `FF/01`; recovers within ~1 s after refresh |
 | T-TM-04 | `tm_obc_get` len 1 | A | `FF/00` |
 | T-TM-05 | `tm_get` | A | 29 bytes, field order from `flight-command-register.md`; `FF/01` without snapshot |
-| T-TM-06 | `tm_cfg` (`04/01`) | A | `FF/03` |
+| T-TM-06 | `tm_cfg` (`04/01`) | A | Empty GET and eight-byte SET return both U32 log intervals. Check independent updates, invalid lengths, all-zero SET and defaults. |
 | T-TM-07 | Live data sanity | B | mask has at least the onboard-temp bit, temp in −40…+85 °C, epoch within 60 s of host |
 | T-TM-08 | `hk_service` → RS-422 consistency | B | `tm_obc_get` vs `cat /run/dal/hk_service/obc_data.json` (via `shell`) agree within one sample period |
 

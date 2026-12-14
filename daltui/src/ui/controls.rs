@@ -339,6 +339,10 @@ fn row_value(
                 txt("[ RUN ]", Color::Green),
             ]
         }
+        (Kind::Unsigned, Val::None) if c.id == "obc.auto_interval" => vec![txt("[ SET ]", Color::Green)],
+        (Kind::Toggle, Val::None) if c.id == "obc.auto_capture" => vec![txt("[ READ ]", Color::Yellow)],
+        (Kind::Toggle, Val::Bool(on)) if c.id == "obc.auto_capture" =>
+            vec![txt(if on { "[ENABLED]" } else { "[DISABLED]" }, Color::Green)],
         (Kind::Toggle, Val::None) if c.id == "obc.fpga_power" => vec![txt("[?]", Color::Yellow)],
         (Kind::Toggle, Val::Bool(on)) if c.id == "obc.fpga_power" =>
             vec![txt(if on { "[ON]" } else { "[OFF]" }, Color::Green)],

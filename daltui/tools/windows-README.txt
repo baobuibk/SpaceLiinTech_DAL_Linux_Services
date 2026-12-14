@@ -10,8 +10,13 @@ Enable/initialize, select water/IPA then Set calibration, read cached status/dat
 or Acquire sample. Requests are followed to completion; QUEUED is not DONE.
 Periodic CSP data shows signed uL/min, Celsius, validity and enable metadata.
 Read cached sample for sample-matched air/high-flow/smoothing flags.
-Update matching OBC FSW: it logs flow housekeeping every 5 s to
-logs/hk/HK2_YYYYMMDD.csv. The current EXP Flow Service firmware is required.
+Flow samples are available live in the EXP panel. The current EXP Flow Service firmware is required.
+
+CFG > Configuration: select HK0 interval (OBC) or HK1 interval (EXP), press Enter,
+type the interval in seconds and press Enter to apply. R reads both values.
+The OBC starts with 60 seconds per file.
+
+In OBC > Camera > USB cameras, select the camera, edit Auto Capture Interval (s), then press Auto Capture to enable it. If it shows [READ], press Enter to read the current enabled flags first. The first JPEG is due after one interval. Disable stops future shots. Busy slots are skipped. FSW schedules the captures while DALTUI is disconnected. After an FSW restart, set the interval and enable the schedule again.
 
 Extract this entire ZIP to a writable folder. Open Windows Terminal or PowerShell
 in that folder. Do not run the Linux/Pi binary on Windows.

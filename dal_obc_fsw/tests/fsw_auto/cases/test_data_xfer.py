@@ -155,7 +155,7 @@ class DataTransfer(FswTestCase):
                 self.assertEqual(bdal.crc32(data), meta["crc"])
         for size in (0, 32769, 65535):
             with self.subTest(bad_chunk=size):
-                self.link.txrx(3, SEL, struct.pack("<BIH", 0, big, size)).expect_err(1)
+                self.link.txrx(3, SEL, struct.pack("<BIH", 0, big, size)).expect_err(0)
 
     def test_dat_06_get_requires_a_live_selection(self):
         self.get(0).expect_err(1)                              # nothing selected

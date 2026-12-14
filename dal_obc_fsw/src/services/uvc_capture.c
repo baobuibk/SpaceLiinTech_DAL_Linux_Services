@@ -21,11 +21,47 @@
 
 #define UVC_HISTORY 8
 typedef struct { uint32_t id; uint8_t state, error; } job_state_t;
-typedef struct { uint8_t camera, pwm_duty, seconds; int recorder_fd; uint32_t id; char path[512], directory[512]; } job_arg_t;
+typedef struct { uint8_t camera, pwm_duty, seconds, slot; int recorder_fd; uint32_t id; char path[512], directory[512]; } job_arg_t;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static job_state_t history[4][UVC_HISTORY];
 static unsigned next_slot[4];
 static bool busy;
+/* Monotonic deadlines in nanoseconds. A zero deadline means disabled. */
+static struct { uint32_t seconds; uint64_t deadline; } schedule[4];
+static unsigned first_camera;
+
+static uint64_t monotonic_ns(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000000000ULL + now.tv_nsec;
+}
+
+int uvc_auto_configure(uint8_t camera, uint32_t seconds)
+{
+    if (camera < 1 || camera > 4 || !seconds) return -1;
+    pthread_mutex_lock(&lock);
+    unsigned i = camera - 1;
+    if (schedule[i].seconds != seconds && schedule[i].deadline)
+        schedule[i].deadline = monotonic_ns() + seconds * 1000000000ULL;
+    schedule[i].seconds = seconds;
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
+
+int uvc_auto_control(uint8_t camera, bool enable)
+{
+    if (camera < 1 || camera > 4) return -1;
+    unsigned i = camera - 1;
+    pthread_mutex_lock(&lock);
+    int rc = 0;
+    if (!enable) schedule[i].deadline = 0;
+    else if (!schedule[i].seconds) rc = -1;
+    else if (!schedule[i].deadline)
+        schedule[i].deadline = monotonic_ns() + schedule[i].seconds * 1000000000ULL;
+    pthread_mutex_unlock(&lock);
+    return rc;
+}
 static int video_control = -1;
 static uint8_t video_camera;
 static uint32_t video_id;
@@ -90,6 +126,13 @@ static job_state_t *find_job(uint8_t camera, uint32_t id)
     return NULL;
 }
 
+static bool prepare_job(job_arg_t *job)
+{
+    uint32_t space = (job->seconds ? 16 + 2 * 21 * job->seconds : 16) * DAL_MIB;
+    return dal_camera_directory(space, job->directory, sizeof(job->directory)) == 0 &&
+           profile_pwm(job->camera, &job->pwm_duty) == 0;
+}
+
 static void *capture_worker(void *opaque)
 {
     job_arg_t *job = opaque;
@@ -97,11 +140,12 @@ static void *capture_worker(void *opaque)
     const char *tool = getenv("DAL_USB_CAM_TOOL");
     if (!tool || !*tool) tool = "/home/root/tools/bin/usb_cam";
     pthread_mutex_lock(&lock);
-    job_state_t *entry = find_job(job->camera, job->id);
+    job_state_t *entry = &history[job->camera - 1][job->slot];
     if (entry && !job->seconds) entry->state = 2;
     pthread_mutex_unlock(&lock);
 
-    bool path_ok = capture_path(job->directory, job->camera, job->seconds ? "V.7z" : ".7z", job->path, sizeof(job->path));
+    /* Automatic jobs perform storage/profile I/O here, outside the FSW timer. */
+    bool path_ok = (job->id || prepare_job(job)) && capture_path(job->directory, job->camera, job->seconds ? "V.7z" : ".7z", job->path, sizeof(job->path));
     bool lit = path_ok && job->pwm_duty > 0;
     bool led_ok = !lit || gui_hw_set_led(job->pwm_duty) == 0;
     char seconds[4], control[16];
@@ -155,11 +199,8 @@ static void *capture_worker(void *opaque)
             job->camera, job->id, saved ? "saved" : "failed", job->path,
             status >= 0 && WIFEXITED(status) ? WEXITSTATUS(status) : -1, led_ok && led_off_ok);
     pthread_mutex_lock(&lock);
-    entry = find_job(job->camera, job->id);
-    if (entry) {
-        entry->state = job->seconds ? (saved ? UVC_VIDEO_SAVED : UVC_VIDEO_FAILED) : (saved ? 3 : 4);
-        entry->error = saved ? 0 : ok ? 2 : 1;
-    }
+    entry->state = job->seconds ? (saved ? UVC_VIDEO_SAVED : UVC_VIDEO_FAILED) : (saved ? 3 : 4);
+    entry->error = saved ? 0 : ok ? 2 : 1;
     if (job->seconds) {
         close(video_control);
         video_control = -1;
@@ -170,26 +211,16 @@ static void *capture_worker(void *opaque)
     return NULL;
 }
 
-int uvc_capture_queue(uint8_t camera, uint32_t request_id, uint8_t video_seconds)
+/* Called with lock held. The worker takes ownership on success. */
+static int queue_locked(job_arg_t *job)
 {
-    if (camera < 1 || camera > 4 || !request_id || video_seconds > 60) return -2;
-    job_arg_t *job = calloc(1, sizeof(*job));
-    if (!job) return -1;
-    job->camera = camera; job->id = request_id;
-    job->seconds = video_seconds;
-    if (dal_camera_directory((video_seconds ? 16 + 2 * 21 * video_seconds : 16) * DAL_MIB, job->directory, sizeof(job->directory)) ||
-        profile_pwm(camera, &job->pwm_duty)) {
-        free(job);
-        return -1;
-    }
-    pthread_mutex_lock(&lock);
-    if (busy || find_job(camera, request_id)) {
-        pthread_mutex_unlock(&lock); free(job); return -2;
-    }
+    uint8_t camera = job->camera, video_seconds = job->seconds;
+    uint32_t request_id = job->id;
+    if (busy || (request_id && find_job(camera, request_id))) return -2;
     if (video_seconds) {
         int pair[2];
         if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair)) {
-            pthread_mutex_unlock(&lock); free(job); return -1;
+            return -1;
         }
         video_control = pair[0];
         job->recorder_fd = pair[1];
@@ -197,6 +228,7 @@ int uvc_capture_queue(uint8_t camera, uint32_t request_id, uint8_t video_seconds
         video_id = request_id;
     }
     unsigned slot = next_slot[camera - 1] % UVC_HISTORY;
+    job->slot = slot;
     pthread_t thread;
     if (pthread_create(&thread, NULL, capture_worker, job) != 0) {
         if (video_seconds) {
@@ -204,24 +236,63 @@ int uvc_capture_queue(uint8_t camera, uint32_t request_id, uint8_t video_seconds
             close(job->recorder_fd);
             video_control = -1;
         }
-        pthread_mutex_unlock(&lock); free(job); return -1;
+        return -1;
     }
     history[camera - 1][slot] = (job_state_t){.id = request_id, .state = video_seconds ? UVC_VIDEO_STARTING : 1};
     next_slot[camera - 1]++;
     busy = true;
     pthread_detach(thread);
-    pthread_mutex_unlock(&lock);
     return 0;
 }
 
-void uvc_capture_summary(uint8_t reply[6])
+int uvc_capture_queue(uint8_t camera, uint32_t request_id, uint8_t video_seconds)
+{
+    if (camera < 1 || camera > 4 || !request_id || video_seconds > 60) return -2;
+    job_arg_t *job = calloc(1, sizeof(*job));
+    if (!job) return -1;
+    job->camera = camera;
+    job->id = request_id;
+    job->seconds = video_seconds;
+    int rc = -1;
+    if (prepare_job(job)) {
+        pthread_mutex_lock(&lock);
+        rc = queue_locked(job);
+        pthread_mutex_unlock(&lock);
+    }
+    if (rc) free(job);
+    return rc;
+}
+
+void uvc_auto_tick(void)
+{
+    pthread_mutex_lock(&lock);
+    uint64_t now = monotonic_ns();
+    unsigned start = first_camera;
+    for (unsigned n = 0; n < 4; ++n) {
+        unsigned i = (start + n) % 4;
+        uint64_t due = schedule[i].deadline;
+        if (!due || now < due) continue;
+        uint64_t period = schedule[i].seconds * 1000000000ULL;
+        schedule[i].deadline = now + period - (now - due) % period;
+        if (busy) continue;
+        job_arg_t *job = calloc(1, sizeof(*job));
+        if (!job) continue;
+        job->camera = i + 1; /* ID zero denotes an internal JPEG job. */
+        if (queue_locked(job)) free(job);
+        else first_camera = (i + 1) % 4;
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+uint8_t uvc_capture_summary(uint8_t reply[6])
 {
     uint16_t states = 0, errors = 0, known = 0;
+    uint8_t enabled = 0;
     pthread_mutex_lock(&lock);
     for (unsigned camera = 0; camera < 4; ++camera) {
+        if (schedule[camera].deadline) enabled |= 1u << camera;
         if (!next_slot[camera]) continue;
         job_state_t *entry = &history[camera][(next_slot[camera] - 1) % UVC_HISTORY];
-        if (!entry->id) continue;
         states |= (uint16_t)((entry->state & 15u) << (4 * camera));
         errors |= (uint16_t)((entry->error & 15u) << (4 * camera));
         known |= (uint16_t)(1u << camera);
@@ -230,4 +301,5 @@ void uvc_capture_summary(uint8_t reply[6])
     reply[0] = (uint8_t)states; reply[1] = (uint8_t)(states >> 8);
     reply[2] = (uint8_t)errors; reply[3] = (uint8_t)(errors >> 8);
     reply[4] = (uint8_t)known; reply[5] = (uint8_t)(known >> 8);
+    return enabled;
 }

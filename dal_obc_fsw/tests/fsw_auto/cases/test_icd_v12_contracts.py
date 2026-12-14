@@ -6,6 +6,7 @@ extension addresses. No clock-setting requests or production files are used.
 import json
 import struct
 import time
+import zlib
 from unittest.mock import patch
 
 from fsw_auto.fake_exp import ExpModel
@@ -24,6 +25,11 @@ class IcdV12Contracts(FswTestCase):
         self.exp_responder.__init__()
         self.exp_responder.power.update(exp12v=True, sln_hd=True, motor=True)
         self.exp_responder.extra['dose_stop'] = 'OK dose stop requested; query dose_status'
+
+    def local_self_test_status(self):
+        reply = json.loads(self.fsw.console.run("--json", "sys_info", "self_test", "status"))
+        self.assertTrue(reply["ok"], reply)
+        return bytes.fromhex(reply["payload_hex"])
 
     def ack_uptime(self, ty, addr, payload):
         before = struct.unpack('<I', self.link.txrx(0, 0).expect_ack(0, 0, 4))[0]
@@ -57,7 +63,8 @@ class IcdV12Contracts(FswTestCase):
                                         "sensor_status": [2, 2, 2, 4, 2, 2, 2, 2], "ntc_c": [-0.25, 0, 17.75, 99]}))
         self.fsw.write_snapshot()
         time.sleep(1.1)  # allow the one-second HK reader to consume the fresh fixture
-        idle = self.link.txrx(1, 0, bytes([2])).expect_ack(1, 0, 96)
+        self.link.txrx(1, 0, bytes([2])).expect_err(0)
+        idle = self.local_self_test_status()
         self.assertEqual(idle[:2], bytes([2, 0]))
         p = self.link.txrx(1, 0, b'\x01').expect_ack(1, 0, 96)
         self.assertEqual(p[:2], bytes([2, 1]))
@@ -65,7 +72,7 @@ class IcdV12Contracts(FswTestCase):
         deadline = time.monotonic() + 35
         while p[1] == 1 and time.monotonic() < deadline:
             time.sleep(0.1)
-            p = self.link.txrx(1, 0, bytes([2])).expect_ack(1, 0, 96)
+            p = self.local_self_test_status()
             self.assertEqual(p[4:8], run_id)
         self.assertIn(p[1], (2, 3, 4))
         self.assertEqual(p[68], 2)
@@ -155,10 +162,14 @@ class IcdV12Contracts(FswTestCase):
                 self.assertEqual(data, (self.fsw.data_dir / image).read_bytes())
         self.assertEqual(found, images)
         for index in range(hk):
-            meta = self.link.txrx(3, 1, struct.pack("<BIH", 0, index, 4096)).expect_ack(3, 1, 41)
+            meta = self.link.txrx(3, 1, struct.pack("<BIH", 0, index, 128)).expect_ack(3, 1, 41)
             if meta[9:29].split(bytes(1))[0] == name.encode():
-                data = self.link.txrx(3, 2, bytes(4)).expect_ack(3, 2)
+                size, crc, count = struct.unpack_from("<III", meta, 29)
+                data = b"".join(self.link.txrx(3, 2, struct.pack("<I", chunk)).expect_ack(3, 2)
+                                for chunk in range(count))
+                self.assertEqual((len(data), zlib.crc32(data)), (size, crc))
                 self.assertEqual(data, (self.fsw.data_dir / name).read_bytes())
+                self.link.txrx(3, 3).expect_ack(3, 3, 4)
                 break
         else:
             self.fail("report absent from HK catalog")
@@ -173,14 +184,14 @@ class IcdV12Contracts(FswTestCase):
         self.assertEqual(self.fsw.pdu.setpoint, 12000)
 
     def test_system_power_supply_all_rails(self):
-        before = self.link.txrx(1, 0, bytes([2])).expect_ack(1, 0, 96)
+        before = self.local_self_test_status()
         self.link.txrx(1, 2, struct.pack('<H6x', 9000)).expect_ack(1, 2, 8)
         self.exp_responder.power.update(exp12v=False, sln_hd=False, motor=False)
         reply = self.link.txrx(1, 3, bytes.fromhex("ff 3f")).expect_ack(1, 3, 2)
         self.assertEqual(reply, bytes.fromhex("ff ff"))
         self.assertEqual(self.fsw.pdu.setpoint, 9000)
         self.assertTrue(all(self.exp_responder.power.values()))
-        idle = self.link.txrx(1, 0, bytes([2])).expect_ack(1, 0, 96)
+        idle = self.local_self_test_status()
         self.assertEqual(idle, before)
 
     def test_system_power_supply_unset_vout(self):

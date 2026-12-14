@@ -3,11 +3,13 @@
 use super::*;
 use crate::link::Mode;
 
-pub const ROWS: [&str; 6] = [
+pub const ROWS: [&str; 8] = [
     "Data source",
     "Console socket",
     "RS-422 target",
     "Poll interval",
+    "HK0 interval",
+    "HK1 interval",
     "Reconnect",
     "Clear history",
 ];
@@ -22,7 +24,7 @@ pub fn draw(f: &mut Frame, st: &State, area: Rect) {
     ])
     .split(area);
     let left = Layout::vertical([
-        Constraint::Length(11),
+        Constraint::Length(13),
         Constraint::Length(8),
         Constraint::Min(3),
     ])
@@ -85,6 +87,19 @@ fn draw_config(f: &mut Frame, st: &State, area: Rect) {
                 },
                 Color::Green,
             )],
+            4 | 5 => {
+                let value = if let Some(buf) = st.cfg_edit.as_ref().filter(|_| sel) {
+                    match l.hk_intervals {
+                        Some(v) => format!("{buf}_ s (current {} s)", v[i - 4]),
+                        None => format!("{buf}_ s"),
+                    }
+                } else if let Some(intervals) = l.hk_intervals {
+                    format!("{} s [ EDIT ]", intervals[i - 4])
+                } else {
+                    "— [ EDIT ]".into()
+                };
+                vec![txt(value, Color::Green)]
+            }
             _ => vec![txt("press Enter", Color::DarkGray)],
         };
         let mark = if sel {
@@ -114,7 +129,8 @@ fn draw_config(f: &mut Frame, st: &State, area: Rect) {
         1 => "Enter to edit. Unix socket of the flight console (root only).",
         2 => "Enter to edit. rs422.sock (DAL_OBC_RS422_SOCKET) or a serial device, e.g. /dev/ttyUSB0.",
         3 => "Enter: edit 0.5–10 s. A new round starts only when the previous one is complete.",
-        4 => "Closes the socket and opens it again (the flight RS-422 socket serves one client).",
+        4 | 5 => "Seconds. Enter: edit/save. Ctrl+U: clear. R: read.",
+        6 => "Closes the socket and opens it again (the flight RS-422 socket serves one client).",
         _ => "Empties the history list below.",
     };
     lines.push(Line::from(txt(format!(" {hint}"), Color::DarkGray)));

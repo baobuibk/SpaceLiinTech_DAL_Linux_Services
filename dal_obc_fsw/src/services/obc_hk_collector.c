@@ -66,7 +66,7 @@ static void *collect(void *unused)
     const char *csv_dir = dal_data_root();
     const char *run_dir = setting("DAL_OBC_HK_RUN_DIR", "/run/dal/dal_obc_fsw");
     if (hk_fs_init(&fs, run_dir) < 0) return NULL;
-    hk_csv_init(&csv, csv_dir, "HK0", 60);
+    hk_csv_init(&csv, csv_dir, "HK0", HK_DEFAULT_INTERVAL_S);
     const long count = boot_count();
     while (true) {
         pthread_mutex_lock(&lock);
@@ -103,6 +103,7 @@ static void *collect(void *unused)
             valid[0], valid[1], volt[0], volt[1], volt[2], volt[3],
             volt[4], volt[5], volt[6], volt[7], curr[0], curr[1], curr[2],
             curr[3], curr[4], curr[5], curr[6], curr[7]);
+        csv.min_interval_s = hk_log_interval(HK_LOG_OBC);
         hk_csv_append(&csv, OBC_CSV_HEADER, now, row);
         hk_fs_write_status(&fs, "obc", 1);
         hk_fs_write_obc_json(&fs, now, &temp, &bme, valid, now, volt, curr, count);
@@ -110,7 +111,8 @@ static void *collect(void *unused)
         pthread_mutex_lock(&lock);
         struct timespec next;
         clock_gettime(CLOCK_MONOTONIC, &next);
-        next.tv_sec += 5;
+        uint32_t remaining = hk_csv_seconds_remaining(&csv, time(NULL));
+        next.tv_sec += remaining == 0 ? 1 : remaining < 5 ? remaining : 5;
         while (running && pthread_cond_timedwait(&wake, &lock, &next) == 0) {}
         pthread_mutex_unlock(&lock);
     }

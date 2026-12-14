@@ -68,7 +68,8 @@ pub fn draw(f: &mut Frame, st: &State, area: Rect) {
     let [test_status, test_control] = system_columns(split[2]);
     self_test_status(f, st, test_status);
     framed_panel(f, test_control, "Self-test Control", control_color(matches!(st.home_sel, 3 | 4)),
-        vec![system_button(st, 3, "Run self-test [RUN]"), system_button(st, 4, "Read status [RUN]")]);
+        vec![system_button(st, 3, "Run self-test [RUN]"), system_button(st, 4,
+            if live.mode == crate::link::Mode::Rs422 { "Result CSV [Data transfer]" } else { "Read status [RUN]" })]);
     let area = split[3];
     let rects = if area.width >= 96 {
         system_thirds(area)

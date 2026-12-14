@@ -59,6 +59,7 @@ pub struct Live {
     pub power_supply_note: String,
     pub self_test_note: String,
     pub self_test_poll: Option<f64>,
+    pub hk_intervals: Option<[u32; 2]>,
     pub poll_every: f64,
     pub poll_clock: f64,
     /// Housekeeping update: periodic (true) or only when the operator asks (false).
@@ -80,6 +81,8 @@ pub struct Live {
     /// MJPG size confirmed for each camera on the current connection.
     pub usb_resolution: [Option<usize>; 4],
     pub usb_fps: [Option<usize>; 4],
+    pub auto_intervals: [Option<u32>; 4],
+    pub auto_mask: Option<u8>,
     /// Pending USB capture request per camera: (request id, sent at).
     pub uvc: [Option<(u32, f64)>; 4],
     pub next_req: u32,
@@ -113,6 +116,7 @@ pub enum Act {
     Bool(bool),
     Num(i32),
     Epoch(u32),
+    Interval(u32),
     Run,
 }
 
@@ -132,6 +136,7 @@ impl Live {
             power_supply_note: String::new(),
             self_test_note: String::new(),
             self_test_poll: None,
+            hk_intervals: None,
             poll_every: 2.0,
             poll_clock: 0.0,
             auto: true,
@@ -149,6 +154,8 @@ impl Live {
             err_count: 0,
             usb_resolution: [None; 4],
             usb_fps: [None; 4],
+            auto_intervals: [None; 4],
+            auto_mask: None,
             uvc: [None; 4],
             next_req: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .map_or(1, |d| (d.subsec_nanos() ^ std::process::id()) & 0x00ff_ffff),
@@ -185,6 +192,7 @@ impl Live {
         self.buffer_probe_at = 0.0;
         self.link = None;
         self.mode = mode;
+        self.hk_intervals = (mode == Mode::Sim).then_some([60, 60]);
         self.self_test_summary = None;
         self.power_supply_pending = false;
         self.power_supply_note.clear();
@@ -201,6 +209,8 @@ impl Live {
         self.power_owner_check = None;
         self.usb_resolution = [None; 4];
         self.usb_fps = [None; 4];
+        self.auto_intervals = [None; 4];
+        self.auto_mask = (mode == Mode::Sim).then_some(0);
         self.uvc = [None; 4];
         self.cam_wait = [None; 2];
         self.cam_download_wait = [None; 2];
@@ -412,7 +422,7 @@ impl Sim {
                 camera.buffer_enabled = None;
             }
         }
-        if self.live.pending == 0 && self.live.self_test_poll.is_some_and(|at| self.t >= at) {
+        if self.live.mode == Mode::Console && self.live.pending == 0 && self.live.self_test_poll.is_some_and(|at| self.t >= at) {
             self.live.self_test_poll = None;
             self.live.send(proto::self_test(false), Why::Action("system.self_test_status".into()));
         }
@@ -697,7 +707,7 @@ impl Sim {
                 // Re-read what the action may have changed.
                 if !matches!(
                     id,
-                    "obc.video_record" | "obc.video_stop" | "obc.led_pwm" | "obc.usb_params_set" | "obc.usb_resolution" | "obc.usb_fps"
+                    "obc.auto_capture" | "obc.auto_interval" | "obc.video_record" | "obc.video_stop" | "obc.led_pwm" | "obc.usb_params_set" | "obc.usb_resolution" | "obc.usb_fps"
                         | "obc.reboot" | "pdu.reset"
                         | "obc.mipi_capture"
                         | "exp.reset"
@@ -1039,6 +1049,17 @@ fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
                 s.obc.mipi_sensor[board] as u8, s.live.next_req))
         }
         "obc.mipi_power" => one(proto::pwr_en(Board::Obc, 6 + s.obc.mipi_sel, on, false)),
+        "obc.auto_interval" => {
+            let Act::Interval(seconds) = act else { return Err("Enter an interval in seconds".into()); };
+            if *seconds == 0 { return Err("Interval must be at least one second".into()); }
+            Ok(vec![proto::uvc_auto_interval(s.obc.usb_sel as u8 + 1, *seconds), proto::uvc_stat()])
+        }
+        "obc.auto_capture" => {
+            let Act::Bool(enable) = act else { return one(proto::uvc_stat()); };
+            s.live.next_req = s.live.next_req.wrapping_add(1).max(1);
+            Ok(vec![proto::uvc_auto_control(s.obc.usb_sel as u8 + 1, *enable, s.live.next_req),
+                    proto::uvc_stat()])
+        }
         "obc.usb_resolution" => {
             let size = match act {
                 Act::Num(index) => crate::controls::USB_RESOLUTIONS.get(*index as usize),
@@ -2409,9 +2430,36 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             format!("{what}: unexpected payload ({} bytes)", p.len()),
         )
     };
+    if (cmd.ty, cmd.addr) == (4, 1) {
+        if !r.ok || r.ack != 4 || r.code != 1 || p.len() != 8 {
+            return bad("tm_cfg");
+        }
+        let applied = [u32::from_le_bytes(p[..4].try_into().unwrap()),
+                       u32::from_le_bytes(p[4..].try_into().unwrap())];
+        if applied.contains(&0) {
+            return (Level::Err, "tm_cfg returned a zero interval".into());
+        }
+        s.live.hk_intervals = Some(applied);
+        if cmd.payload.len() == 8 && applied.iter().enumerate().any(|(i, &actual)| {
+            let requested = u32::from_le_bytes(cmd.payload[i * 4..i * 4 + 4].try_into().unwrap());
+            requested != 0 && actual != requested
+        }) {
+            return (Level::Err, "tm_cfg interval readback differs from request".into());
+        }
+        return (Level::Ok, format!("HK0 {} s, HK1 {} s", applied[0], applied[1]));
+    }
     if cmd.ty == 1 && (0x20..=0x23).contains(&cmd.addr) {
         if !r.ok || r.ack != 1 || r.code != cmd.addr {return (Level::Err, "Unexpected LEV reply".into());}
         return match s.lev.reply(cmd,p,s.t) { Ok(msg) => (Level::Ok,msg), Err(msg) => (Level::Err,msg) };
+    }
+    if (cmd.ty, cmd.addr) == (1, 0x10) && cmd.payload.get(0..4).is_some_and(|h|
+        h[0] == 1 && (1..=4).contains(&h[1]) && h[3] == 2) {
+        if !r.ok || r.ack != 1 || r.code != 0x10 || p.len() != 32 || *p != cmd.payload {
+            return bad("USB auto interval readback");
+        }
+        let seconds = u32::from_le_bytes(p[4..8].try_into().unwrap());
+        s.live.auto_intervals[usize::from(p[1] - 1)] = Some(seconds);
+        return (Level::Ok, format!("USB {} auto interval {seconds} s", p[1]));
     }
     let is_resolution_set = (cmd.ty, cmd.addr) == (1, 0x10)
         && cmd.payload.first() == Some(&1)
@@ -2538,6 +2586,12 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             if p.len() != 96 || p[0] != 2 || p[1] > 4 || p[2] > 3 || p[68] > 3 {
                 s.live.self_test_note = "Unsupported self-test reply".into();
                 return bad("self-test");
+            }
+            if s.live.mode == Mode::Rs422 {
+                s.live.self_test_note = "Self-test accepted. Download ST_*.csv from HK when ready.".into();
+                s.live.self_test_summary = None;
+                s.live.self_test_poll = None;
+                return (Level::Info, "Self-test accepted".into());
             }
             s.live.self_test_note.clear();
             s.live.self_test_summary = p.as_slice().try_into().ok();
@@ -3134,6 +3188,8 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                     }
                 }
                 [1, _, 0, 3, ..] => "stop request accepted",
+                [1, _, 0, 4, ..] => "auto capture enabled",
+                [1, _, 0, 5, ..] => "auto capture disabled",
                 _ => "capture accepted",
             };
             (Level::Ok, message.into())
@@ -3141,10 +3197,10 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
         (1, 0x12) => {
             if p.len() != 6 { return bad("uvc_stat"); }
             let states = u16::from_le_bytes([p[0], p[1]]);
-            let mipi = u16::from_le_bytes([p[2], p[3]]);
+            s.live.auto_mask = Some(p[2] & 15);
+            let mipi = u16::from_le_bytes([p[2] & 0xf0, p[3]]);
             for cam in 0..4 {
                 let phase = (states >> (4 * cam)) & 15;
-                if s.live.uvc[cam].is_none() && !(6..=10).contains(&phase) { continue; }
                 let shot = &mut s.obc.usb_shot[cam];
                 match phase {
                     6..=8 => {
@@ -3996,7 +4052,11 @@ pub fn apply(s: &mut Sim, d: Done) {
     }
     if (cmd.ty,cmd.addr)==(1,0) && !cmd.payload.is_empty() &&
         !d.result.as_ref().is_ok_and(|r| r.ok && !r.is_err()) {
-        s.live.self_test_note = "Reply unavailable; use Read status".into();
+        s.live.self_test_note = if s.live.mode == Mode::Rs422 {
+            "Start unconfirmed. Check HK for ST_*.csv."
+        } else {
+            "Reply unavailable; use Read status"
+        }.into();
         s.live.self_test_poll = None;
     }
     if (cmd.ty, cmd.addr) == (1, 0x15) {
@@ -4014,12 +4074,25 @@ pub fn apply(s: &mut Sim, d: Done) {
         // An invalid or missing reply must clear the previous reading too.
         s.exp.camera[usize::from(cmd.payload[1]-1)].profile_sample=None;
     }
+    if (cmd.ty, cmd.addr) == (1, 0x10) && cmd.payload.first() == Some(&1) && cmd.payload.get(3) == Some(&2) {
+        if let Some(camera @ 1..=4) = cmd.payload.get(1).copied() {
+            s.live.auto_intervals[usize::from(camera - 1)] = None;
+        }
+    }
+    if (cmd.ty, cmd.addr) == (1, 0x12) ||
+        ((cmd.ty, cmd.addr) == (1, 0x11) && cmd.payload.first() == Some(&1) && matches!(cmd.payload.get(3), Some(4 | 5))) {
+        s.live.auto_mask = None;
+    }
+    // A timeout can follow an applied SET. Only a validated reply restores the values.
+    if (cmd.ty, cmd.addr) == (4, 1) {
+        s.live.hk_intervals = None;
+    }
     let why = match &d.why {
         Why::Poll => "poll".to_string(),
         Why::Refresh => "refresh".to_string(),
         Why::Action(id) => id.clone(),
     };
-    if (cmd.ty, cmd.addr) == (1, 0x11) && cmd.payload.first() == Some(&1) && cmd.payload.get(3) != Some(&3) {
+    if (cmd.ty, cmd.addr) == (1, 0x11) && cmd.payload.first() == Some(&1) && matches!(cmd.payload.get(3), Some(1 | 2)) {
         let failed = match &d.result {
             Ok(reply) => reply.is_err() || !reply.ok || reply.payload.len() != 4,
             Err(_) => true,

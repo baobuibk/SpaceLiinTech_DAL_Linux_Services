@@ -1,7 +1,6 @@
 """Exercise the CSP worker with a one-shot lite-client stand-in."""
 
 import json
-import csv
 import pathlib
 import time
 
@@ -186,6 +185,11 @@ def main():
             raise AssertionError("CSP worker did not publish schema-6 EXP data")
         assert data["rparam_schema"] == 6 and data["sensor_status"][9] == 2
         deadline = time.monotonic() + 3
+        while not list(fsw.data_dir.glob("HK1_*.csv")) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert list(fsw.data_dir.glob("HK1_*.csv")), "missing EXP housekeeping"
+        assert not list(fsw.data_dir.glob("HK2*.csv")), "unexpected flow CSV"
+        deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
             cached = json.loads(fsw.console.run("--json", "exp_csp_snapshot", "6"))
             body = json.loads(cached["text"])
@@ -301,15 +305,7 @@ def main():
         assert second["valid"] and second["temp_c"] == 20.0, second
         wire_data = json.loads(fsw.link.txrx(2, 15, b"\x02").expect_ack(2, 15))
         assert wire_data["data"]["flow_channels"] == sensor_data["flow_channels"]
-        flow_csvs = list(fsw.data_dir.glob("HK2_*.csv"))
-        assert len(flow_csvs) == 1
-        with flow_csvs[0].open() as stream:
-            rows = list(csv.DictReader(stream))
-        assert rows and abs(float(rows[-1]["flow0_ul_min"]) - 12.34) < 0.001, rows
-        assert rows[-1]["flow1_temp_c"] == "20.000" and rows[-1]["flow1_valid"] == "1", rows
-        assert None not in rows[-1], rows
-        # Signed readings survive CSP, while disabled channels publish null and
-        # record blank numeric cells in HK2 instead of a false zero measurement.
+        # Signed readings survive CSP and disabled channels publish null.
         sensor_file.write_text(ROWS.replace("flow_x100 I32 1234 5678", "flow_x100 I32 -1234 5678"))
         deadline = time.monotonic() + 6
         while time.monotonic() < deadline:
@@ -323,17 +319,14 @@ def main():
         while time.monotonic() < deadline:
             body = json.loads(json.loads(fsw.console.run("--json", "exp_csp_snapshot", "2"))["text"])
             channel = body["data"]["flow_channels"][0]
-            with flow_csvs[0].open() as stream:
-                rows = list(csv.DictReader(stream))
-            if channel["status"] == 5 and rows[-1]["flow0_valid"] == "0":
+            if channel["status"] == 5:
                 break
             time.sleep(0.1)
         assert not channel["valid"] and channel["flow_ul_min"] is None and channel["temp_c"] is None, channel
-        assert rows[-1]["flow0_valid"] == "0" and rows[-1]["flow0_ul_min"] == "" and rows[-1]["flow0_temp_c"] == "", rows
-        assert None not in rows[-1], rows
         sensor_file.write_text(ROWS)
         csvs = list(fsw.data_dir.glob("HK1_*.csv"))
         assert len(csvs) == 1 and "sensor_seq" in csvs[0].read_text()
+        assert not list(fsw.data_dir.glob("HK2*.csv"))
 
         submitted = json.loads(fsw.console.run("--json", "exp_csp_set", "5",
                                               "apply_profile", "128"))

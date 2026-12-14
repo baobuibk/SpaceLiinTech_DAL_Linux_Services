@@ -884,6 +884,13 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
             while ((name=token(&save))) {
                 char *value=token(&save);if (!value) return -1;
                 int bit=-1,offset=0,size=0;uint32_t v=0;
+                if (!strcasecmp(name,"auto_interval")) {
+                    if (mask || number(value,UINT32_MAX,&v) || !v || token(&save)) return -1;
+                    payload[3]=2;
+                    size_t off=4;
+                    bee_dal_put_u32(payload,&off,v);
+                    return 0;
+                }
                 if (!strcasecmp(name,"format")) {
                     if (strcasecmp(value,"MJPG")) return -1;
                     payload[6]=1;bit=0;
@@ -959,6 +966,8 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
             sensor=c; op=2;
         }
         else if (kind==1 && !strcmp(action,"stop")) op=3;
+        else if (kind==1 && !strcmp(action,"auto_enable")) op=4;
+        else if (kind==1 && !strcmp(action,"auto_disable")) op=5;
         else if (kind==3 && !strcmp(action,"init")) op=2;
         else if (kind==3 && !strcmp(action,"buffer_on")) op=3;
         else if (kind==3 && !strcmp(action,"buffer_off")) op=4;
@@ -968,6 +977,17 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         payload[0]=kind; payload[1]=a; payload[2]=sensor; payload[3]=op;
         size_t off=4;
         bee_dal_put_u32(payload,&off,b);
+    }
+    else if (!strcmp(cmd, "tm_cfg")) {
+        char *op = token(&save);
+        *type = 4; *addr = 1;
+        if (op && !strcmp(op, "set")) {
+            if (number(token(&save), UINT32_MAX, &a) || number(token(&save), UINT32_MAX, &b)) return -1;
+            size_t off = 0;
+            bee_dal_put_u32(payload, &off, a);
+            bee_dal_put_u32(payload, &off, b);
+            *length = 8;
+        } else if (op && strcmp(op, "get")) return -1;
     }
     else if (!strcmp(cmd, "tm_get")) { *type = 4; *addr = 0; }
     else if (!strcmp(cmd, "dat_lst")) {
@@ -1109,9 +1129,9 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
             "video_starting","recording","finalizing","video_saved","video_failed"};
         for (unsigned i=0;i<4;++i) {
             unsigned state=(states>>(4*i))&15;
-            append(info,sizeof(info),&used,"%scamera%u known=%u state=%s error=%u",i?"\n":"",
+            append(info,sizeof(info),&used,"%scamera%u known=%u state=%s error=%u auto_capture=%s",i?"\n":"",
                    i+1,state!=0,state<sizeof(names)/sizeof(*names)?names[state]:"invalid",
-                   state==4 || state==10 ? 1 : state==5 ? 2 : 0);
+                   state==4 || state==10 ? 1 : state==5 ? 2 : 0, known & (1u << i) ? "enabled" : "disabled");
         }
         static const char *const ir_states[]={"idle","capturing","captured_on_exp","saved_on_obc","failed","initializing","initialized","unconfirmed"};
         for (unsigned i = 0; i < 2; ++i) {
@@ -1150,6 +1170,11 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
 
     }
 
+    else if (type==1 && addr==0x10 && reply->length==32 && reply->payload[0]==1 && reply->payload[3]==2) {
+        size_t off=4;
+        append(info,sizeof(info),&used,"camera=%u auto_interval=%" PRIu32 " s",
+               reply->payload[1],bee_dal_get_u32(reply->payload,&off));
+    }
     else if (type==1 && addr==0x10 && reply->length==32 && reply->payload[0]==1) {
         const uint8_t *p=reply->payload;
         uint16_t mask=(uint16_t)p[4]|((uint16_t)p[5]<<8);
@@ -1219,6 +1244,12 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
         append(info, sizeof(info), &used, "type=%u index=%" PRIu32 " chunk_size=%" PRIu32
                " name=%s size=%" PRIu32 " crc32=%08" PRIX32 " chunks=%" PRIu32,
                dt, index, chunk, name, size, crc, count);
+    }
+    else if (type == 4 && addr == 1 && reply->length == 8) {
+        size_t off = 0;
+        uint32_t obc = bee_dal_get_u32(reply->payload, &off);
+        uint32_t exp = bee_dal_get_u32(reply->payload, &off);
+        append(info, sizeof(info), &used, "HK0=%" PRIu32 " s HK1=%" PRIu32 " s", obc, exp);
     }
     else if (type == 4 && addr == 0 && reply->length == 57) {
         size_t off = 0;
@@ -1495,8 +1526,9 @@ static void handle_client(int fd)
                            "rba_ctl init|disable|clear_faults|move|move_limits <0|1> <steps> [speed]|goto <0|1> <position> [speed]|jog <0|1> <cw|ccw> [speed]|home <0|1>|stop <0|1|all>|stop_hold <0|1>\n"
                            "uvc_cfg usb <1-4> set format MJPG resolution <width>x<height> (selects the camera mode's frame rate)\n"
                            "uvc_cfg get | uvc_stat (native empty GET)\n"
+                           "uvc_cfg usb <1-4> set auto_interval <seconds> | uvc_ctl usb <1-4> auto_enable|auto_disable <id>\n"
                            "rba_stat [get] (both motors and four optical limits)\n"
-                           "tm_get\n"
+                           "tm_get | tm_cfg get | tm_cfg set <HK0 seconds> <HK1 seconds> (0 preserves one interval)\n"
                            "dat_lst <mark> | dat_sel <type> <index> <chunk_size> | dat_get <chunk>\n"
                            "dat_des | dat_del <type> <index> | dat_mrk <mark>\n"
                            "raw <type> <address> [byte ...]\n"

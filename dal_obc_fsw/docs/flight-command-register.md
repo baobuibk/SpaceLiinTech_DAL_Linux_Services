@@ -52,7 +52,7 @@ For commands whose TM payload is listed as **4-byte uptime ACK**, the complete f
 | Console command | TC TYPE/ADDR | TC payload | Successful TM payload | Notes |
 | --- | --- | --- | --- | --- |
 | `ping` | `00/00` | 0 bytes | U32 uptime seconds (4 bytes) | Communication check. |
-| `sys_info` | `01/00` | 0/1 bytes (01 start, 02 status) | 96-byte identity or peripheral test summary ([payload fields](icd1.2.md#cmd-01-00-payload)) | Uses background PDU Modbus and EXP RPARAM table 0/12 identity caches; OBC versions are local. |
+| `sys_info` | `01/00` | empty GET or 01 to start self-test | 96-byte identity or peripheral test summary ([payload fields](icd1.2.md#cmd-01-00-payload)) | Uses background PDU Modbus and EXP RPARAM table 0/12 identity caches; OBC versions are local. |
 | `sys_rtc_cfg` | `01/01` | 0 bytes | U32 current system epoch (4 bytes) | Reads the Linux system clock; does not modify it. |
 | `sys_rtc_cfg <epoch\|now>` | `01/01` | U32 Unix epoch UTC (4 bytes) | U32 resulting system epoch (4 bytes) | Sets the system clock. `now` uses OBC time in `dal_flight_console`, but PC time in the RS-422 PC client. |
 | `pwr_adj_cfg get` | `01/02` | 0 bytes | Four U16 LE fields (8 bytes): setpoint, measured voltage, measured current, flags | Reads the five-second PDU Modbus cache. [Field layout](icd1.2.md#cmd-01-02-payload). |

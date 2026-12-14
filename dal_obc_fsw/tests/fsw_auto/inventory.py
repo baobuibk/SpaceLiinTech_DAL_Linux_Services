@@ -17,7 +17,7 @@ IMPLEMENTED = {
     (0x02, 0x00): "exp_stat", (0x02, 0x01): "exp_cfg", (0x02, 0x02): "exp_ctl",
     (0x03, 0x00): "dat_lst", (0x03, 0x01): "dat_sel", (0x03, 0x02): "dat_get",
     (0x03, 0x03): "dat_des", (0x03, 0x04): "dat_del", (0x03, 0x05): "dat_mrk",
-    (0x04, 0x00): "tm_get",
+    (0x04, 0x00): "tm_get", (0x04, 0x01): "tm_cfg",
 }
 
 # Console-only names (no TYPE/ADDR of their own).
@@ -37,7 +37,5 @@ def unimplemented_error(type_, addr):
     if type_ == 2 and addr in (7, 8):  # the sweep sends zero bytes; these require 32
         return 0x00
     if type_ in (0x01, 0x02, 0x05):
-        return 0x03
-    if type_ == 0x04 and addr == 0x01:   # tm_cfg is explicitly "unknown"
         return 0x03
     return 0x00                          # falls through to invalid-TC

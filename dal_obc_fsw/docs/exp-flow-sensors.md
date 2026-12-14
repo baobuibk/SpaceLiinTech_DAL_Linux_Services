@@ -67,8 +67,7 @@ successful hardware initialization or measurement.
 ```text
 EXP Flow Service → RPARAM table 2 → FSW CSP worker
                                      ├─ exp_data.json / flow_channels
-                                     ├─ exp_csp_snapshot 2 → DALTUI
-                                     └─ logs/hk/HK2_YYYYMMDD.csv
+                                     └─ native telemetry → DALTUI
 
 DALTUI explicit commands → exp_run → EXP UART CLI → Flow Service request/result
 ```
@@ -79,16 +78,9 @@ FSW adds `flow_channels[2]` to the existing EXP snapshot, with `sensor`, `valid`
 sensor arrays and native `sen_stat`/`tm_get` contracts remain available.
 
 Default snapshot: `/run/dal/dal_obc_fsw/exp_data.json`.
-Default flow log: `/home/bee/data/logs/hk/HK2_YYYYMMDD.csv`, or the corresponding
-`logs/hk` folder beneath `DAL_DATA_DIR`. Both channels are recorded every 5 s,
-with validity, flow, temperature, sequence, age, status, error and desired/applied
-enable fields. Invalid numeric CSV fields are blank. This is periodic snapshot
-logging, not storage of every 100 ms/1000 ms firmware acquisition.
-
-HK2 is separate so an upgrade does not append new columns below an existing HK1
-header. The current day's HK2 file is protected from `dat_del`, like HK0/HK1.
-It belongs to **HK**, and DALTUI file transfer saves it under
-`./data/logs/hk/` with its exact basename. See [file collection](obc-file-collection.md).
+The daily housekeeping CSVs contain OBC (HK0) and EXP (HK1) data, with independent
+intervals set by `tm_cfg` (60 seconds each by default). Older HK2 files can still be downloaded from the
+HK catalog. See [file collection](obc-file-collection.md).
 
 ## Console checks on the OBC
 
@@ -103,7 +95,6 @@ dal_flight_console exp_run flow_init 0
 dal_flight_console exp_run flow_get 0
 dal_flight_console exp_run flow_mode_set 1 ipa
 journalctl -u dal_obc_fsw -n 100 --no-pager
-ls -lt /home/bee/data/logs/hk/HK2_*.csv
 ```
 
 The firmware's current CLI requires exact arguments and indices 0/1. MCU textual
@@ -117,6 +108,6 @@ Flow Service, `flow_*` CLI and sensor metadata; the firmware reference used here
 already provides those interfaces. No additional EXP firmware change was made.
 
 Host checks cover the gateway over console/RS-422, signed fractional values,
-invalid/disabled sample projection, HK2 schema, request tracking and failure,
+invalid/disabled sample projection, request tracking and failure,
 calibration drafts and subtab navigation/rendering. Physical flow calibration,
 I2C behavior and real device recovery still require the actual OBC/EXP hardware.

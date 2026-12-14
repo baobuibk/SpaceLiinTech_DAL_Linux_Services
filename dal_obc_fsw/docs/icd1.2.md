@@ -200,7 +200,7 @@ A5 FF ERRCODE 00 00 FF FF
 
 ## TMTC Summary
 
-**36 of 42 detailed addresses have native handlers.** Six remain unimplemented (MON configuration/enable, TM configuration and three reserved operations). See the [native integration profile](native-v12.md) for request lengths, product format exceptions and hardware qualification limits.
+**37 of 42 detailed addresses have native handlers.** Five remain unimplemented (MON configuration/enable and three reserved operations). See the [native integration profile](native-v12.md) for request lengths, product format exceptions and hardware qualification limits.
 
 
 **Table 8: BEE-DAL TMTC Summary** — [printed pages 10–11 / PDF 6–7](assets/icd/BEE-DAL_ICDr1p2_EE-TMTC.pdf#page=6).
@@ -250,7 +250,7 @@ Select a command name for payload fields and frame tables; select Response for i
 | 0x03 | 0x04 | [dat_del](#cmd-03-04) | Delete file data | [count of data files](#cmd-03-04-tm) | 5 | 12 | Implemented |
 | 0x03 | 0x05 | [dat_mrk](#cmd-03-05) | Mark data file | [ACK](#cmd-03-05-tm) | 1 | 4 | Implemented |
 | 0x04 | 0x00 | [tm_get](#cmd-04-00) | Payload telemetry get | [TM data](#cmd-04-00-tm) | 0 | 57 | Implemented; MLX mean unavailable |
-| 0x04 | 0x01 | tm_cfg | Payload TM configuration | TM config | 0 / 8 | 8 | Not implemented — ERR 03 |
+| 0x04 | 0x01 | tm_cfg | Payload TM configuration | TM config | 0 / 8 | 8 | HK0 and HK1 CSV intervals |
 
 All lengths above count payload bytes only. A complete frame adds 7 bytes. An unavailable command has no successful TM; its listed TM length is the PDF contract for future implementation.
 
@@ -362,7 +362,7 @@ Get system information.
 
 ##### Current DAL payload
 
-Empty GET returns the existing identity report (schema 1). The one-byte TC `01` starts the peripheral self-test. DAL assigns `02` to a status query on the same address. Start during a running job returns its current summary. Status never starts a job. Console forms are `sys_info`, `sys_info self_test` and `sys_info self_test status`.
+Empty GET returns the existing identity report (schema 1). The one-byte TC `01` starts the peripheral self-test. The native receiver rejects all other selector values with ERR 00. Start during a running job returns its current summary. Status never starts a job. Console forms are `sys_info`, `sys_info self_test` and `sys_info self_test status`.
 
 The self-test TM has 96 bytes, schema 2. All multi-byte integers are little-endian.
 
@@ -377,7 +377,7 @@ The self-test TM has 96 bytes, schema 2. All multi-byte integers are little-endi
 | 69–88 | Current device name, ASCII, zero padded |
 | 89–95 | Reserved, zero |
 
-To supply power first, select **SYSTEM → Power Supply → Power Supply [ON]**. This sends `pwr_en on 0x1fff` (01/03, payload `FF 3F`). A full readback of `FF FF` confirms all 13 rail enables. After enabling TRANS, FSW reads the PDU target from holding register 40001. If it is unset (0xFFFF), FSW writes and verifies 12000 mV before enabling VOUT. An existing target is used as configured. Some rails can already be on if the request reports an error. Start the inventory separately with **SYSTEM → Self-test → Run self-test**. **Read status** retrieves the latest run from the current FSW process. Reports persist under `/home/bee/data/` (or `$DAL_DATA_DIR/`) and appear as HK in `dat_lst`. One English CSV row per physical device or input gives `board,device,test,value,status`. For MIPI1 and MIPI2, the test isolates each powered board in turn and reads the TCA6416 configuration (0x20) and the selected AR2020 chip ID (0x36, expected 0x0653). If AR2020 does not acknowledge and both TCA6416 ports are still inputs (0xFF), FSW temporarily selects sensor 0 and PCA9544 lane 0, retries the ID read and restores the previous hardware register values. A failed lane-register read yields `lane70`; a failed sensor selection yields `select0`. FSW restores the initial board selector and buffers after both probes. CSV values include `20+36` for OK, `nack20` or `nack36` for MISS, `id36`, `io20`, `io36` or `restore` for FAIL, and `power_off`, `lock`, `gpio`, `route` or `bus` for BLOCK. For USB1–USB4 the test selects each camera, captures one JPEG and restores its previous route and power. The capture waits up to 60 seconds for the USB lock. An OK capture records its encrypted archive basename in the value column; a failed capture records FAIL and the test continues. Samples are stored beside the report as `ST_MMDDHHMMSSU1.7z` through `ST_MMDDHHMMSSU4.7z` and appear as SCI1. The shared UTC timestamp matches the report (ST_MMDDHHMMSS.csv). The OBC RTC row contains UTC read from /dev/rtc2 (YYYY-MM-DDTHH:MM:SSZ). Self-test omits the FPGA and leaves its UART to the LEV service. OBC BoardTemp is in degrees Celsius. The OBC BME688 row gives temperature (°C), pressure (Pa), humidity (% RH) and gas resistance (ohms, NA if unavailable). PAC-U6 and PAC-U2 each have four channel rows with the rail name, voltage (V) and signed current (A). EXP records hardware RTC time (UTC), the eight PSRAM ID bytes, and the FRAM manufacturer byte verified by its presence probe. EXP BoardTemp is in °C. EXP BME688 uses the OBC units. The EXP IMU records temperature, XYZ acceleration (mg) and XYZ angular rate (°/s). Each EXP PAC1934 rail has its own voltage (V), signed current (A) and measured power (mW). For NTC rows on OBC, EXP and PDU, a valid sample records the temperature in degrees Celsius with two decimal places in the value column. An unavailable or invalid reading leaves the value empty. For presence checks, value 1 records positive evidence and 0 an address NACK or missing enumeration. An inaccessible rail, route or stale sample yields BLOCK. Outputs without independent readback yield UNSUP. For the MAX22200 (U35), the EXP valve worker initializes the driver if needed and verifies the STATUS and channel configuration registers. The CSV records CFG_CH0. For the DRV8910, EXP briefly wakes a sleeping driver, reads its model ID and restores sleep. Both probes follow the EXP request ID to completion without commanding valve pulses or motor movement. A failed read or missing device yields FAIL for the run. Blocked or unsupported checks alone yield INCOMPLETE. A CSV error is visible independently at byte 68.
+To supply power first, select **SYSTEM → Power Supply → Power Supply [ON]**. This sends `pwr_en on 0x1fff` (01/03, payload `FF 3F`). A full readback of `FF FF` confirms all 13 rail enables. After enabling TRANS, FSW reads the PDU target from holding register 40001. If it is unset (0xFFFF), FSW writes and verifies 12000 mV before enabling VOUT. An existing target is used as configured. Some rails can already be on if the request reports an error. Start the inventory separately with **SYSTEM → Self-test → Run self-test**. On RS-422, **Result CSV [Data transfer]** opens the data-transfer page. List HK, select the completed ST_MMDDHHMMSS.csv by index and download it. The local console supports detailed status for the current FSW process. Reports persist under `/home/bee/data/` (or `$DAL_DATA_DIR/`) and appear as HK in `dat_lst`. One English CSV row per physical device or input gives `board,device,test,value,status`. For MIPI1 and MIPI2, the test isolates each powered board in turn and reads the TCA6416 configuration (0x20) and the selected AR2020 chip ID (0x36, expected 0x0653). If AR2020 does not acknowledge and both TCA6416 ports are still inputs (0xFF), FSW temporarily selects sensor 0 and PCA9544 lane 0, retries the ID read and restores the previous hardware register values. A failed lane-register read yields `lane70`; a failed sensor selection yields `select0`. FSW restores the initial board selector and buffers after both probes. CSV values include `20+36` for OK, `nack20` or `nack36` for MISS, `id36`, `io20`, `io36` or `restore` for FAIL, and `power_off`, `lock`, `gpio`, `route` or `bus` for BLOCK. For USB1–USB4 the test selects each camera, captures one JPEG and restores its previous route and power. The capture waits up to 60 seconds for the USB lock. An OK capture records its encrypted archive basename in the value column; a failed capture records FAIL and the test continues. Samples are stored beside the report as `ST_MMDDHHMMSSU1.7z` through `ST_MMDDHHMMSSU4.7z` and appear as SCI1. The shared UTC timestamp matches the report (ST_MMDDHHMMSS.csv). The OBC RTC row contains UTC read from /dev/rtc2 (YYYY-MM-DDTHH:MM:SSZ). Self-test omits the FPGA and leaves its UART to the LEV service. OBC BoardTemp is in degrees Celsius. The OBC BME688 row gives temperature (°C), pressure (Pa), humidity (% RH) and gas resistance (ohms, NA if unavailable). PAC-U6 and PAC-U2 each have four channel rows with the rail name, voltage (V) and signed current (A). EXP records hardware RTC time (UTC), the eight PSRAM ID bytes, and the FRAM manufacturer byte verified by its presence probe. EXP BoardTemp is in °C. EXP BME688 uses the OBC units. The EXP IMU records temperature, XYZ acceleration (mg) and XYZ angular rate (°/s). Each EXP PAC1934 rail has its own voltage (V), signed current (A) and measured power (mW). For NTC rows on OBC, EXP and PDU, a valid sample records the temperature in degrees Celsius with two decimal places in the value column. An unavailable or invalid reading leaves the value empty. For presence checks, value 1 records positive evidence and 0 an address NACK or missing enumeration. An inaccessible rail, route or stale sample yields BLOCK. Outputs without independent readback yield UNSUP. For the MAX22200 (U35), the EXP valve worker initializes the driver if needed and verifies the STATUS and channel configuration registers. The CSV records CFG_CH0. For the DRV8910, EXP briefly wakes a sleeping driver, reads its model ID and restores sleep. Both probes follow the EXP request ID to completion without commanding valve pulses or motor movement. A failed read or missing device yields FAIL for the run. Blocked or unsupported checks alone yield INCOMPLETE. A CSV error is visible independently at byte 68.
 
 **Identity GET (schema 1)**
 
@@ -1058,7 +1058,7 @@ UVC subsystem configure
 
 ##### Current DAL payload
 
-The empty GET returns USB camera 1. Every 32-byte SET begins with four U8 fields: camera family (1 USB, 2 MIPI, 3 EXP IR), device number, sensor and configuration action (1). The remaining 28 bytes depend on the family.
+The empty GET returns USB camera 1. Every 32-byte SET begins with four U8 fields: camera family (1 USB, 2 MIPI, 3 EXP IR), device number, sensor and configuration action (1 for a hardware profile or route, 2 for a USB capture interval). The remaining 28 bytes depend on the family.
 
 | Family | Device / sensor | Bytes 4–31 | Successful TM (32 bytes) |
 |---|---|---|---|
@@ -1066,7 +1066,9 @@ The empty GET returns USB camera 1. Every 32-byte SET begins with four U8 fields
 | MIPI | board 1–2, sensor 0–3 | Request ID U32 LE at 4–7, nonzero; 8–31 zero | Echo of accepted route setup. Poll 01/12 for completion. Capture already applies the route |
 | EXP IR | camera 0–1, sensor 0 | 4 model (1 MLX90640, 2 MLX90642); 5 I²C address (8–119); 6 format (1 int16, 2 float32); 7 refresh rate (2/4/8/16 Hz); 8–9 U16 LE emissivity (100–1000 milli); 10–31 zero | EXP acknowledged the configuration. Initialize the camera after applying it |
 
-USB profile after the common header:
+USB action 2 sets the per-camera capture interval in seconds (U32 LE at offsets 4–7, offsets 8–31 zero). The TM echoes the applied 32-byte record. See the [schedule contract](native-v12.md#periodic-usb-jpeg-capture).
+
+USB action 1 profile after the common header:
 
 | Payload offset | Type | Meaning |
 |---:|---|---|
@@ -1162,7 +1164,7 @@ TC is exactly 8 bytes. Multi-byte fields use little-endian order.
 | 0 · family | 01 | 02 | 03 |
 | 1 · device | USB camera 1–4 | board 1–2 | IR camera 0–1 |
 | 2 · sensor / seconds | 1–60 seconds for record, otherwise 00 | sensor 0–3 | 00 |
-| 3 · action | 01 capture JPEG, 02 record MJPEG AVI, 03 stop recording | 01 apply route and capture RAW + PNG | 01 capture, 02 initialize, 03 enable buffer, 04 disable buffer |
+| 3 · action | 01 capture JPEG, 02 record MJPEG AVI, 03 stop recording, 04 enable periodic JPEG, 05 disable periodic JPEG | 01 apply route and capture RAW + PNG | 01 capture, 02 initialize, 03 enable buffer, 04 disable buffer |
 | 4–7 · request ID | Nonzero U32. Stop accepts the original recording ID or 0 for the current recording on this camera | Nonzero U32 | Nonzero U32 |
 
 For request 1001, use `01 02 00 01 E9 03 00 00` for USB 2, `02 02 03 01 E9 03 00 00` for MIPI 2 sensor 3, or `03 00 00 01 E9 03 00 00` for IR 0. TM is the four-byte uptime ACK. Read 01/12 for completion. Use a new ID for each new capture or recording. Only the most recent identical MIPI request or per-camera IR request can be replayed idempotently.
@@ -1241,7 +1243,7 @@ TC is empty. Six TM bytes summarize cameras by family, independent of the client
 | TM offset | Contents |
 |---|---|
 | 0–1 USB | Four nibbles in a U16 LE, low to high for cameras 1–4. 0 unknown, 1 queued, 2 capturing, 3 saved, 4 capture/LED failure, 5 output file missing, 6 video starting, 7 recording, 8 finalizing, 9 video saved, 10 video failed |
-| 2–3 MIPI | U16 LE: bits 0–3 zero, 4–5 state (idle/running/done/failed), 6 action (0 route, 1 capture), 7 board minus one, 8–9 sensor, 10–15 request ID modulo 64 |
+| 2–3 MIPI | U16 LE: bits 0–3 USB1–USB4 auto capture enabled, 4–5 MIPI state (idle/running/done/failed), 6 action (0 route, 1 capture), 7 board minus one, 8–9 sensor, 10–15 request ID modulo 64 |
 | 4 EXP IR0, 5 EXP IR1 | Per-camera byte: bits 0–2 phase (0 idle/no job, 1 capturing, 2 captured on EXP, 3 saved on OBC, 4 failed, 5 initializing, 6 initialized, 7 unconfirmed); bits 3–5 reserved, 6 buffer enabled, 7 buffer setting known |
 
 IR capture completion requires the matching EXP ticket and published object. OBC save confirmation requires a matching camera, boot ID and object in the verified collector output. Enable the EXP collector for file transfer. If FSW lacked a fresh table-6 boot ID at submission, it can confirm capture on EXP but cannot attribute a saved file to that request. Use SCI1 to inspect available files. Status describes the latest job observed by this FSW instance.
@@ -3461,7 +3463,7 @@ TM has exactly **57 payload bytes**, totaling 64 bytes, with CRC16 at offset 62.
 
 <a id="cmd-04-01"></a>
 
-**Not implemented:** current FSW returns `ERR 03`; the tables below are the PDF reference only.
+FSW uses the [DAL binding of the eight-byte configuration payload](native-v12.md).
 
 #### tm_cfg (0x01)
 
@@ -3550,7 +3552,7 @@ The implemented `tm_get` now follows the 57-byte source table. Units, unavailabl
 - `dat_lst` has TC LENGTH 1 with a mark filter; no payload-free TC variant is added.
 - The PDF defines `sen_cfg` as an opaque 0/8-byte TC payload and an 8-byte TM payload. Sensor masks, GET returning both BME/IMU configurations and readback packing belong to the [implementation mapping](icd-v1p2-console-mapping.md), not to fields defined by the PDF.
 - No behavior or fields beyond the source are assigned to Reserved or SFU commands. TYPE 0x05 appears only in the group list, without detailed command tables.
-- This page does not establish that FSW supports all 42 commands. The command summary identifies 36 addresses with handlers, three pending functional commands and three reserved operations. See the [native integration profile](native-v12.md) for remaining decisions and approved product formats.
+- This page does not establish that FSW supports all 42 commands. The command summary identifies 37 addresses with handlers, two pending functional commands and three reserved operations. See the [native integration profile](native-v12.md) for remaining decisions and approved product formats.
 
 [↑ TMTC Summary](#tmtc-summary) · [Source PDF](assets/icd/BEE-DAL_ICDr1p2_EE-TMTC.pdf)
 

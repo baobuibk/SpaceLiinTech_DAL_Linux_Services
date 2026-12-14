@@ -9,7 +9,36 @@
 #include <string.h>
 #include <errno.h>
 #include <unistd.h>
+#include <pthread.h>
 #include <sys/stat.h>
+
+static pthread_mutex_t interval_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t intervals[] = {HK_DEFAULT_INTERVAL_S, HK_DEFAULT_INTERVAL_S};
+
+uint32_t hk_log_interval(enum hk_log log)
+{
+    pthread_mutex_lock(&interval_lock);
+    uint32_t seconds = intervals[log];
+    pthread_mutex_unlock(&interval_lock);
+    return seconds;
+}
+
+void hk_log_configure(uint32_t obc, uint32_t exp, uint32_t applied[2])
+{
+    pthread_mutex_lock(&interval_lock);
+    if (obc) intervals[HK_LOG_OBC] = obc;
+    if (exp) intervals[HK_LOG_EXP] = exp;
+    applied[0] = intervals[HK_LOG_OBC];
+    applied[1] = intervals[HK_LOG_EXP];
+    pthread_mutex_unlock(&interval_lock);
+}
+
+uint32_t hk_csv_seconds_remaining(const HkCsv *csv, time_t now)
+{
+    if (!csv->last_sample_ts || now < csv->last_sample_ts) return 0;
+    uint64_t elapsed = (uint64_t)(now - csv->last_sample_ts);
+    return elapsed < csv->min_interval_s ? csv->min_interval_s - elapsed : 0;
+}
 
 static int ensure_dir(const char *dir)
 {
@@ -107,8 +136,7 @@ static int append_row(HkCsv *csv, const char *header_line, time_t ts, const char
 
 int hk_csv_append(HkCsv *csv, const char *header_line, time_t ts, const char *row_fields)
 {
-    if (csv->last_sample_ts && ts >= csv->last_sample_ts &&
-        (uint64_t)(ts - csv->last_sample_ts) < csv->min_interval_s) return 0;
+    if (hk_csv_seconds_remaining(csv, ts)) return 0;
     if (dal_managed_storage()) {
         const char *directory;
         dal_select_volume(65536, &directory);

@@ -24,6 +24,7 @@
 #include "bee_dal_files.h"
 #include "utils/error.h"
 #include "services/hk_service.h"
+#include "services/uvc_capture.h"
 #include "services/bee_dal_tmtc_service.h"
 #include "services/system_experiment.h"
 #include "services/flight_console_service.h"
@@ -220,6 +221,7 @@ static bool run_main_loop(void)
         tick++;
 
         watchdog_kick(tick);
+        if (!g_shutdown) uvc_auto_tick();
 
         if (!bee_dal_tmtc_service_is_running()) {
             fprintf(stderr, "[MAIN] BEE-DAL TMTC service died "

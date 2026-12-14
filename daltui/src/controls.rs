@@ -184,6 +184,8 @@ pub static OBC_CAM: &[Control] = &[
     c("Settings", "obc.usb_focus", "Focus", step(1, 1023, 1, ""), "Manual lens position in camera units."),
     c("Settings", "obc.usb_params_set", "Apply settings", Kind::Action, "Apply manual exposure and focus to the selected camera and read both values back."),
     c("Settings", "obc.capture", "Capture JPEG", Kind::Action, "Powers the selected USB port and saves the JPEG in an encrypted .7z archive under /home/bee/data. The HD USB Camera defaults to 1920x1080 at 60 fps."),
+    c("Settings", "obc.auto_interval", "Auto Capture Interval (s)", Kind::Unsigned, "Set the selected camera's interval in whole seconds. Changing the interval does not enable capture."),
+    c("Settings", "obc.auto_capture", "Auto Capture", Kind::Toggle, "Enter to read an unknown state or toggle the OBC schedule. The first photo is due after one interval."),
     c("Settings", "obc.video_seconds", "Video duration (s)", step(1, 60, 1, "s"), "Duration on the OBC. Recording stops automatically."),
     c("Settings", "obc.video_record", "Record video", Kind::Action, "Record MJPEG video and save the AVI inside an encrypted 7z archive."),
     c("Settings", "obc.video_stop", "Stop recording", Kind::Action, "Finish the active recording on the selected USB camera and save the encrypted video archive."),

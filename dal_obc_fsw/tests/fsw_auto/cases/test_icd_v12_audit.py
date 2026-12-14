@@ -39,8 +39,7 @@ ROWS = [
     (3, 4, "dat_del", (5,)), (3, 5, "dat_mrk", (1,)),
     (4, 0, "tm_get", (0,)), (4, 1, "tm_cfg", (0, 8)),
 ]
-MISSING = {
-    (2, a) for a in range(5, 10)} | {(4, 1)}
+MISSING = {(2, a) for a in range(5, 10)}
 
 
 class IcdV12Audit(FswTestCase):
@@ -54,6 +53,18 @@ class IcdV12Audit(FswTestCase):
                          struct.pack("<H", len(payload)))
         self.assertEqual(tm.raw[-2:], struct.pack("<H", bdal.crc16(payload)))
         return payload
+
+    def test_tm_cfg_independent_log_intervals(self):
+        def pair(a, b):
+            return struct.pack("<II", a, b)
+        self.assertEqual(self.ack(4, 1, length=8), pair(60, 60))
+        self.assertEqual(self.ack(4, 1, pair(257, 0), 8), pair(257, 60))
+        self.assertEqual(self.ack(4, 1, pair(0, 1), 8), pair(257, 1))
+        self.assertEqual(self.ack(4, 1, pair(1, 0xffffffff), 8), pair(1, 0xffffffff))
+        for invalid in [bytes(1), bytes(4), bytes(8), bytes(9)]:
+            self.link.txrx(4, 1, invalid).expect_err(0)
+        self.assertEqual(self.ack(4, 1, length=8), pair(1, 0xffffffff))
+        self.assertEqual(self.ack(4, 1, pair(60, 60), 8), pair(60, 60))
 
     def test_canonical_config_reads_and_extended_lengths(self):
         self.exp_responder.extra["flow_status 0"] = (
@@ -79,7 +90,7 @@ class IcdV12Audit(FswTestCase):
     def test_pdf_inventory_and_missing_handlers(self):
         self.assertEqual(len(ROWS), 42)
         self.assertEqual(len({(t, a) for t, a, _, _ in ROWS}), 42)
-        self.assertEqual(len(MISSING), 6)
+        self.assertEqual(len(MISSING), 5)
         for kind, addr, name, lengths in ROWS:
             if (kind, addr) in MISSING:
                 for length in lengths:
@@ -108,7 +119,7 @@ class IcdV12Audit(FswTestCase):
                  (1, 3, 2), (1, 5, 8), (1, 0x10, 32), (1, 0x12, 6),
                  (1, 0x13, 32), (1, 0x15, 8),
                  (1, 0x18, 16), (1, 0x19, 32), (1, 0x1b, 16),
-                 (4, 0, 57)]
+                 (4, 0, 57), (4, 1, 8)]
         for kind, addr, length in cases:
             with self.subTest(kind=kind, addr=addr):
                 self.ack(kind, addr, length=length)

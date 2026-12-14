@@ -239,6 +239,8 @@ pub struct Obc {
     pub usb_sel: usize,
     pub usb_shot: [Shot; 4],
     pub video_seconds: i32,
+    auto_due: [f64; 4],
+    auto_first: usize,
     pub mipi_sel: usize,
     pub mipi_sensor: [usize; 2],
     pub mipi_route: Option<(usize, usize)>,
@@ -737,6 +739,8 @@ impl Sim {
             usb_params_actual: [None; 4],
             usb_sel: 0,
             video_seconds: 10,
+            auto_due: [0.0; 4],
+            auto_first: 0,
             usb_shot: [Shot::new(), Shot::new(), Shot::new(), Shot::new()],
             mipi_sel: 0,
             mipi_sensor: [0; 2],
@@ -958,6 +962,18 @@ impl Sim {
         unix_now() + self.obc.rtc_offset
     }
 
+    pub fn set_auto_interval(&mut self, seconds: u32) {
+        if self.live.mode != Mode::Sim {
+            self.live_action("obc.auto_interval", Act::Interval(seconds));
+        } else if seconds != 0 {
+            let cam = self.obc.usb_sel;
+            if self.live.auto_intervals[cam] != Some(seconds) && self.obc.auto_due[cam] > 0.0 {
+                self.obc.auto_due[cam] = self.t + f64::from(seconds);
+            }
+            self.live.auto_intervals[cam] = Some(seconds);
+        }
+    }
+
     pub fn set_rtc(&mut self, epoch: u32) {
         if self.live.mode != Mode::Sim {
             self.live_action("obc.rtc_set", Act::Epoch(epoch));
@@ -982,8 +998,54 @@ impl Sim {
         }
         self.t += dt;
         self.tick_obc(dt);
+        let start = self.obc.auto_first;
+        for n in 0..4 {
+            let cam = (start + n) % 4;
+            let due = self.obc.auto_due[cam];
+            if due == 0.0 || self.t < due { continue; }
+            let period = f64::from(self.live.auto_intervals[cam].unwrap());
+            self.obc.auto_due[cam] = self.t + period - (self.t - due) % period;
+            if !self.obc.usb_shot.iter().any(|s| s.state.video_active() || s.state == ShotState::Capturing) {
+                self.simulate_usb_capture(cam, false);
+                self.obc.auto_first = (cam + 1) % 4;
+            }
+        }
         self.tick_exp(dt);
         self.tick_pdu(dt);
+    }
+
+    fn simulate_usb_capture(&mut self, cam: usize, video: bool) {
+        if self.obc.usb_shot.iter().any(|shot| shot.state.video_active() || shot.state == ShotState::Capturing) {
+            return self.log(
+                Sub::Obc,
+                Level::Warn,
+                format!("usb_cam: camera {} is already capturing", cam + 1),
+            );
+        }
+        // The OBC capture helper powers the selected USB port when routing it.
+        self.obc.usb[cam] = true;
+        self.obc.led_pwm = self.obc.usb_led_pwm[cam];
+        let utc = civil(unix_now() + self.obc.rtc_offset);
+        let stamp: String = utc[5..].chars().filter(char::is_ascii_digit).collect();
+        let suffix = if video { "V.7z" } else { ".7z" };
+        let path = format!("/home/bee/data/USB{cam}_{stamp}{suffix}");
+        let sh = &mut self.obc.usb_shot[cam];
+        *sh = Shot {
+            state: if video { ShotState::Recording } else { ShotState::Capturing },
+            path: path.clone(),
+            bytes: 0,
+            left: if video { self.obc.video_seconds as f64 } else { 2.0 },
+            note: format!(
+                "{} MJPG",
+                crate::controls::USB_RESOLUTIONS[self.live.usb_resolution[cam]
+                    .unwrap_or(crate::controls::USB_DEFAULT_RESOLUTION)]
+            ),
+        };
+        self.log(
+            Sub::Obc,
+            Level::Info,
+            format!("usb_cam: camera {} capturing to {path}", cam + 1),
+        );
     }
 
     fn tick_obc(&mut self, dt: f64) {
@@ -1401,6 +1463,8 @@ impl Sim {
             "obc.fpga_power" | "obc.fpga_efuse" => Val::Bool(o.fpga_efuse),
             "obc.usb0" | "obc.usb1" | "obc.usb2" | "obc.usb3" => Val::Bool(o.usb[idx(id)]),
             "obc.usb_sel" => Val::Idx(o.usb_sel),
+            "obc.auto_interval" => self.live.auto_intervals[o.usb_sel].map_or(Val::None, Val::Unsigned),
+            "obc.auto_capture" => self.live.auto_mask.map_or(Val::None, |m| Val::Bool(m & (1 << o.usb_sel) != 0)),
             "obc.video_seconds" => Val::Num(o.video_seconds),
             "obc.usb_fps" => self.live.usb_fps[o.usb_sel].map_or(Val::None, Val::Idx),
             "obc.usb_resolution" => Val::Idx(
@@ -1647,6 +1711,20 @@ impl Sim {
         }
         let state = if on { "ON" } else { "OFF" };
         match id {
+            "obc.auto_capture" => {
+                let cam = self.obc.usb_sel;
+                let mask = self.live.auto_mask.get_or_insert(0);
+                if on {
+                    let Some(seconds) = self.live.auto_intervals[cam] else {
+                        return self.log(sub, Level::Err, "Set the auto capture interval first");
+                    };
+                    if *mask & (1 << cam) == 0 { self.obc.auto_due[cam] = self.t + f64::from(seconds); }
+                    *mask |= 1 << cam;
+                } else {
+                    self.obc.auto_due[cam] = 0.0;
+                    *mask &= !(1 << cam);
+                }
+            }
             "obc.ai_efuse" => self.obc.ai_efuse = on,
             "obc.fpga_power" | "obc.fpga_efuse" => self.obc.fpga_efuse = on,
             "obc.usb0" | "obc.usb1" | "obc.usb2" | "obc.usb3" => self.obc.usb[idx(id)] = on,
@@ -2470,37 +2548,7 @@ impl Sim {
             "obc.capture" | "obc.video_record" => {
                 let cam = self.obc.usb_sel;
                 let video = id == "obc.video_record";
-                if self.obc.usb_shot.iter().any(|shot| shot.state.video_active() || shot.state == ShotState::Capturing) {
-                    return self.log(
-                        Sub::Obc,
-                        Level::Warn,
-                        format!("usb_cam: camera {} is already capturing", cam + 1),
-                    );
-                }
-                // The OBC capture helper powers the selected USB port when routing it.
-                self.obc.usb[cam] = true;
-                self.obc.led_pwm = self.obc.usb_led_pwm[cam];
-                let utc = civil(unix_now() + self.obc.rtc_offset);
-                let stamp: String = utc[5..].chars().filter(char::is_ascii_digit).collect();
-                let suffix = if video { "V.7z" } else { ".7z" };
-                let path = format!("/home/bee/data/USB{cam}_{stamp}{suffix}");
-                let sh = &mut self.obc.usb_shot[cam];
-                *sh = Shot {
-                    state: if video { ShotState::Recording } else { ShotState::Capturing },
-                    path: path.clone(),
-                    bytes: 0,
-                    left: if video { self.obc.video_seconds as f64 } else { 2.0 },
-                    note: format!(
-                        "{} MJPG",
-                        crate::controls::USB_RESOLUTIONS[self.live.usb_resolution[cam]
-                            .unwrap_or(crate::controls::USB_DEFAULT_RESOLUTION)]
-                    ),
-                };
-                self.log(
-                    Sub::Obc,
-                    Level::Info,
-                    format!("usb_cam: camera {} capturing to {path}", cam + 1),
-                );
+                self.simulate_usb_capture(cam, video);
             }
             "obc.mipi_capture" => {
                 if self.obc.mipi_shot.state == ShotState::Capturing {

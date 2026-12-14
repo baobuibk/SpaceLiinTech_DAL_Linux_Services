@@ -601,29 +601,6 @@ static void append_csv(HkCsv *csv, const HkExpSensors *data, time_t now)
     hk_csv_append(csv, EXP_CSV_HEADER, now, row);
 }
 
-/* A separate HK2 schema avoids appending flow columns beneath an existing
- * HK1 header on an OBC upgraded in the middle of a day. */
-static void append_flow_csv(HkCsv *csv, const HkExpSensors *data, time_t now)
-{
-    static const char *header = "obc_timestamp,online,"
-        "flow0_valid,flow0_ul_min,flow0_temp_c,flow0_seq,flow0_age_ms,flow0_status,flow0_error,flow0_desired,flow0_applied,"
-        "flow1_valid,flow1_ul_min,flow1_temp_c,flow1_seq,flow1_age_ms,flow1_status,flow1_error,flow1_desired,flow1_applied";
-    char row[512]; size_t used = 0;
-    append(row, sizeof(row), &used, "%u", data != NULL);
-    for (unsigned i = 0; i < 2; ++i) {
-        if (!data) { append(row, sizeof(row), &used, ",0,,,,,,,,"); continue; }
-        unsigned group = 8 + i;
-        bool valid = flow_valid(data, i);
-        append(row, sizeof(row), &used, ",%u,", valid);
-        if (valid) append(row, sizeof(row), &used, "%.3f,%.3f", data->flow_ul_min[i], data->flow_temp_c[i]);
-        else append(row, sizeof(row), &used, ",");
-        append(row, sizeof(row), &used, ",%u,%u,%u,%u,%u,%u", data->sample_seq[group],
-               data->age_ms[group], data->status[group], data->last_error[group],
-               data->desired[group], data->applied[group]);
-    }
-    if (used < sizeof(row)) hk_csv_append(csv, header, now, row);
-}
-
 /* Match complete lines: the CLI response can be surrounded by echo and
  * client diagnostics. Never treat a zero client exit alone as acceptance. */
 static bool collect_line(const char *reply, const char *expected)
@@ -785,19 +762,16 @@ static void process_request(const request_t *req)
 static void *thread_main(void *unused)
 {
     (void)unused;
-    HkCsv csv, flow_csv;
+    HkCsv csv;
     const char *csv_dir = dal_data_root();
-    hk_csv_init(&csv, csv_dir, "HK1", 60);
-    hk_csv_init(&flow_csv, csv_dir, "HK2", 5);
-    printf("[EXP-FLOW] collecting cached flow samples to %s/HK2_YYYYMMDD.csv every 5 s\n", csv_dir);
+    hk_csv_init(&csv, csv_dir, "HK1", HK_DEFAULT_INTERVAL_S);
     struct timespec next_poll = {0};
-    time_t last_csv_poll = 0;
     while (true) {
         request_t req;
         bool have_request = false;
         pthread_mutex_lock(&lock);
         for (;;) {
-            if (!running) { pthread_mutex_unlock(&lock); hk_csv_close(&csv); hk_csv_close(&flow_csv); return NULL; }
+            if (!running) { pthread_mutex_unlock(&lock); hk_csv_close(&csv); return NULL; }
             if (ir_refresh) { ir_refresh = false; break; }
             if (queue_count) {
                 req = queue[queue_head];
@@ -902,10 +876,9 @@ static void *thread_main(void *unused)
         publish_inventory(inventory_valid ? &inventory : NULL);
         publish_icd(icd_valid ? &icd : NULL);
         time_t wall = time(NULL);
-        if (cycle_time - last_csv_poll >= 5) {
+        csv.min_interval_s = hk_log_interval(HK_LOG_EXP);
+        if (!hk_csv_seconds_remaining(&csv, wall)) {
             append_csv(&csv, sensors_valid ? &sensors : NULL, wall);
-            append_flow_csv(&flow_csv, sensors_valid ? &sensors : NULL, wall);
-            last_csv_poll = cycle_time;
         }
         struct timespec finished;
         clock_gettime(CLOCK_MONOTONIC, &finished);
