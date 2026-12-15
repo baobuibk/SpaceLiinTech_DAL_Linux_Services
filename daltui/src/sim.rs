@@ -153,7 +153,7 @@ pub struct BurnSetup {
 }
 
 impl Default for BurnSetup {
-    fn default() -> Self { Self { burn_time_ms: 5000 } }
+    fn default() -> Self { Self { burn_time_ms: 30000 } }
 }
 
 impl BurnSetup {
@@ -241,10 +241,6 @@ pub struct Obc {
     pub video_seconds: i32,
     auto_due: [f64; 4],
     auto_first: usize,
-    pub mipi_sel: usize,
-    pub mipi_sensor: [usize; 2],
-    pub mipi_route: Option<(usize, usize)>,
-    pub mipi_shot: Shot,
     pub snapshot_age: f64,
 }
 
@@ -378,17 +374,16 @@ pub struct Exp {
     pub ir_config_pending: [Option<f64>; 2],
     pub cam_sel: usize,
     pub camera: [IrCamera; 2],
-    pub burn_sel: usize,
-    pub burn_applied_ms: [i32; 2],
-    pub burn_setup: [BurnSetup; 2],
-    pub burn_configured: [bool; 2],
+    pub burn_applied_ms: i32,
+    pub burn_setup: BurnSetup,
+    pub burn_configured: bool,
     pub burn_armed_until: Option<(usize, f64)>,
     pub burn_state: String,
     pub burn_active_wire: Option<usize>,
-    pub burn_last: [String; 2],
-    pub burn_attempt: [u32; 2],
-    pub burn_peak_ma: [u32; 2],
-    pub burn_status_seen: [bool; 2],
+    pub burn_last: String,
+    pub burn_attempt: u32,
+    pub burn_peak_ma: u32,
+    pub burn_status_seen: bool,
     pub burn_left: f32,
     pub burn_count: u32,
     pub faults: Vec<&'static str>,
@@ -742,10 +737,6 @@ impl Sim {
             auto_due: [0.0; 4],
             auto_first: 0,
             usb_shot: [Shot::new(), Shot::new(), Shot::new(), Shot::new()],
-            mipi_sel: 0,
-            mipi_sensor: [0; 2],
-            mipi_route: None,
-            mipi_shot: Shot::new(),
             snapshot_age: 0.0,
         };
         let exp = Exp {
@@ -874,17 +865,16 @@ impl Sim {
             ir_config_pending: [None; 2],
             cam_sel: 0,
             camera: std::array::from_fn(|_| IrCamera::default()),
-            burn_sel: 0,
-            burn_applied_ms: [5000; 2],
-            burn_setup: [BurnSetup::default(); 2],
-            burn_configured: [true; 2],
+            burn_applied_ms: BurnSetup::default().burn_time_ms,
+            burn_setup: BurnSetup::default(),
+            burn_configured: true,
             burn_armed_until: None,
             burn_state: "IDLE".into(),
             burn_active_wire: None,
-            burn_last: ["UNKNOWN".into(), "UNKNOWN".into()],
-            burn_attempt: [0; 2],
-            burn_peak_ma: [0; 2],
-            burn_status_seen: [true; 2],
+            burn_last: "UNKNOWN".into(),
+            burn_attempt: 0,
+            burn_peak_ma: 0,
+            burn_status_seen: true,
             burn_left: 0.0,
             burn_count: 0,
             faults: Vec::new(),
@@ -1027,7 +1017,7 @@ impl Sim {
         self.obc.led_pwm = self.obc.usb_led_pwm[cam];
         let utc = civil(unix_now() + self.obc.rtc_offset);
         let stamp: String = utc[5..].chars().filter(char::is_ascii_digit).collect();
-        let suffix = if video { "V.7z" } else { ".7z" };
+        let suffix = if video { "V.jpg" } else { ".jpg" };
         let path = format!("/home/bee/data/USB{cam}_{stamp}{suffix}");
         let sh = &mut self.obc.usb_shot[cam];
         *sh = Shot {
@@ -1073,18 +1063,6 @@ impl Sim {
                         sh.bytes / 1000
                     ));
                 }
-            }
-        }
-        if o.mipi_shot.state == ShotState::Capturing {
-            o.mipi_shot.left -= dt;
-            if o.mipi_shot.left <= 0.0 {
-                o.mipi_shot.state = ShotState::Saved;
-                o.mipi_shot.bytes = 8_000_000;
-                done.push(format!(
-                    "capture_ar2020: saved {} ({:.1} MB)",
-                    o.mipi_shot.path,
-                    o.mipi_shot.bytes as f64 / 1e6
-                ));
             }
         }
         o.uptime += dt;
@@ -1300,8 +1278,8 @@ impl Sim {
             if e.burn_left > 0.0 {
                 e.burn_left = (e.burn_left - dt as f32).max(0.0);
                 if e.burn_left == 0.0 {
-                    if let Some(wire) = e.burn_active_wire {
-                        e.burn_last[wire] = "SIMULATED".into();
+                    if e.burn_active_wire == Some(1) {
+                        e.burn_last = "SIMULATED".into();
                     }
                     e.burn_state = "IDLE".into();
                     e.burn_active_wire = None;
@@ -1470,9 +1448,6 @@ impl Sim {
             "obc.usb_resolution" => Val::Idx(
                 self.live.usb_resolution[o.usb_sel].unwrap_or(crate::controls::USB_DEFAULT_RESOLUTION),
             ),
-            "obc.mipi_sel" => Val::Idx(o.mipi_sel),
-            "obc.mipi_sensor" => Val::Idx(o.mipi_sensor[o.mipi_sel]),
-            "obc.mipi_power" => Val::Bool(o.mipi[o.mipi_sel]),
             "obc.usb_exposure" => Val::Num(o.usb_exposure[o.usb_sel]),
             "obc.usb_focus" => Val::Num(o.usb_focus[o.usb_sel]),
             "obc.led_pwm" => Val::Num(o.usb_led_pwm[o.usb_sel]),
@@ -1546,8 +1521,7 @@ impl Sim {
             "exp.cam_x" => Val::Num(e.camera[e.cam_sel].x),
             "exp.cam_y" => Val::Num(e.camera[e.cam_sel].y),
             "exp.cam_delta" => Val::Num(e.camera[e.cam_sel].delta),
-            "exp.burn_sel" => Val::Idx(e.burn_sel),
-            "exp.burn_time" => Val::Num(e.burn_setup[e.burn_sel].burn_time_ms),
+            "exp.burn_time" => Val::Num(e.burn_setup.burn_time_ms),
             "pdu.vout_en" => Val::Bool(p.vout_en),
             "pdu.trans_en" => Val::Bool(p.trans_en),
             "pdu.vout_set" => Val::Num(p.vout_set),
@@ -1660,8 +1634,8 @@ impl Sim {
                 m.holding = false;
                 m.remaining_steps = 0.0;
             }
-            if let Some(w) = e.burn_active_wire {
-                e.burn_last[w] = "FORCED_OFF".into();
+            if e.burn_active_wire == Some(1) {
+                e.burn_last = "FORCED_OFF".into();
             }
             e.burn_left = 0.0;
             e.burn_armed_until = None;
@@ -1728,18 +1702,6 @@ impl Sim {
             "obc.ai_efuse" => self.obc.ai_efuse = on,
             "obc.fpga_power" | "obc.fpga_efuse" => self.obc.fpga_efuse = on,
             "obc.usb0" | "obc.usb1" | "obc.usb2" | "obc.usb3" => self.obc.usb[idx(id)] = on,
-            "obc.mipi_power" => {
-                let c = self.obc.mipi_sel;
-                self.obc.mipi[c] = on;
-                if !on && self.obc.mipi_route.map_or(false, |(rc, _)| rc == c) {
-                    self.obc.mipi_route = None;
-                }
-                return self.log(
-                    Sub::Obc,
-                    Level::Ok,
-                    format!("MIPI camera {} power {state}", c + 1),
-                );
-            }
             "exp.ht_resume_boot" => return self.exp.ht_profile[self.exp.ht_sel].resume_boot = on,
             "exp.sln" => {
                 if !on && (self.exp.u11.en || self.exp.u15.en ) {
@@ -2017,7 +1979,7 @@ impl Sim {
             "exp.ir_max_duty" => self.exp.ir_setup[self.exp.ir_sel].max_duty = v,
             "exp.ir_max_on" => self.exp.ir_setup[self.exp.ir_sel].on_ms = v,
             "exp.ir_pwm" => self.exp.ir_setup[self.exp.ir_sel].pwm_hz = v,
-            "exp.burn_time" => self.exp.burn_setup[self.exp.burn_sel].burn_time_ms = v,
+            "exp.burn_time" => self.exp.burn_setup.burn_time_ms = v,
             "pdu.vout_set" => {
                 self.pdu.vout_set = v;
                 self.pdu.event_seq += 1;
@@ -2033,7 +1995,7 @@ impl Sim {
             self.exp.ir_config_pending[self.exp.ir_sel] = None;
         }
         if id.starts_with("exp.burn_") {
-            self.exp.burn_configured[self.exp.burn_sel] = false;
+            self.exp.burn_configured = false;
         }
         self.log(sub, Level::Ok, format!("{id} = {v}"));
     }
@@ -2122,7 +2084,6 @@ impl Sim {
                     }
                 }
             }
-            "obc.mipi_sel" => self.obc.mipi_sel = v,
             "exp.ht_sel" | "exp.ht_profile_sel" => {
                 self.exp.ht_sel = v.min(3);
             }
@@ -2141,11 +2102,6 @@ impl Sim {
             "exp.cam_model" => self.exp.camera[self.exp.cam_sel].model = v.min(1),
             "exp.cam_format" => self.exp.camera[self.exp.cam_sel].format = v.min(1),
             "exp.cam_hz" => self.exp.camera[self.exp.cam_sel].hz = v.min(3),
-            "exp.burn_sel" => self.exp.burn_sel = v.min(1),
-            "obc.mipi_sensor" => {
-                let c = self.obc.mipi_sel;
-                self.obc.mipi_sensor[c] = v;
-            }
             "exp.u11_type" => self.exp.u11.ptype_staged = v,
             "exp.u15_ch" => self.exp.u15.ch = v,
 
@@ -2549,36 +2505,6 @@ impl Sim {
                 let cam = self.obc.usb_sel;
                 let video = id == "obc.video_record";
                 self.simulate_usb_capture(cam, video);
-            }
-            "obc.mipi_capture" => {
-                if self.obc.mipi_shot.state == ShotState::Capturing {
-                    return self.log(
-                        Sub::Obc,
-                        Level::Warn,
-                        "capture_ar2020: a MIPI capture is already running",
-                    );
-                }
-                let (c, sn) = (self.obc.mipi_sel, self.obc.mipi_sensor[self.obc.mipi_sel]);
-                self.obc.mipi[c] = true;
-                self.obc.mipi_route = Some((c, sn));
-                let utc = civil(unix_now() + self.obc.rtc_offset);
-                let stamp: String = utc[5..].chars().filter(char::is_ascii_digit).collect();
-                let path = format!("/home/bee/data/M{c}{sn}_{stamp}.png");
-                self.obc.mipi_shot = Shot {
-                    state: ShotState::Capturing,
-                    path: path.clone(),
-                    bytes: 0,
-                    left: 4.0,
-                    note: format!("camera {} sensor {sn}, 5120x3840 BG10", c + 1),
-                };
-                self.log(
-                    Sub::Obc,
-                    Level::Info,
-                    format!(
-                        "capture_ar2020: camera {} sensor {sn} capturing to {path}",
-                        c + 1
-                    ),
-                );
             }
             "obc.hk_refresh" => {
                 self.obc.snapshot_age = 0.0;
@@ -3094,13 +3020,13 @@ impl Sim {
                 );
             }
             "exp.burn_apply" => {
-                let i = self.exp.burn_sel;
-                if !self.exp.burn_setup[i].valid() {
+                let i = 1;
+                if !self.exp.burn_setup.valid() {
                     return self.log(Sub::Exp, Level::Warn, "burn configuration invalid");
                 }
-                self.exp.burn_applied_ms[i] = self.exp.burn_setup[i].burn_time_ms;
-                self.exp.burn_configured[i] = true;
-                self.exp.burn_status_seen[i] = true;
+                self.exp.burn_applied_ms = self.exp.burn_setup.burn_time_ms;
+                self.exp.burn_configured = true;
+                self.exp.burn_status_seen = true;
                 self.log(
                     Sub::Exp,
                     Level::Ok,
@@ -3108,22 +3034,22 @@ impl Sim {
                 );
             }
             "exp.burn_status" => {
-                let i = self.exp.burn_sel;
+                let i = 1;
                 self.log(
                     Sub::Exp,
                     Level::Info,
                     format!(
                         "burn wire {i}: configured={} armed={} firing={}",
-                        self.exp.burn_configured[i],
+                        self.exp.burn_configured,
                         self.exp.burn_armed_until.is_some_and(|(w, _)| w == i),
                         self.exp.burn_left > 0.0
                     ),
                 );
             }
             "exp.burn_arm" => {
-                let i = self.exp.burn_sel;
+                let i = 1;
                 if !self.exp.motor
-                    || !self.exp.burn_configured[i]
+                    || !self.exp.burn_configured
                     || self.exp.burn_left > 0.0
                     || self.exp.burn_armed_until.is_some()
                     || self.exp.motors.iter().any(|m| m.running)
@@ -3144,9 +3070,9 @@ impl Sim {
                 );
             }
             "exp.burn_abort" => {
-                if let Some(wire) = self.exp.burn_active_wire {
+                if self.exp.burn_active_wire == Some(1) {
                     if self.exp.burn_left > 0.0 {
-                        self.exp.burn_last[wire] = "ABORTED".into();
+                        self.exp.burn_last = "ABORTED".into();
                     }
                 }
                 self.exp.burn_left = 0.0;
@@ -3164,7 +3090,7 @@ impl Sim {
                     || !self
                         .exp
                         .burn_armed_until
-                        .is_some_and(|(i, until)| i == self.exp.burn_sel && self.t < until)
+                        .is_some_and(|(i, until)| i == 1 && self.t < until)
                 {
                     return self.log(
                         Sub::Exp,
@@ -3174,12 +3100,12 @@ impl Sim {
                 }
                 self.exp.burn_armed_until = None;
                 self.exp.burn_left =
-                    self.exp.burn_applied_ms[self.exp.burn_sel] as f32 / 1000.0;
+                    self.exp.burn_applied_ms as f32 / 1000.0;
                 self.exp.burn_count += 1;
                 self.exp.burn_state = "FIRING".into();
-                self.exp.burn_active_wire = Some(self.exp.burn_sel);
-                self.exp.burn_attempt[self.exp.burn_sel] += 1;
-                self.exp.burn_last[self.exp.burn_sel] = "IN_PROGRESS".into();
+                self.exp.burn_active_wire = Some(1);
+                self.exp.burn_attempt += 1;
+                self.exp.burn_last = "IN_PROGRESS".into();
                 self.log(Sub::Exp, Level::Warn, "burn_fire: burn wire FIRING");
             }
             "exp.reset" => {
@@ -3471,7 +3397,7 @@ mod exp_output_tests {
         let mut sim = Sim::new();
         sim.run("exp.burn");
         assert_eq!(sim.exp.burn_count, 0);
-        sim.exp.burn_setup[0] = BurnSetup {
+        sim.exp.burn_setup = BurnSetup {
             burn_time_ms: 100,
         };
         sim.run("exp.burn_apply");

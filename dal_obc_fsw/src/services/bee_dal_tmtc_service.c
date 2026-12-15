@@ -6,7 +6,6 @@
 #include "services/bee_dal_tmtc_service.h"
 #include "services/hk_service.h"
 #include "services/obc_reboot.h"
-#include "services/mipi_job.h"
 #include "services/ir_camera.h"
 #include "services/tm_payload.h"
 #include "hk_csv.h"
@@ -945,17 +944,13 @@ static bool burn_config_read(uint8_t *out)
     char reply[256];
     if (exp_uart_command("burn_info", reply, sizeof(reply)) != 0) return false;
     const char *line = rba_reply_line(reply, "BURN_INFO ");
-    unsigned ms[2], attempt[2], peak[2];
-    if (!line || sscanf(line, "BURN_INFO %u %u %u %u %u %u", &ms[0], &attempt[0], &peak[0],
-        &ms[1], &attempt[1], &peak[1]) != 6) return false;
-    for (unsigned i = 0; i < 2; ++i)
-        if (ms[i] < 50 || ms[i] > 30000 || peak[i] > UINT16_MAX) return false;
+    unsigned ms, attempt, peak;
+    if (!line || sscanf(line, "BURN_INFO %*u %*u %*u %u %u %u", &ms, &attempt, &peak) != 3 ||
+        ms < 50 || ms > 30000 || peak > UINT16_MAX) return false;
     size_t off = 0;
-    for (unsigned i = 0; i < 2; ++i) {
-        bee_dal_put_u16(out, &off, ms[i]);
-        bee_dal_put_u16(out, &off, attempt[i] > UINT16_MAX ? UINT16_MAX : attempt[i]);
-        bee_dal_put_u16(out, &off, peak[i]);
-    }
+    bee_dal_put_u16(out, &off, ms);
+    bee_dal_put_u16(out, &off, attempt > UINT16_MAX ? UINT16_MAX : attempt);
+    bee_dal_put_u16(out, &off, peak);
     return true;
 }
 
@@ -970,7 +965,7 @@ static void handle_rba_cfg(const bee_dal_tc_frame_t *f)
         field = p[2];
         size_t off = 3;
         value = bee_dal_get_u16(p, &off);
-        if (selected > 1 || (burn_set ? (field != 1 || value < 50 || value > 30000) :
+        if (selected > 1 || (burn_set ? (selected != 1 || field != 1 || value < 50 || value > 30000) :
             (p[0] != 1 || !rba_value_valid(field, value))) || memcmp(p + 5, (uint8_t[27]){0}, 27)) {
             send_err(BEE_DAL_ERR_DATA);
             return;
@@ -978,14 +973,14 @@ static void handle_rba_cfg(const bee_dal_tc_frame_t *f)
         unsigned err;
         if (burn_set) {
             char cmd[64];
-            snprintf(cmd, sizeof(cmd), "burn_cfg_set %u burn_time_ms %u", selected, value);
+            snprintf(cmd, sizeof(cmd), "burn_cfg_set 1 burn_time_ms %u", value);
             err = burn_command(cmd, "OK persisted");
         } else err = rba_config_write(selected, field, value);
         if (err) { send_err(err); return; }
     }
 
     uint8_t out[32] = {0};
-    bool burn_valid = burn_config_read(out + 20);
+    bool burn_valid = burn_config_read(out + 26);
     for (unsigned motor = 0; motor < 2; ++motor) {
         size_t off = motor * 6;
         uint16_t values[4];
@@ -1003,7 +998,7 @@ static void handle_rba_cfg(const bee_dal_tc_frame_t *f)
         detail[0] = values[3]+1; /* 1 manual, 2 operation */
         for (unsigned i = 0; i < 3; ++i) bee_dal_put_u16(out, &off, values[i]);
     }
-    size_t burn_offset = 20 + 6 * selected;
+    size_t burn_offset = 26;
     if (burn_set && (!burn_valid || bee_dal_get_u16(out, &burn_offset) != value)) {
         send_err(BEE_DAL_ERR_DATA); return;
     }
@@ -1023,8 +1018,8 @@ static void handle_rba_ctl(const bee_dal_tc_frame_t *f)
     if (device == 2 || device == 0xA2) {
         if (speed || value || channel < 1 || channel > 2) { send_err(BEE_DAL_ERR_DATA); return; }
         const char *expected;
-        if (device == 2 && (action == 1 || action == 2)) {
-            snprintf(command, sizeof(command), "burn_%s %u", action == 1 ? "arm" : "fire", channel - 1);
+        if (device == 2 && channel == 2 && (action == 1 || action == 2)) {
+            snprintf(command, sizeof(command), "burn_%s 1", action == 1 ? "arm" : "fire");
             expected = action == 1 ? "OK armed" : "OK firing";
         } else if (device == 0xA2 && channel == 1 && action == 6) {
             strcpy(command, "burn_abort");
@@ -1154,10 +1149,24 @@ static void handle_fld_stat(const bee_dal_tc_frame_t *f)
     send_ack(f,out,sizeof(out));
 }
 
-static bool rba_burn_bits_valid(const uint8_t *p)
+/* EXP still reports both physical wires. Keep the motor/limit bits and
+ * publish only wire 1 at its original offsets on both status paths. */
+static void send_rba_status(const bee_dal_tc_frame_t *f, uint8_t p[16])
 {
-    if (!(p[3] & 0x80)) return ((p[1] | p[2] | p[3]) & 0xf0) == 0;
-    return (p[1] >> 4) <= 7 && (p[2] >> 4) <= 7 && ((p[3] & 0x30) || !(p[3] & 0x40));
+    p[1] &= 0x0f;
+    if ((p[0] & 0xc0u) || (p[1] & ~p[2] & 15u) || p[4] > 5 || p[5] > 5 ||
+        p[14] > 200 || p[15] > 200 || (p[2] >> 4) > 7 ||
+        (!(p[3] & 0x80) && ((p[2] | p[3]) & 0xf0)) ||
+        ((p[3] & 0x40) && !(p[3] & 0x30))) {
+        send_err(BEE_DAL_ERR_DATA);
+        return;
+    }
+    if ((p[3] & 0x30) && !(p[3] & 0x40)) {
+        /* The other wire owns the shared driver. No wire-1 phase is available. */
+        p[3] &= 0x0f;
+        p[2] &= 0x0f;
+    }
+    send_ack(f, p, 16);
 }
 
 static void handle_rba_stat(const bee_dal_tc_frame_t *f)
@@ -1167,11 +1176,8 @@ static void handle_rba_stat(const bee_dal_tc_frame_t *f)
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     if (!system_experiment_internal() && now.tv_sec >= rba_live_status_until && exp_csp_icd_status(2, cached, sizeof(cached)) == 0) {
-        if ((cached[0]&0xc0u) || !rba_burn_bits_valid(cached) || (cached[1]&~cached[2]&15u) || cached[4]>5 ||
-            cached[5]>5 || cached[14]>200 || cached[15]>200) {
-            send_err(BEE_DAL_ERR_DATA);return;
-        }
-        send_ack(f,cached,sizeof(cached));return;
+        send_rba_status(f, cached);
+        return;
     }
     char reply[256];
     /* A manually requested status must work when periodic CSP polling is off
@@ -1190,11 +1196,8 @@ static void handle_rba_stat(const bee_dal_tc_frame_t *f)
             sscanf(hex+2*i,"%2x",&value)!=1) {send_err(BEE_DAL_ERR_DATA);return;}
         out[i]=(uint8_t)value;
     }
-    if (isxdigit((unsigned char)hex[32]) || (out[0]&0xc0u) ||
-        !rba_burn_bits_valid(out) ||
-        (out[1]&~out[2]&15u) || out[4]>5 || out[5]>5 ||
-        out[14]>200 || out[15]>200) {send_err(BEE_DAL_ERR_DATA);return;}
-    send_ack(f,out,sizeof(out));
+    if (isxdigit((unsigned char)hex[32])) {send_err(BEE_DAL_ERR_DATA);return;}
+    send_rba_status(f, out);
 }
 
 /* Read the PI worker's accepted pixel sample, including its run phase. */
@@ -1341,14 +1344,6 @@ static void handle_uvc_cfg(const bee_dal_tc_frame_t *f)
         send_ack(f, p, 32);
         return;
     }
-    if (f->length && p[0] == 2) {
-        size_t off = 4;
-        uint32_t id = bee_dal_get_u32(p,&off);
-        if (p[3]!=1 || memcmp(p+8,(uint8_t[24]){0},24) || mipi_job_request(0,p[1],p[2],id)) {
-            send_err(BEE_DAL_ERR_DATA); return;
-        }
-        send_ack(f,p,32); return;
-    }
     if (f->length && p[0] == 3) {
         if (ir_camera_config(p)) { send_err(BEE_DAL_ERR_DATA); return; }
         send_ack(f,p,32); return;
@@ -1432,8 +1427,6 @@ static void handle_uvc_ctl(const bee_dal_tc_frame_t *f)
         if (p[1] < 1 || p[1] > 4 || p[2] || !id) { send_err(BEE_DAL_ERR_TC_INVALID); return; }
         rc = uvc_auto_control(p[1], p[3] == 4);
     }
-    else if (p[0]==2 && p[3]==1)
-        rc = mipi_job_request(1,p[1],p[2],id);
     else if (p[0]==3 && !p[2])
         rc = ir_camera_control(p[1],p[3],id);
     else rc = -2;
@@ -1446,14 +1439,13 @@ static void handle_uvc_stat(const bee_dal_tc_frame_t *f)
     if (f->length) { send_err(BEE_DAL_ERR_TC_INVALID); return; }
     uint8_t summary[6];
     uint8_t auto_mask = uvc_capture_summary(summary);
-    uint16_t mipi = mipi_job_summary();
     /* USB: one nibble per camera; 4 capture failure, 5 missing output. */
     for (unsigned i=0;i<4;++i) {
         unsigned shift=(i%2)*4;
         if (((summary[2+i/2]>>shift)&15)==2 && ((summary[i/2]>>shift)&15)==4) summary[i/2] |= 1u<<shift;
     }
-    summary[2]=(uint8_t)mipi | auto_mask;
-    summary[3]=(uint8_t)(mipi>>8);
+    summary[2] = auto_mask & 0x0f;
+    summary[3] = 0;
     ir_camera_summary(summary + 4);
     send_ack(f, summary, sizeof(summary));
 }
@@ -2211,7 +2203,7 @@ xerr_t bee_dal_tmtc_service_start(void)
 
 void bee_dal_tmtc_service_stop(void)
 {
-    if (!g_rx_started && !g_socket_started && g_fd < 0) { self_test_join(); obc_reboot_stop(); mipi_job_stop(); ir_camera_stop(); return; }
+    if (!g_rx_started && !g_socket_started && g_fd < 0) { self_test_join(); obc_reboot_stop(); ir_camera_stop(); return; }
     printf("[BEE-DAL] Stopping...\n");
     g_running = false;
     if (g_socket_started) {
@@ -2234,7 +2226,7 @@ void bee_dal_tmtc_service_stop(void)
     }
     self_test_join();
     obc_reboot_stop();
-    mipi_job_stop(); ir_camera_stop();
+    ir_camera_stop();
     printf("[BEE-DAL] Stopped\n");
 }
 

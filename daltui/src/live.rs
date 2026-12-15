@@ -87,10 +87,6 @@ pub struct Live {
     pub uvc: [Option<(u32, f64)>; 4],
     pub next_req: u32,
     pub uvc_clock: f64,
-    /// MIPI job: packed target/tag, accepted time, next query, capture (rather than route).
-    pub mipi_job: Option<(u32, f64, f64, bool)>,
-    pub mipi_request_pending: bool,
-    last_mipi_summary: Option<u16>,
     /// Explicit EXP thermal-camera operations awaiting their asynchronous MCU result.
     pub cam_wait: [Option<f64>; 2],
     /// Capture whose archived filename has not yet been reported by FSW.
@@ -160,9 +156,6 @@ impl Live {
             next_req: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .map_or(1, |d| (d.subsec_nanos() ^ std::process::id()) & 0x00ff_ffff),
             uvc_clock: 0.0,
-            mipi_job: None,
-            mipi_request_pending: false,
-            last_mipi_summary: None,
             cam_wait: [None; 2],
             cam_download_wait: [None; 2],
             sample_poll_at: 0.0,
@@ -198,10 +191,7 @@ impl Live {
         self.power_supply_note.clear();
         self.self_test_note.clear();
         self.self_test_poll = None;
-        self.last_mipi_summary = None;
         self.pending = 0;
-        self.mipi_job = None;
-        self.mipi_request_pending = false;
         self.connected = false;
         self.last_err.clear();
         self.power_generation = self.power_generation.wrapping_add(1);
@@ -259,28 +249,12 @@ impl Live {
         }
     }
 
-    fn mipi_active(&self) -> bool {
-        self.mipi_job.is_some() || self.mipi_request_pending
-    }
-
-    fn finish_mipi(&mut self) {
-        self.mipi_job = None;
-        self.mipi_request_pending = false;
-        if let Some(link) = &self.link {
-            link.set_mipi_active(false);
-        }
-    }
-
     pub fn send(&mut self, cmd: Cmd, why: Why) {
         if !cmd.implemented_in_v12() { return; }
         if self.control_only && !matches!(why, Why::Action(_)) {
             return;
         }
         if let Some(l) = &self.link {
-            if matches!(&why, Why::Action(id) if matches!(id.as_str(), "obc.mipi_capture" | "obc.mipi_result")) {
-                self.mipi_request_pending = true;
-                l.set_mipi_active(true);
-            }
             l.send(cmd, why);
             self.pending += 1;
         }
@@ -375,7 +349,8 @@ impl Sim {
         e.burn_armed_until = None;
         e.burn_state = "UNKNOWN".into();
         e.burn_active_wire = None;
-        e.burn_status_seen = [false; 2];
+        e.burn_status_seen = false;
+        e.burn_configured = false;
         e.faults.clear();
         let p = &mut self.pdu;
         p.status = None;
@@ -407,11 +382,9 @@ impl Sim {
                     (None, Ok(r)) => !r.is_err(),
                     _ => false,
                 };
-                self.round_progress(good, d.deferred);
+                self.round_progress(good);
             }
-            if !d.deferred {
-                apply(self, d);
-            }
+            apply(self, d);
         }
     }
 
@@ -511,24 +484,6 @@ impl Sim {
             }
 
         }
-        // Follow an explicitly requested MIPI job even without housekeeping polling.
-        if let Some((id, since, next, capture)) = self.live.mipi_job {
-            if self.t - since > 620.0 {
-                self.live.finish_mipi();
-                if capture {
-                    self.obc.mipi_shot.state = ShotState::Failed;
-                    self.obc.mipi_shot.note = "MIPI result timeout; check OBC logs".into();
-                }
-                self.log(Sub::Obc, Level::Err, "MIPI result timeout");
-            } else if self.t >= next && !self.live.mipi_request_pending && self.live.link.is_some()
-            {
-                self.live.mipi_job = Some((id, since, self.t + 1.0, capture));
-                self.live.send(
-                    proto::uvc_stat(),
-                    Why::Action("obc.mipi_result".into()),
-                );
-            }
-        }
         // USB capture: poll the request until it is saved or failed.
         if self.live.uvc.iter().any(Option::is_some) && self.live.uvc_clock >= 1.0 && self.live.pending == 0 {
             self.live.uvc_clock = 0.0;
@@ -588,10 +543,7 @@ impl Sim {
             self.live.poll_clock = 0.0;
             let manual = self.live.update_req;
             self.live.update_req = false;
-            let cmds: Vec<_> = poll_set()
-                .into_iter()
-                .filter(|cmd| !self.live.mipi_active() || crate::link::mipi_safe_poll(cmd))
-                .collect();
+            let cmds = poll_set();
             let sent = cmds.len();
             for c in cmds {
                 self.live.send(c, Why::Poll);
@@ -607,16 +559,12 @@ impl Sim {
     }
 
     /// Count one finished poll command; when the round is complete keep its summary.
-    fn round_progress(&mut self, good: bool, deferred: bool) {
+    fn round_progress(&mut self, good: bool) {
         let Some(r) = self.live.round.as_mut() else {
             return;
         };
-        if deferred {
-            r.sent = r.sent.saturating_sub(1);
-        } else {
-            r.done += 1;
-            r.ok += good as usize;
-        }
+        r.done += 1;
+        r.ok += good as usize;
         if r.done < r.sent {
             return;
         }
@@ -709,7 +657,6 @@ impl Sim {
                     id,
                     "obc.auto_capture" | "obc.auto_interval" | "obc.video_record" | "obc.video_stop" | "obc.led_pwm" | "obc.usb_params_set" | "obc.usb_resolution" | "obc.usb_fps"
                         | "obc.reboot" | "pdu.reset"
-                        | "obc.mipi_capture"
                         | "exp.reset"
                         | "exp.burn_arm"
                         | "exp.burn"
@@ -846,8 +793,6 @@ fn is_local(id: &str) -> bool {
     matches!(
         id,
         "obc.video_seconds" | "obc.usb_sel" | "obc.usb_focus" | "obc.usb_exposure"
-            | "obc.mipi_sel"
-            | "obc.mipi_sensor"
             | "exp.u11_type"
             | "exp.u11_freq"
             | "exp.u11_volt"
@@ -911,7 +856,6 @@ fn is_local(id: &str) -> bool {
             | "exp.cam_x"
             | "exp.cam_y"
             | "exp.cam_delta"
-            | "exp.burn_sel"
             | "exp.burn_time"
     )
 }
@@ -1041,14 +985,6 @@ fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             s.live.next_req = s.live.next_req.wrapping_add(1).max(1);
             one(proto::ir_camera_control(e.cam_sel, action, s.live.next_req))
         }
-        "obc.mipi_capture" => {
-            if s.live.mipi_active() { return Err("A MIPI request is already pending".into()); }
-            let board = s.obc.mipi_sel;
-            s.live.next_req = s.live.next_req.wrapping_add(1).max(1);
-            one(proto::mipi_capture(board as u8 + 1,
-                s.obc.mipi_sensor[board] as u8, s.live.next_req))
-        }
-        "obc.mipi_power" => one(proto::pwr_en(Board::Obc, 6 + s.obc.mipi_sel, on, false)),
         "obc.auto_interval" => {
             let Act::Interval(seconds) = act else { return Err("Enter an interval in seconds".into()); };
             if *seconds == 0 { return Err("Interval must be at least one second".into()); }
@@ -1246,10 +1182,10 @@ fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
         )),
         "exp.u15_en" => one(proto::fld_pump(2, on as u8, 0, 0)),
         "exp.u15_state" => one(proto::fld_stat()),
-        "exp.burn_apply" => one(proto::burn_time(e.burn_sel, e.burn_setup[e.burn_sel].burn_time_ms)?),
-        "exp.burn_arm" => one(proto::burn_control(e.burn_sel, 1)),
-        "exp.burn" => one(proto::burn_control(e.burn_sel, 2)),
-        "exp.burn_abort" => one(proto::burn_control(e.burn_sel, 6)),
+        "exp.burn_apply" => one(proto::burn_time(e.burn_setup.burn_time_ms)?),
+        "exp.burn_arm" => one(proto::burn_control(1)),
+        "exp.burn" => one(proto::burn_control(2)),
+        "exp.burn_abort" => one(proto::burn_control(6)),
         "exp.burn_status" => Ok(vec![proto::rba_cfg_get(), proto::rba_stat()]),
         // Motors / DRV8910
         "exp.drv_status" => one(proto::rba_stat()),
@@ -1468,11 +1404,9 @@ mod rtc_tests {
     }
 
     #[test]
-    fn camera_helpers_use_console_and_record_saved_png_path() {
+    fn camera_led_pwm_uses_the_same_profile_on_both_links() {
         let mut sim = Sim::new();
         sim.live.mode = Mode::Console;
-        sim.obc.mipi_sel = 1;
-        sim.obc.mipi_sensor[1] = 3;
         let led = plan(&mut sim, "obc.led_pwm", &Act::Num(40)).unwrap();
         assert_eq!(led[0].text, "uvc_cfg 1 set led_pwm 40");
         assert_eq!((led[0].ty, led[0].addr), (1, 0x10));
@@ -1483,15 +1417,6 @@ mod rtc_tests {
             plan(&mut sim, "obc.led_pwm", &Act::Num(40)).unwrap()[0].payload,
             led[0].payload
         );
-        sim.live.mode = Mode::Console;
-        for mode in [Mode::Console, Mode::Rs422] {
-            sim.live.mode = mode;
-            let commands = plan(&mut sim, "obc.mipi_capture", &Act::Run).unwrap();
-            assert_eq!(commands.len(), 1);
-            assert_eq!((commands[0].ty, commands[0].addr), (1, 0x11));
-            assert_eq!(commands[0].payload[..4], [2, 2, 3, 1]);
-        }
-        assert_ne!(sim.obc.mipi_shot.state, ShotState::Capturing);
     }
 }
 
@@ -2883,9 +2808,6 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                 s.obc.fpga_efuse = word & 2 != 0;
                 s.obc.usb = std::array::from_fn(|i| word & (1 << (2 + i)) != 0);
                 s.obc.mipi = [word & 0x40 != 0, word & 0x80 != 0];
-                if s.obc.mipi_route.is_some_and(|(board, _)| !s.obc.mipi[board]) {
-                    s.obc.mipi_route = None;
-                }
             }
             if word & 0x4000 != 0 {
                 s.exp.exp12v = word & 0x100 != 0;
@@ -3080,13 +3002,11 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
         },
         (1, 0x1B) => match proto::dec_rba_stat(p) {
             Some(m) => {
-                if p[3] & 0x80 != 0 {
+                if p[3] & 0x80 != 0 && (p[3] & 0x30 == 0 || p[3] & 0x40 != 0) {
                     let phase = (p[3] >> 4) & 3;
                     let wire = ((p[3] >> 6) & 1) as usize;
                     let outcomes = ["UNKNOWN","COMPLETED","CONFIRMED","OPEN_AT_START","OVERCURRENT","TIMEOUT","SENSOR_FAULT","ABORTED"];
-                    for i in 0..2 {
-                        s.exp.burn_last[i] = outcomes.get((p[1+i] >> 4) as usize).unwrap_or(&"UNKNOWN").to_string();
-                    }
+                    s.exp.burn_last = outcomes.get((p[2] >> 4) as usize).unwrap_or(&"UNKNOWN").to_string();
                     s.exp.burn_state = ["IDLE","ARMED","FIRING","POST_MONITOR"][phase as usize].into();
                     s.exp.burn_active_wire = (phase != 0).then_some(wire);
                     if phase != 1 { s.exp.burn_armed_until = None; }
@@ -3094,6 +3014,10 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                         s.live.burn_verify_until = None;
                         s.live.send(proto::rba_cfg_get(), Why::Refresh);
                     }
+                } else {
+                    s.exp.burn_state = "UNKNOWN".into();
+                    s.exp.burn_active_wire = None;
+                    s.exp.burn_armed_until = None;
                 }
                 s.exp.limit_touched = m.limit_touched;
                 s.exp.drv.inited = m.drv_init;
@@ -3198,7 +3122,6 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             if p.len() != 6 { return bad("uvc_stat"); }
             let states = u16::from_le_bytes([p[0], p[1]]);
             s.live.auto_mask = Some(p[2] & 15);
-            let mipi = u16::from_le_bytes([p[2] & 0xf0, p[3]]);
             for cam in 0..4 {
                 let phase = (states >> (4 * cam)) & 15;
                 let shot = &mut s.obc.usb_shot[cam];
@@ -3242,7 +3165,7 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                 if !matches!(phase,1|5) { s.live.cam_wait[i]=None; }
                 if matches!(phase,3|4|7) { s.live.cam_download_wait[i]=None; }
             }
-            update_mipi_summary(s, mipi)
+            (Level::Info, "Camera status updated".into())
         }
         (1, 0x16 | 0x17) if crate::collect::matches(cmd) => {
             (Level::Ok, "Collect reply".into())
@@ -3339,16 +3262,14 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                     s.exp.motor_pwm[motor] = index;
                 }
             }
-            for (i, bytes) in p[20..].chunks_exact(6).enumerate() {
-                let ms = u16::from_le_bytes([bytes[0],bytes[1]]) as i32;
-                if !(50..=30000).contains(&ms) { s.exp.burn_status_seen[i] = false; continue; }
-                let draft = &mut s.exp.burn_setup[i].burn_time_ms;
-                if *draft == s.exp.burn_applied_ms[i] { *draft = ms; }
-                s.exp.burn_applied_ms[i] = ms;
-                s.exp.burn_configured[i] = *draft == ms;
-                s.exp.burn_status_seen[i] = true;
-                s.exp.burn_attempt[i] = u16::from_le_bytes([bytes[2],bytes[3]]) as u32;
-                s.exp.burn_peak_ma[i] = u16::from_le_bytes([bytes[4],bytes[5]]) as u32;
+            let bytes = &p[26..32];
+            let ms = u16::from_le_bytes([bytes[0], bytes[1]]) as i32;
+            s.exp.burn_status_seen = (50..=30000).contains(&ms);
+            s.exp.burn_configured = s.exp.burn_status_seen && s.exp.burn_setup.burn_time_ms == ms;
+            if s.exp.burn_status_seen {
+                s.exp.burn_applied_ms = ms;
+                s.exp.burn_attempt = u16::from_le_bytes([bytes[2], bytes[3]]) as u32;
+                s.exp.burn_peak_ma = u16::from_le_bytes([bytes[4], bytes[5]]) as u32;
             }
             (Level::Ok, "RBA configuration read back".into())
         }
@@ -3486,15 +3407,19 @@ mod heater_reply_tests {
     }
 
     #[test]
-    fn mipi_power_uses_native_mask_on_both_transports() {
-        for mode in [Mode::Console, Mode::Rs422] {
-            let mut s = Sim::new();
-            s.live.mode = mode;
-            s.obc.mipi_sel = 1;
-            let cmd = plan(&mut s, "obc.mipi_power", &Act::Bool(true)).unwrap().remove(0);
-            assert_eq!((cmd.ty, cmd.addr), (1, 3));
-            assert_eq!(cmd.payload, 0x2080u16.to_le_bytes());
-        }
+    fn uvc_status_ignores_retired_mipi_bits_and_preserves_usb_and_ir() {
+        let mut s = Sim::new();
+        let reply = Reply {
+            ack: 1, code: 0x12, ok: true, payload: vec![3, 0, 0xf5, 0xff, 0x80, 0xc6],
+            text: String::new(), tx: String::new(), rx: String::new(), ms: 1,
+        };
+        let (level, _) = decode(&mut s, &proto::uvc_stat(), &reply);
+        assert!(matches!(level, Level::Info));
+        assert_eq!(s.live.auto_mask, Some(5));
+        assert_eq!(s.obc.usb_shot[0].state, ShotState::Saved);
+        assert_eq!(s.exp.camera[0].buffer_enabled, Some(false));
+        assert_eq!(s.exp.camera[1].buffer_enabled, Some(true));
+        assert!(s.exp.camera[1].initialized);
     }
 
     #[test]
@@ -3630,7 +3555,6 @@ mod exp_config_command_tests {
         for mode in [Mode::Rs422, Mode::Console] {
             let mut sim = Sim::new();
             sim.live.mode = mode;
-            sim.exp.burn_sel = 1;
             for (button, bytes) in [
                 ("exp.burn_arm", [2,2,1,0,0,0,0,0]), ("exp.burn",[2,2,2,0,0,0,0,0]),
                 ("exp.burn_abort",[0xa2,1,6,0,0,0,0,0]),
@@ -3640,9 +3564,31 @@ mod exp_config_command_tests {
                 assert_eq!((request[0].ty, request[0].addr), (1, 0x1a));
             }
             let request = plan(&mut sim, "exp.burn_apply", &Act::Run).unwrap();
-            assert_eq!(&request[0].payload[..5], &[2,2,1,0x88,0x13]);
-            assert!(proto::burn_time(1, 30001).is_err());
+            assert_eq!(&request[0].payload[..5], &[2,2,1,0x30,0x75]);
+            assert!(proto::burn_time(30001).is_err());
+            for mut cmd in [proto::burn_time(30000).unwrap(), proto::burn_control(1), proto::burn_control(2)] {
+                assert!(cmd.native_tc_valid());
+                cmd.payload[1] = 1;
+                assert!(!cmd.native_tc_valid());
+            }
         }
+    }
+
+    #[test]
+    fn reading_exp_duration_preserves_default_and_operator_edits() {
+        let mut sim = Sim::new();
+        let cmd = proto::rba_cfg_get();
+        let mut reply = Reply { ack: 1, code: 0x19, ok: true, payload: vec![0; 32],
+            text: String::new(), tx: String::new(), rx: String::new(), ms: 1 };
+        reply.payload[20..22].copy_from_slice(&30000u16.to_le_bytes());
+        reply.payload[26..28].copy_from_slice(&5000u16.to_le_bytes());
+        decode(&mut sim, &cmd, &reply);
+        assert_eq!(sim.exp.burn_setup.burn_time_ms, 30000);
+        assert_eq!(sim.exp.burn_applied_ms, 5000);
+        assert!(!sim.exp.burn_configured);
+        sim.set_num("exp.burn_time", 5000);
+        decode(&mut sim, &cmd, &reply);
+        assert!(sim.exp.burn_configured);
     }
 
     #[test]
@@ -3987,10 +3933,7 @@ fn apply_state(s: &mut Sim, j: &Json) {
     if let Some(d) = j.get("camera_led_duty_pct").f64() {
         s.obc.led_pwm = d as i32;
     }
-    let m = j.get("mipi");
-    if let (Some(b), Some(sn)) = (m.get("board").i64(), m.get("sensor").i64()) {
-        s.obc.mipi_route = Some(((b.max(1) as usize - 1).min(1), (sn.max(0) as usize).min(3)));
-    }
+
 }
 
 pub fn apply(s: &mut Sim, d: Done) {
@@ -4108,11 +4051,6 @@ pub fn apply(s: &mut Sim, d: Done) {
     }
     match d.result {
         Err(e) => {
-            if why == "obc.mipi_result" {
-                s.live.mipi_request_pending = false; // retry the status read on the next tick
-            } else if why == "obc.mipi_capture" {
-                s.live.finish_mipi();
-            }
             s.exp.flows.failed(&cmd, &e);
             if cmd.ty == 2 && cmd.addr == 0x0f && cmd.payload == [2] {
                 s.exp.flows.snapshot(&Json::Null, false, 0, s.t);
@@ -4132,10 +4070,6 @@ pub fn apply(s: &mut Sim, d: Done) {
                 s.live.cam_download_wait[camera] = None;
                 s.exp.camera[camera].result = e.clone();
                 if why=="exp.cam_capture" { s.exp.camera[camera].image_result=Some("failed".into()); }
-            }
-            if matches!(&d.why, Why::Action(id) if id == "obc.mipi_capture") {
-                s.obc.mipi_shot.state = ShotState::Failed;
-                s.obc.mipi_shot.note = e.clone();
             }
             s.live.record(Txn {
                 clock,
@@ -4186,18 +4120,15 @@ pub fn apply(s: &mut Sim, d: Done) {
                     Err(e) => s.transfer.fail(&e),
                 }
             }
-            if why == "obc.mipi_result" { s.live.mipi_request_pending = false; }
             let mut mcu_error = false;
-            let (mut lvl, mut summary) = if why == "obc.mipi_capture" {
-                apply_mipi_ack(s, &cmd, &r)
-            } else if r.is_err() {
+            let (mut lvl, mut summary) = if r.is_err() {
                 let mut message = format!("flight error 0x{:02X}", r.code);
                 if why == "obc.usb_fps" {
                     message.push_str("; FPS not confirmed. Check the camera and its selected resolution.");
                 }
                 (Level::Err, message)
             } else if cmd.ty == 0xFE {
-                apply_gui_hw(s, &d.why, &cmd, &r)
+                (Level::Ok, first_line(&r.text))
             } else {
                 decode(s, &cmd, &r)
             };
@@ -4396,16 +4327,16 @@ pub fn apply(s: &mut Sim, d: Done) {
                     }
                     if cmd.ty == 1 && cmd.addr == 0x1a && r.payload.len() == 4 {
                         match cmd.payload.as_slice() {
-                            [2, ch @ 1..=2, 1, ..] => {
-                                let wire = (*ch - 1) as usize;
+                            [2, 2, 1, ..] => {
+                                let wire = 1;
                                 s.exp.burn_armed_until = Some((wire, s.t + 5.0));
                                 s.exp.burn_state = "ARMED".into();
                                 s.exp.burn_active_wire = Some(wire);
                             }
-                            [2, ch @ 1..=2, 2, ..] => {
+                            [2, 2, 2, ..] => {
                                 s.exp.burn_armed_until = None;
                                 s.exp.burn_state = "FIRING".into();
-                                s.exp.burn_active_wire = Some((*ch-1) as usize);
+                                s.exp.burn_active_wire = Some(1);
                                 s.live.burn_verify_until = Some(s.t + 35.0);
                                 s.live.burn_verify_at = s.t + 0.5;
                             }
@@ -4446,121 +4377,6 @@ pub fn apply(s: &mut Sim, d: Done) {
             }
         }
     }
-}
-
-fn apply_mipi_ack(s: &mut Sim, cmd: &Cmd, reply: &Reply) -> (Level, String) {
-    s.live.mipi_request_pending = false;
-    let capture = cmd.addr == 0x11;
-    if !reply.ok || reply.ack != 1 || reply.code != cmd.addr || (capture && reply.payload.len()!=4) || (!capture && reply.payload!=cmd.payload) {
-        s.live.finish_mipi();
-        let note = format!("MIPI request refused or unconfirmed (code 0x{:02X})", reply.code);
-        if capture {
-            s.obc.mipi_shot.state = ShotState::Failed;
-            s.obc.mipi_shot.note = note.clone();
-        }
-        return (Level::Err, note);
-    }
-    let target = u32::from(capture) | (u32::from(cmd.payload[1]-1) << 1)
-        | (u32::from(cmd.payload[2]) << 2) | (u32::from(cmd.payload[4] & 63) << 4);
-    s.live.mipi_job = Some((target, s.t, s.t, capture));
-    if capture {
-        s.obc.mipi_shot.state = ShotState::Capturing;
-        s.obc.mipi_shot.path.clear();
-        s.obc.mipi_shot.bytes = 0;
-        s.obc.mipi_shot.note = "MIPI capture accepted".into();
-    }
-    (Level::Info, "MIPI request accepted".into())
-}
-
-fn update_mipi_summary(s: &mut Sim, word: u16) -> (Level, String) {
-    let state = (word >> 4) & 3;
-    let target = u32::from(word >> 6);
-    if let Some((expected, _, _, capture)) = s.live.mipi_job {
-        if state == 0 || target != expected {
-            s.live.finish_mipi();
-            let note = "MIPI request no longer present in OBC status";
-            if capture {
-                s.obc.mipi_shot.state = ShotState::Failed;
-                s.obc.mipi_shot.note = note.into();
-            }
-            return (Level::Warn, note.into());
-        }
-        if state != 1 { s.live.finish_mipi(); }
-    } else if s.live.mipi_request_pending || s.live.last_mipi_summary == Some(word >> 4) {
-        return (Level::Info, "Camera status updated".into());
-    }
-    s.live.last_mipi_summary = Some(word >> 4);
-    if state == 0 {
-        return (Level::Info, "Camera status updated".into());
-    }
-    let board = ((word >> 7) & 1) as usize;
-    let sensor = ((word >> 8) & 3) as usize;
-    let capture = word & 64 != 0;
-    let operation = if capture { "capture" } else { "route" };
-    let phase = ["idle","running","done","failed"][state as usize];
-    let note = format!("MIPI {} sensor {sensor}: {operation} {phase}", board + 1);
-    if state == 2 { s.obc.mipi_route = Some((board, sensor)); }
-    if capture {
-        s.obc.mipi_shot.state = match state {
-            1 => ShotState::Capturing,
-            2 => ShotState::Saved,
-            _ => ShotState::Failed,
-        };
-        s.obc.mipi_shot.path.clear();
-        s.obc.mipi_shot.bytes = 0;
-        s.obc.mipi_shot.note = note.clone();
-    }
-    (if state == 3 { Level::Err } else { Level::Info }, note)
-}
-
-fn apply_gui_hw(s: &mut Sim, why: &Why, cmd: &Cmd, r: &Reply) -> (Level, String) {
-    let id = match why {
-        Why::Action(id) => id.as_str(),
-        _ => "",
-    };
-    if id == "obc.mipi_capture" && !r.ok {
-        s.obc.mipi_shot.state = ShotState::Failed;
-        s.obc.mipi_shot.note = first_line(&r.text);
-        return (Level::Err, "MIPI capture or PNG conversion failed".into());
-    }
-    match id {
-        "obc.mipi_capture" => {
-            let mut args = cmd.text.split_whitespace().rev();
-            let sn = args
-                .next()
-                .and_then(|v| v.parse::<usize>().ok())
-                .filter(|&v| v < 4)
-                .unwrap_or(0);
-            let c = args
-                .next()
-                .and_then(|v| v.parse::<usize>().ok())
-                .and_then(|v| v.checked_sub(1))
-                .filter(|&v| v < 2)
-                .unwrap_or(0);
-            s.obc.mipi[c] = true;
-            s.obc.mipi_route = Some((c, sn));
-            if id == "obc.mipi_capture" {
-                let sh = &mut s.obc.mipi_shot;
-                if let Some(saved) = r.text.rsplit_once("Saved ").map(|(_, tail)| tail.trim()) {
-                    let (path, size) = saved.split_once(" (").unwrap_or((saved, ""));
-                    sh.path = path.to_string();
-                    sh.bytes = size
-                        .split_whitespace()
-                        .next()
-                        .and_then(|v| v.parse().ok())
-                        .unwrap_or(0);
-                    sh.state = ShotState::Saved;
-                    sh.note = format!("camera {} sensor {}, PNG from BG10 RAW", c + 1, sn);
-                } else {
-                    sh.state = ShotState::Failed;
-                    sh.note = "capture returned no saved file path".into();
-                    return (Level::Err, sh.note.clone());
-                }
-            }
-        }
-        _ => {}
-    }
-    (Level::Ok, first_line(&r.text))
 }
 
 fn note_link_error(s: &mut Sim, what: &str, e: &str) {
@@ -4811,7 +4627,6 @@ mod exp_native_telemetry_tests {
         apply(
             s,
             Done {
-                deferred: false,
                 cmd: Some(proto::tm_get()),
                 why: Why::Poll,
                 state: None,
@@ -5128,49 +4943,4 @@ mod flow_readback_tests {
         assert_eq!(s.exp.flows.channels[0].health, "EXP link unavailable");
     }
 
-}
-
-#[cfg(test)]
-mod mipi_rs422_tests {
-    use super::*;
-    #[test]
-    fn capture_tracks_native_summary_without_overwriting_usb_or_accepting_another_target() {
-        let mut s = Sim::new();
-        let command=proto::mipi_capture(2, 3, 71);
-        let ack=Reply { ack:1, code:0x11, ok:true, payload:vec![0;4], text:String::new(),
-                        tx:String::new(), rx:String::new(), ms:1 };
-        apply_mipi_ack(&mut s,&command,&ack);
-        assert!(s.live.mipi_active());
-        let identity=(7 << 10) | (3 << 8) | (1 << 7) | (1 << 6);
-        update_mipi_summary(&mut s,identity | 0x10 | 3);
-        assert_eq!(s.obc.mipi_shot.state,ShotState::Capturing);
-        update_mipi_summary(&mut s,identity | 0x20 | 3);
-        assert_eq!(s.obc.mipi_shot.state,ShotState::Saved);
-        assert_eq!(s.obc.mipi_route,Some((1,3)));
-        assert!(!s.live.mipi_active());
-        s.obc.mipi_route = None; // Rail was switched off after capture.
-        update_mipi_summary(&mut s, identity | 0x20);
-        assert_eq!(s.obc.mipi_route, None);
-        apply_mipi_ack(&mut s,&command,&ack);
-        assert_eq!(update_mipi_summary(&mut s,(identity ^ 1024) | 0x20).0, Level::Warn);
-        assert_eq!(s.obc.mipi_shot.state,ShotState::Failed);
-    }
-
-    #[test]
-    fn deferred_housekeeping_is_excluded_from_round_errors() {
-        let mut s = Sim::new();
-        s.live.round = Some(Round {
-            sent: 2,
-            done: 0,
-            ok: 0,
-            manual: false,
-            t0: Instant::now(),
-        });
-        s.round_progress(false, true);
-        assert_eq!(s.live.round.as_ref().unwrap().sent, 1);
-        s.round_progress(true, false);
-        assert!(s.live.round.is_none());
-        let update = s.live.last_update.as_ref().unwrap();
-        assert_eq!((update.sent, update.ok), (1, 1));
-    }
 }

@@ -18,10 +18,6 @@ use std::os::unix::{fs::OpenOptionsExt, net::UnixStream};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -465,19 +461,11 @@ pub enum Job {
 }
 
 pub struct Done {
-    /// A slow background read was postponed locally; no wire request or error.
-    pub deferred: bool,
     pub cmd: Option<Cmd>,
     pub why: Why,
     pub result: Result<Reply, String>,
     /// For `Job::State`.
     pub state: Option<Result<Json, String>>,
-}
-
-/// These reads use OBC state/cache and avoid direct EXP/PDU transactions.
-pub fn mipi_safe_poll(cmd: &Cmd) -> bool {
-    matches!((cmd.ty, cmd.addr), (0, 0) | (1, 0 | 1) | (4, 0 | 2))
-        || (cmd.ty == 2 && cmd.addr == 0x0f && matches!(cmd.payload.as_slice(), [2] | [3]))
 }
 
 fn next_job(queued: &VecDeque<Job>) -> usize {
@@ -488,16 +476,13 @@ fn next_job(queued: &VecDeque<Job>) -> usize {
             let priority = match job {
                 Job::Quit => 0,
                 Job::Cmd {
-                    why: Why::Action(id), ..
-                } if id == "obc.mipi_result" => 2,
-                Job::Cmd {
                     why: Why::Action(_),
                     ..
                 } => 1,
                 Job::Cmd {
                     why: Why::Refresh, ..
-                } => 3,
-                _ => 4,
+                } => 2,
+                _ => 3,
             };
             (priority, *index)
         })
@@ -508,7 +493,6 @@ pub struct Link {
     tx: Sender<Job>,
     rx: Receiver<Done>,
     handle: Option<JoinHandle<()>>,
-    mipi_active: Arc<AtomicBool>,
 }
 
 impl Link {
@@ -525,8 +509,6 @@ impl Link {
     pub(crate) fn with_transport(mut transport: Box<dyn Transport>) -> Link {
         let (jtx, jrx) = channel::<Job>();
         let (dtx, drx) = channel::<Done>();
-        let mipi_active = Arc::new(AtomicBool::new(false));
-        let worker_mipi_active = Arc::clone(&mipi_active);
         let handle = thread::spawn(move || {
             let mut queued = VecDeque::new();
             loop {
@@ -536,34 +518,14 @@ impl Link {
                 }
                 queued.extend(jrx.try_iter());
                 // Finish the current exchange, then prioritize explicit controls,
-                // MIPI results and action follow-ups over background telemetry.
+                // then action follow-ups over background telemetry.
                 let next = next_job(&queued);
                 let job = queued.remove(next).expect("queued job");
-                let postpone = worker_mipi_active.load(Ordering::Acquire)
-                    && matches!(&job, Job::Cmd { cmd, why: Why::Poll } if !mipi_safe_poll(cmd));
-                if postpone {
-                    if let Job::Cmd { cmd, why } = job {
-                        if dtx
-                            .send(Done {
-                                deferred: true,
-                                cmd: Some(cmd),
-                                why,
-                                result: Err(String::new()),
-                                state: None,
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    continue;
-                }
                 let done = match job {
                     Job::Quit => break,
                     Job::Cmd { cmd, why } => {
                         let result = if cmd.implemented_in_v12() { transport.exec(&cmd) } else { Err("Unavailable in ICD v1.2".into()) };
                         Done {
-                            deferred: false,
                             cmd: Some(cmd),
                             why,
                             result,
@@ -580,12 +542,7 @@ impl Link {
             tx: jtx,
             rx: drx,
             handle: Some(handle),
-            mipi_active,
         }
-    }
-
-    pub fn set_mipi_active(&self, active: bool) {
-        self.mipi_active.store(active, Ordering::Release);
     }
 
     pub fn send(&self, cmd: Cmd, why: Why) {
@@ -780,7 +737,7 @@ mod scheduler_tests {
         }
     }
     #[test]
-    fn serial_worker_prioritizes_controls_then_mipi_and_resumes_slow_polls() {
+    fn serial_worker_prioritizes_actions_then_refreshes_then_polls() {
         let (seen, events) = channel();
         let (release, gate) = channel();
         let link = Link::with_transport(Box::new(Gated {
@@ -794,11 +751,7 @@ mod scheduler_tests {
         );
         link.send(proto::rba_stat(), Why::Poll);
         link.send(proto::ping(), Why::Poll);
-        link.set_mipi_active(true);
-        link.send(
-            proto::uvc_stat(),
-            Why::Action("obc.mipi_result".into()),
-        );
+        link.send(proto::uvc_stat(), Why::Refresh);
         link.send(proto::sys_rtc_get(), Why::Action("read clock".into()));
         // An exchange already in flight must finish before any new frame starts.
         assert!(events.recv_timeout(Duration::from_millis(20)).is_err());
@@ -808,48 +761,9 @@ mod scheduler_tests {
             "sys_rtc_cfg rtc get"
         );
         release.send(()).unwrap();
-        assert_eq!(events.recv_timeout(Duration::from_secs(2)).unwrap(), "uvc_stat");
-        release.send(()).unwrap();
-        assert_eq!(events.recv_timeout(Duration::from_secs(2)).unwrap(), "ping");
-        release.send(()).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let mut done = vec![];
-        while done.len() < 5 && Instant::now() < deadline {
-            done.extend(link.drain());
-            thread::yield_now();
+        for expected in ["uvc_stat", "rba_stat", "ping"] {
+            assert_eq!(events.recv_timeout(Duration::from_secs(2)).unwrap(), expected);
+            release.send(()).unwrap();
         }
-        assert_eq!(done.len(), 5);
-        let deferred: Vec<_> = done.iter().filter(|d| d.deferred).collect();
-        assert_eq!(deferred.len(), 1);
-        assert_eq!(deferred[0].cmd.as_ref().unwrap().text, "rba_stat");
-        link.set_mipi_active(false);
-        link.send(proto::rba_stat(), Why::Poll);
-        assert_eq!(
-            events.recv_timeout(Duration::from_secs(2)).unwrap(),
-            "rba_stat"
-        );
-        release.send(()).unwrap();
-    }
-    #[test]
-    fn fast_reads_are_kept_and_explicit_slow_reads_are_not_postponed() {
-        assert!(mipi_safe_poll(&proto::tm_obc_get()));
-        assert!(mipi_safe_poll(&proto::exp_csp_snapshot(2)));
-        assert!(!mipi_safe_poll(&proto::exp_run("camera_status 0")));
-        let mut queue = VecDeque::new();
-        queue.push_back(Job::Cmd {
-            cmd: proto::ping(),
-            why: Why::Poll,
-        });
-        queue.push_back(Job::Cmd {
-            cmd: proto::uvc_stat(),
-            why: Why::Action("obc.mipi_result".into()),
-        });
-        queue.push_back(Job::Cmd {
-            cmd: proto::exp_stat(),
-            why: Why::Action("read status".into()),
-        });
-        assert_eq!(next_job(&queue), 2);
-        queue.push_back(Job::Quit);
-        assert_eq!(next_job(&queue), 3);
     }
 }

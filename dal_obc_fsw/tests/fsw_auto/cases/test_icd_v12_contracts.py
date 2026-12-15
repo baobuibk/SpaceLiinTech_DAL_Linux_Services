@@ -150,7 +150,7 @@ class IcdV12Contracts(FswTestCase):
         self.assertEqual([row["device"] for row in cameras], ["USB1", "USB2", "USB3", "USB4"])
         self.assertEqual([row["status"] for row in cameras], ["OK", "FAIL", "FAIL", "OK"])
         images = {row["value"] for row in cameras if row["status"] == "OK"}
-        self.assertEqual(images, {name[:-4] + "U1.7z", name[:-4] + "U4.7z"})
+        self.assertEqual(images, {name[:-4] + "U1.jpg", name[:-4] + "U4.jpg"})
         hk, sci1, _ = struct.unpack("<III", self.link.txrx(3, 0, b'\xff').expect_ack(3, 0, 12))
         found = set()
         for index in range(sci1):
@@ -263,9 +263,9 @@ class IcdV12Contracts(FswTestCase):
             time.sleep(0.02)
         self.assertEqual(mipi, 0)
         self.assertEqual(ir, 0x8080)  # Both MCU buffer outputs are known low.
-        images = list((self.fsw.data_dir).glob("USB1_*.7z"))
+        images = list((self.fsw.data_dir).glob("USB1_*.jpg"))
         assert len(images) == 1
-        assert images[0].name in {time.strftime("USB1_%m%d%H%M%S.7z", time.gmtime(t))
+        assert images[0].name in {time.strftime("USB1_%m%d%H%M%S.jpg", time.gmtime(t))
                                   for t in range(started, int(time.time()) + 1)}
         # The fixture uses a separate capture directory. Register the JPEG at
         # its normal catalog location and verify all 19 filename bytes on wire.

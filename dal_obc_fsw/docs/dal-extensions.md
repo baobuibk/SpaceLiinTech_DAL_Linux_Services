@@ -28,7 +28,6 @@ The LEV commands are implemented in the [LEV service](LEV_ICD.md). The entries b
 | Power and power telemetry | `pwr_en`, `pwr_adj_cfg`, `pwr_stat` | Switched rails, PDU setpoint and available measurements |
 | UVC capture | `uvc_cfg`, `uvc_ctl`, `uvc_stat` | Four-camera aggregate job status at 01/12; collect saved images with data transfer |
 | EXP IR cameras | `uvc_cfg ir`, `uvc_ctl ir`, `uvc_stat` | Configure either camera, initialize it, switch its I²C buffer, capture and follow its image through EXP and OBC storage |
-| OBC MIPI | `uvc_cfg mipi`, `uvc_ctl mipi`, `uvc_stat` | Select board/sensor, apply route, capture RAW and PNG, follow job state. Use SCI1 file transfer to collect images |
 | Thermal outputs | `thm_cfg`, `thm_ctl`, `thm_stat` | Heater limits and independent IR duty, max duty (0–100%), PWM and ON time (0–5000 ms). ON uses the EXP preset, OFF stops output, and status reports applied logical duty |
 | Heater profiles | 02/03, 02/04 | Unimplemented |
 | Point-based IR temperature control | `thm_cfg`, `thm_ctl`, `thm_stat` | IR profile configuration, control and status |
@@ -48,7 +47,7 @@ These operations lack a mapping through the current FSW console and RS-422 paylo
 | PDU | Clear latched fault, change heartbeat settings/timing |
 | EXP maintenance | Execute an arbitrary UART/CSP command, inspect a raw CSP table, submit a generic job or query its result |
 | IR cameras | Scan its branch or program its I²C address, standalone temperature monitor start, stop and interval, detailed temperatures and coordinates, standalone point sampling, image ticket and PSRAM-download progress. The PI controller has its own native start/stop |
-| Burn wire | Per-wire settings, burn request/arm/fire/abort, current history and result. MOTOR rail power is available separately |
+| Burn wire | Only Burn wire 1 is exposed via rba_cfg, rba_ctl and rba_stat. Other EXP-local wire settings and detailed current history stay local |
 | Flow diagnostics | Enable/disable, initialize, force a fresh measurement, select medium, read product ID, flags, age, sequence and error counters |
 | Motor and rail diagnostics | DRV identity scan, operating mode, limit mapping/polarity, rail owner and refusal details, ownership-confirmed emergency power-off. Controls that require this information cannot verify their prerequisites remotely |
 | Fluidics, profiles and telemetry | Explicit pump initialization, targeted heater/IR profile configuration GET, raw OBC housekeeping snapshot (including OBC BME gas), detailed heater diagnostics and IR camera feedback telemetry |

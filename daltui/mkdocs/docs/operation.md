@@ -40,9 +40,9 @@ On **OBC → Overview → Set Time**, press `Enter` to edit the UTC clock. Enter
 
 ### OBC Camera page
 
-Select **OBC → Camera**. The left panel controls four USB power switches, the selected capture camera, CAMERA_LED PWM, and JPEG capture. The right panel selects MIPI camera 1 or 2 and one of its four AR2020 sensors, then powers, routes, or captures from that selection. Use `j`/`k` to move between controls, `h`/`l` to change selections or PWM, and `Enter` to run an action. The capture status and saved file path appear below each panel.
+Select **OBC → Camera**. The USB panel controls four USB power switches, the selected capture camera, CAMERA_LED PWM, and JPEG capture. Use `j`/`k` to move between controls, `h`/`l` to change selections or PWM, and `Enter` to run an action. The capture status and saved file path appear below each panel.
 
-The flight software stores USB JPEGs at `/home/bee/data/images/usb/USB<camera index>_<request id>.jpg`. MIPI capture saves a 39,321,600-byte BG10 RAW frame and a 5120×3840 PNG at `/home/bee/data/images/mipi/M<camera index><sensor>_<sequence>.raw` and `.png` (indices start at zero). `DAL_UVC_DATA_DIR` and `DAL_GUI_MIPI_DATA_DIR` override those directories. USB capture uses `service/usb_cam` with a saved UVC profile (default MJPG 1920×1080). The Yocto script `/home/root/tools/camera_tools/capture_ar2020.sh` captures the AR2020 RAW frame; `/home/root/tools/bin/raw_png` converts it to PNG. On Console or RS-422, select the MIPI camera and sensor, switch Power (selected) ON and press Capture PNG. DALTUI sends one uvc_ctl request for routing and capture, then polls uvc_stat until completion. Browse SCI1 in Data transfer for the saved image. USB LED PWM is part of the USB profile.
+Each USB shot is published as an encrypted 7z archive with the original JPEG inside. Use SCI1 in Data transfer to download it.
 
 ### EXP IR LEDs and burn wire
 
@@ -50,16 +50,9 @@ Use **EXP → IR LEDs**. The page has Output / EXP, Config draft, and Control co
 The IR page's left panels show the EXP 12 V rail, each LED's active state and actual duty, and the selected channel's limits. Entering the page reads `ir_status` once; **Read status** refreshes those details on demand. This page does not show heater or pump telemetry.
 The firmware also has a lower-level minimum-off interval and separate camera-feedback/temperature-PID profiles. Its `ir_cfg_set` CLI exposes only the three limits above; these other modes are outside this manual IR page.
 
-Use **EXP → Burn wire** to select wire 0 or 1. The three persisted configuration fields are:
+Use **EXP → Burn wire** for Burn wire 1. **Burn time** defaults to 30000 ms and accepts 50–30000 ms. **Read status** shows the duration stored on EXP. Use **Set config** to persist the displayed draft if it differs. The panel shows MOTOR rail power, runtime state and the last result for this wire.
 
-| Field | Allowed value |
-| --- | --- |
-| PWM duty | 1–100% |
-| Burn time | 50–1,000 ms; one continuous PWM interval |
-| Maximum total current | 1–3,000 mA absolute MOTOR 12 V rail current, including other loads |
-
-**Persist config** sends `burn_cfg_set` for all three fields; **Read status** verifies what EXP stored. The MCU rejects old ten-field FRAM configurations after upgrade, so configure each wire again. Turn the **MOTOR** rail on, select the wire, then **Arm selected**. It expires after five seconds. The burn confirmation uses CANCEL and FIRE buttons; **Abort** switches both outputs off. Burn control uses the MOTOR rail and fresh PAC feed measurements; the MCU retains a fixed 8–16 V motor-rail check. `COMPLETED` means the timed pulse ended and does not prove the wire separated. The rig models these steps without driving hardware.
-The Burn page's left panels show the MOTOR rail, arm/fire state, active wire, configuration status and last result for both wires. Entering the page reads `burn_status` once; arm, fire, abort and persist actions refresh it again. Heater and pump panels remain on the EXP Overview page.
+**Burn request** uses a five-second confirmation with CANCEL initially selected. **Abort** releases the shared driver. A completed result reports the end of the timed pulse.
 
 ### 1.3 Sandbox with the real flight software
 
@@ -100,14 +93,6 @@ cd ~/Linux_DAL/service/daltui
 ```
 
 The `^` anchor matters: the `-v` log has other lines containing the word CONSOLE.
-
-For MIPI, use Console mode and select **OBC → Camera → MIPI → Capture**. The rig
-simulates the camera and converter, creating a black test PNG and matching RAW file.
-Inspect the files while the rig runs:
-
-```bash
-ls -lh "$(awk '/^MIPI_DATA / {print $2}' /tmp/rig.out)"
-```
 
 Ctrl+C removes the rig's temporary directory, so copy any files you need first.
 
@@ -231,7 +216,7 @@ On a serial console, set the size first: `stty rows 40 cols 120`.
 2. Open CFG and read the command history. Each line is one command with its TC and TM.
 3. Switch to AUTO (HOME, `h`) for continuous monitoring. The poll interval is on CFG (0.5 to 10 s).
 4. Controls are real: rails, pumps, motors, burn wire and heaters act on the hardware. Frequency, voltage and speed are staged and only sent by the matching Set / Jog action; `[ ! ]` actions open a confirmation dialog with CANCEL selected.
-5. Controls shown as `[ n/a ]` have no command on the selected transport; MIPI route/capture require Console mode, while reboot and EXP reset are not wired. The UI never sends `reboot`.
+5. Controls shown as `[ n/a ]` have no command on the selected transport; reboot and EXP reset are not wired. The UI never sends `reboot`.
 
 ### 2.6 RS-422 on the board
 

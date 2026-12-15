@@ -72,20 +72,19 @@ OBC and EXP tabs have several pages, switched with `<` / `>` (or `,` / `.`). The
 | Tab | Pages |
 | --- | --- |
 | SYSTEM | Housekeeping, Power Supply and Self-test each show status on the left and controls in the right third. On wide terminals the control column lines up with the PDU card below. |
-| OBC | **Overview**: system, devices, temperatures, 8 PAC1934 rails; eFuses, editable UTC Set Time, reboot. **Camera**: USB controls and JPEG capture on the left; CAMERA_LED PWM, four USB power switches, camera selection and manual exposure/focus. Select **Resolution**, choose the MJPG size, then press Enter to apply it to the selected USB camera (Esc cancels). The OBC saves the verified size and selects the matching frame rate. The initial resolution is 1920x1080. Choose **Frame rate (fps)** and press Enter to send a rate-only `uvc_cfg` request for that camera. The row initially shows 60 (default) and displays the verified rate after a configuration reply. With the HD USB Camera (05a3:4689), select **Capture JPEG** directly to capture at 1920x1080 and 60 fps. A saved resolution takes precedence. Under **Settings**, edit **Exposure** and **Focus**, then select **Apply settings** to send them to that camera. MIPI controls and PNG capture on the right; two boards with four sensors each. Select the board and sensor, turn Power (selected) ON and press Capture PNG. The original RAW is retained. Capture status and saved paths appear below the controls. |
-| EXP | **Overview**: rails, heaters, IR, burn wire, MCU reset. **Pump U11** (single pump): set/read type, detect, init, frequency, voltage, enable. **Pump U15** (four-channel): detect, init, channel, shared frequency, per-channel voltage, enable. **Flow sensors**: F1/F2 status and settings. **Motor**: MOTOR rail, DRV8910, per-motor mode, max speed, PWM, optical MIN/MAX mapping and polarity; separate MANUAL and OPERATION command panels. **Delivery_cfg**: hardware mapping and the B1–B3 sequence. **Collection_cfg**: valve and pump mapping, auto-stop and collection status. **IR LEDs**: output status and limits, select channel, stage duty and PWM limits, queue configuration, read status, on/off. **IR Camera**: configure either EXP MLX9064x camera, enable its I2C buffer, detect/init/capture, inspect the PSRAM object ID, automatically display the full-frame maximum and its coordinates after capture, and request fresh point/window temperatures using center X/Y and delta. **IR Temp**: temperature monitor and heater control. **Burn wire**: runtime and both wire status cards, separate controls per wire, Set config, Read status, and a timed Burn request confirmation. **Heater**: manual limits/duty, PID profile configuration, auto start/stop/resume and profile status. **Sensor**: BME688 and IMU settings. |
+| OBC | **Overview**: system, devices, temperatures, 8 PAC1934 rails; eFuses, editable UTC Set Time, reboot. **Camera**: USB controls and JPEG capture; CAMERA_LED PWM, four USB power switches, camera selection and manual exposure/focus. Select **Resolution**, choose the MJPG size, then press Enter to apply it to the selected USB camera (Esc cancels). The OBC saves the verified size and selects the matching frame rate. The initial resolution is 1920x1080. Choose **Frame rate (fps)** and press Enter to send a rate-only `uvc_cfg` request for that camera. The row initially shows 60 (default) and displays the verified rate after a configuration reply. With the HD USB Camera (05a3:4689), select **Capture JPEG** directly to capture at 1920x1080 and 60 fps. A saved resolution takes precedence. Under **Settings**, edit **Exposure** and **Focus**, then select **Apply settings** to send them to that camera. Capture status and saved paths appear below the controls. |
+| EXP | **Overview**: rails, heaters, IR, burn wire, MCU reset. **Pump U11** (single pump): set/read type, detect, init, frequency, voltage, enable. **Pump U15** (four-channel): detect, init, channel, shared frequency, per-channel voltage, enable. **Flow sensors**: F1/F2 status and settings. **Motor**: MOTOR rail, DRV8910, per-motor mode, max speed, PWM, optical MIN/MAX mapping and polarity; separate MANUAL and OPERATION command panels. **Delivery_cfg**: hardware mapping and the B1–B3 sequence. **Collection_cfg**: valve and pump mapping, auto-stop and collection status. **IR LEDs**: output status and limits, select channel, stage duty and PWM limits, queue configuration, read status, on/off. **IR Camera**: configure either EXP MLX9064x camera, enable its I2C buffer, detect/init/capture, inspect the PSRAM object ID, automatically display the full-frame maximum and its coordinates after capture, and request fresh point/window temperatures using center X/Y and delta. **IR Temp**: temperature monitor and heater control. **Burn wire**: runtime, status and control for Burn wire 1, Set config, Read status, and a timed Burn request confirmation. **Heater**: manual limits/duty, PID profile configuration, auto start/stop/resume and profile status. **Sensor**: BME688 and IMU settings. |
 | PDU | Mode, flags, VOUT/+12/+5_TRANS/+5 rails, faults, events; VOUT/TRANS enable, setpoint, fault clear, PDU reset |
 | LOG | Every command, refusal and fault, newest last |
 
 On RS-422, **SYSTEM → Run self-test** sends sys_info with one byte (01). **Result CSV [Data transfer]** opens the file page. After completion, list files, choose HK, select the index showing ST_MMDDHHMMSS.csv, then download. The local console also supports Read status.
 
 Capture JPEG and USB self-test produce one encrypted 7z archive per shot. In SCI1,
-download the archive and open it with 7-Zip using the shared password `slt_dal`.
+download the file with the `.jpg` suffix and open it with 7-Zip using the shared password `slt_dal`. Extract into another folder to view the JPEG of the same name.
 The enclosed JPEG retains the archive stem and EXIF capture metadata.
 
-Capture paths follow the flight software: USB `/home/bee/data/images/usb/USBn_MMDDHHMMSS.7z`
-(MJPG), MIPI `/home/bee/data/images/mipi/Mcs_NNNNNN.png` with a matching `.raw`
-(5120x3840 BG10) retained alongside it.
+Capture paths follow the flight software: USB `/home/bee/data/images/usb/USBn_MMDDHHMMSS.jpg`
+(MJPG).
 Frequency, voltage and speed values are *staged*: they change on screen (yellow `->` shows
 the pending value) and are only sent by the matching Set / Jog action, like the firmware CLI.
 
@@ -103,7 +102,7 @@ supervises the mapped MIN/MAX switches; **HOME** still uses HOME. Read settings 
 mapping before those actions. The built-in simulator models mode selection and finite steps,
 but does not simulate physical optical switch transitions.
 
-In **OBC → Camera**, set **Video duration (s)** (1–60, initially 10), select **Record video**, and watch the USB capture status. **Stop recording** finishes the selected camera's clip early. The OBC also finishes it if the PC disconnects. After **Video saved**, list SCI1 products in Data Transfer and download `USBn_MMDDHHMMSSV.7z`. Open it in 7-Zip with the shared password `slt_dal` to extract `USBn_MMDDHHMMSS.avi`. Finalizing includes encryption and archive verification.
+In **OBC → Camera**, set **Video duration (s)** (1–60, initially 10), select **Record video**, and watch the USB capture status. **Stop recording** finishes the selected camera's clip early. The OBC also finishes it if the PC disconnects. After **Video saved**, list SCI1 products in Data Transfer and download `USBn_MMDDHHMMSSV.jpg`. Open it in 7-Zip with the shared password `slt_dal` to extract `USBn_MMDDHHMMSS.avi`. Finalizing includes encryption and archive verification.
 
 ## EXP heater control
 
@@ -189,9 +188,7 @@ The staged I2C address in **Apply settings** selects an address already programm
 **Program sensor addr** changes the physical address with only that branch enabled; power-cycle
 the sensor if the MCU reports `restart_required=1`.
 
-Capture PNG selects the MIPI route and captures through `uvc_ctl` (01/11), and status uses `uvc_stat` (01/12) on both links. RS-422 clients require updated OBC FSW; they poll the
-accepted job until PNG saved or failed, even in control-only mode. PNG/RAW files
-remain on OBC; use SCI1 Data transfer to download them. EXP temperatures and flows use
+EXP temperatures and flows use
 native ICD v1.2 `tm_get` in Console and RS-422 modes. EXP reset sends `sys_rtc_cfg exp reset`.
 Reset PDU sends `sys_rtc_cfg pdu reset`. Both use explicit button
 confirmation. Ranges for pump frequency/voltage and motor speed are the firmware
@@ -219,9 +216,7 @@ python3 tools/fsw_rig.py --periodic-logs on   # show routine CSP/PDU polling aga
 ./target/release/daltui --console <CONSOLE>
 ```
 
-Run the rig and daltui in separate terminals. In Console mode, MIPI capture writes a
-synthetic 5120×3840 PNG and its RAW frame under the printed `MIPI_DATA` directory.
-Inspect or copy them before stopping the rig; Ctrl+C removes its temporary directory.
+Run the rig and DALTUI in separate terminals.
 
 On the OBC set `DAL_OBC_RS422_SOCKET=/run/dal/dal_obc_fsw/rs422.sock` in `/etc/default/dal-obc-fsw`
 and restart `dal_obc_fsw`. The frame socket serves one client at a time, so daltui keeps a single
@@ -280,7 +275,8 @@ sample. Average measurement requires the new EXP firmware's optional `mean` mode
 
 ### Burn request confirmation
 
-On **Burn wire**, each wire has **Set config**, **Read status**, and **Burn request [RUN]**.
+On **EXP → Burn wire**, Burn wire 1 has **Set config**, **Read status**, and **Burn request [RUN]**.
+The duration defaults to **30000 ms** (adjustable from 50 to 30000 ms). **Read status** shows the applied EXP value. If it differs from the draft, use **Set config** to apply the draft before requesting a burn.
 Burn request opens a five-second dialog with **CANCEL** selected by default and
 sends the internal arm request for that wire. Use arrows or Tab to select CANCEL
 or FIRE, then Enter; Esc cancels. FIRE requires a matching, unexpired arm
@@ -468,7 +464,7 @@ native error or transport failure clears the affected EXP telemetry instead of
 retaining a stale reading. Control-only mode still needs explicit UPDATE/manual
 or `--poll` for automatic collection. No new ICD payload fields or schema are added.
 
-Burn wire power: both BURN 0 CONTROL and BURN 1 CONTROL start with
+The BURN 1 CONTROL panel starts with
 **Power → Motor power [ON/OFF]**. This is the same shared MOTOR 12 V rail as
 EXP Overview and Motor, using native ICD `pwr_en on 0x400` or `pwr_en off 0x400` (01/03).
 Turning the rail ON does not arm or fire a wire. Burn request keeps its separate
@@ -519,19 +515,6 @@ Flow and Temperature occupy separate, stable rows for both measurements and n/a.
 Both Enable and Disable remain visible and selectable. Enable is dimmed gray when
 MCU-applied enable is true; Disable is dimmed gray when it is false. Unknown state
 leaves both in their normal colors. This matches the camera buffer button style.
-
-### MIPI result priority during polling
-
-With `--rs422 ... --poll`, MIPI status queries bypass queued housekeeping reads
-and are issued once per second after the previous status reply. There is at most
-one outstanding MIPI request. Explicit operator commands retain higher priority;
-the current serial exchange always finishes before another frame is sent.
-While a MIPI job is active, background reads requiring direct EXP/PDU transactions
-are postponed. Already queued slow reads are locally skipped and excluded from
-housekeeping success/error counts. Fast OBC/cache reads continue; the full polling
-set resumes after completion, rejection or timeout. Explicit operator reads are
-preserved. A transient status transport error triggers another status read. This scheduling change needs only a rebuilt
-DALTUI client; it does not change FSW or RS-422 frame/payload definitions.
 
 ### EXP Collection_cfg
 

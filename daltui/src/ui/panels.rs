@@ -831,60 +831,49 @@ fn exp_burn(s: &Sim) -> (Vec<Panel>, Vec<Panel>) {
             Color::White,
         ),
     ];
-    let mut wires = Vec::new();
-    for selected in 0..2 {
-        let config = vec![
-            kv1(
-                "Status",
-                12,
-                if !e.burn_status_seen[selected] {
-                    "not read"
-                } else if e.burn_configured[selected] {
-                    "configured"
-                } else {
-                    "incomplete"
-                },
-                if e.burn_configured[selected] {
-                    Color::Green
-                } else {
-                    Color::Yellow
-                },
-            ),
-            kv1(
-                "Burn time",
-                12,
-                if e.burn_status_seen[selected] { format!("{} ms", e.burn_applied_ms[selected]) } else { "—".into() },
-                Color::White,
-            ),
-            kv1(
-                "Last result",
-                12,
-                e.burn_last[selected].clone(),
-                Color::White,
-            ),
-            kv1(
-                "Attempts",
-                12,
-                e.burn_attempt[selected].to_string(),
-                Color::White,
-            ),
-            kv1(
-                "Peak delta",
-                12,
-                format!("{} mA", e.burn_peak_ma[selected]),
-                Color::White,
-            ),
-        ];
-        wires.push(p(
-            if selected == 0 {
-                "WIRE 0 STATUS"
+    let config = vec![
+        kv1(
+            "Status",
+            12,
+            if !e.burn_status_seen {
+                "not read"
+            } else if e.burn_configured {
+                "configured"
             } else {
-                "WIRE 1 STATUS"
+                "incomplete"
             },
-            config,
-        ));
-    }
-    (vec![p("BURN RUNTIME", runtime)], wires)
+            if e.burn_configured {
+                Color::Green
+            } else {
+                Color::Yellow
+            },
+        ),
+        kv1(
+            "Burn time",
+            12,
+            if e.burn_status_seen { format!("{} ms", e.burn_applied_ms) } else { "—".into() },
+            Color::White,
+        ),
+        kv1(
+            "Last result",
+            12,
+            e.burn_last.clone(),
+            Color::White,
+        ),
+        kv1(
+            "Attempts",
+            12,
+            e.burn_attempt.to_string(),
+            Color::White,
+        ),
+        kv1(
+            "Peak delta",
+            12,
+            format!("{} mA", e.burn_peak_ma),
+            Color::White,
+        ),
+    ];
+    (vec![p("BURN RUNTIME", runtime)], vec![p("WIRE 1 STATUS", config)])
 }
 
 /// `applied` value with the staged one in yellow while they differ.

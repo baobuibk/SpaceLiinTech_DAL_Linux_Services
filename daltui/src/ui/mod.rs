@@ -773,15 +773,9 @@ fn draw_subsystem(f: &mut Frame, st: &State, sub: Sub, area: Rect) {
         return;
     }
     if sub == Sub::Exp && st.page[sub.idx()] == 5 {
-        let cols = Layout::horizontal([
-            Constraint::Percentage(34),
-            Constraint::Percentage(33),
-            Constraint::Percentage(33),
-        ])
-        .split(rows[1]);
+        let cols = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).split(rows[1]);
         panels::draw_burn(f, st, cols[0]);
-        controls::draw_burn(f, st, cols[1], 0);
-        controls::draw_burn(f, st, cols[2], 1);
+        controls::draw_burn(f, st, cols[1]);
         return;
     }
     if sub == Sub::Exp && st.page[sub.idx()] == 8 {
@@ -1097,7 +1091,7 @@ mod camera_layout_tests {
         terminal.draw(|f| draw(f, &mut st)).unwrap();
         let buffer = terminal.backend().buffer();
         let rows: Vec<String> = (0..35)
-            .map(|y| (0..50).map(|x| buffer[(x, y)].symbol()).collect())
+            .map(|y| (0..100).map(|x| buffer[(x, y)].symbol()).collect())
             .collect();
         let first = rows.iter().position(|row| row.contains("─ Power ")).unwrap();
         let labels = [
@@ -1119,7 +1113,7 @@ mod camera_layout_tests {
             st.sel[Sub::Obc.idx()][1] = selection;
             terminal.draw(|f| draw(f, &mut st)).unwrap();
             let buffer = terminal.backend().buffer();
-            let row: String = (0..50).map(|x| buffer[(x, y)].symbol()).collect();
+            let row: String = (0..100).map(|x| buffer[(x, y)].symbol()).collect();
             assert!(!row.contains("(default)"));
             for (text, color) in [
                 ("Resolution", Color::White),
@@ -1135,7 +1129,7 @@ mod camera_layout_tests {
     }
 
     #[test]
-    fn obc_mipi_capture_follows_power_in_rendered_panel() {
+    fn obc_camera_displays_usb_controls() {
         let mut st = State::new();
         st.tab = Tab::Obc;
         st.page[Sub::Obc.idx()] = 1;
@@ -1143,11 +1137,10 @@ mod camera_layout_tests {
         terminal.draw(|f| draw(f, &mut st)).unwrap();
         let buffer = terminal.backend().buffer();
         let rows: Vec<String> = (0..40)
-            .map(|y| (60..120).map(|x| buffer[(x, y)].symbol()).collect())
+            .map(|y| (0..120).map(|x| buffer[(x, y)].symbol()).collect())
             .collect();
-        let power = rows.iter().position(|row| row.contains("Power (selected)")).unwrap();
-        assert!(rows[power + 1].contains("Capture PNG"));
-        assert!(!rows.iter().any(|row| row.contains("Apply route")));
+        assert!(rows.iter().any(|row| row.contains("USB cameras")));
+        assert!(!rows.iter().any(|row| row.contains("MIPI") || row.contains("Capture PNG")));
     }
 
     #[test]

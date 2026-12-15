@@ -12,9 +12,9 @@ The host RS-422 audit exercised all **42 native command addresses** on **2026-11
 
 **2026-11-25 follow-up:** Three focused host tests passed. They checked valid-length requests for all ten missing addresses, the unavailable MLX average in `tm_get`, and IR LED field configuration and preset ON over console and RS-422 with packed status readback. See the [missing PDF commands](dal-extensions.md#pdf-commands-awaiting-implementation) and the [DALTUI operations still without a public mapping](dal-extensions.md#functions-without-an-equivalent-in-the-implemented-public-payloads).
 
-The camera-family mapping has host coverage for USB capture, MIPI route/capture, IR configuration, initialization, capture and matching OBC file confirmation. Hardware qualification of the revised payloads is pending.
+The camera-family mapping has host coverage for USB capture, rejection of MIPI requests, IR configuration, initialization, capture and matching OBC file confirmation. Hardware qualification of the revised payloads is pending.
 
-Two MIPI integration tests passed on the host with simulated camera hardware. They exercised asynchronous capture and route, console/RS-422 status agreement, saved RAW and PNG, duplicate requests, busy rejection and capture failure. Repeat with `make fsw-sim-test FSW_TEST_ARGS="-k MipiJobs"`.
+The MipiRetired tests cover rejection of retired MIPI requests on both links and reserved bits in the six-byte status reply.
 
 Physical OBC/RS-422 qualification is pending. See [validation results](#validation-results) for the latest motor qualification and the archived audit. To repeat the focused check, run `make fsw-sim-test FSW_TEST_ARGS="-k icd_v12_audit"` from the flight software directory.
 
@@ -110,7 +110,7 @@ opaque payload semantics remain subject to the findings elsewhere on this page.
 | `01/06` | [sen_stat](icd1.2.md#cmd-01-06) | **1** | N ≤ **200** | 16 | PASS envelope; selectors 0–4; `handle_sensor_stat_v12`; aggregate 58 bytes |
 | `01/10` | [uvc_cfg](icd1.2.md#cmd-01-10) | 0/32 | 32 | 16–17 | PASS envelope; default GET camera 1; helper stall risk above |
 | `01/11` | [uvc_ctl](icd1.2.md#cmd-01-11) | 8 | ACK4 | 17 | PASS envelope; queue accepted is not capture completion |
-| `01/12` | [uvc_stat](icd1.2.md#cmd-01-12) | 0 | **6** | 17–18 | PASS envelope; USB states in bytes 0–1, MIPI in 2–3, IR0/IR1 in 4/5 |
+| `01/12` | [uvc_stat](icd1.2.md#cmd-01-12) | 0 | **6** | 17–18 | PASS envelope; USB states in bytes 0–1, USB auto flags in low nibble of byte 2, remaining bits of 2–3 reserved, IR0/IR1 in 4/5 |
 | `01/13` | [thm_cfg](icd1.2.md#cmd-01-13) | 0/32 | 32 | 18 | PASS envelope; heater limits and per-channel IR duty, ceiling, PWM and ON time |
 | `01/14` | [thm_ctl](icd1.2.md#cmd-01-14) | 8 | ACK4 | 18–19 | PASS envelope; manual heater control and IR preset ON/OFF |
 | `01/15` | [thm_stat](icd1.2.md#cmd-01-15) | 0 | **8** | 19 | PASS envelope; 6 channel bytes + 2 IR profile states; CRC at wire offset **13** |

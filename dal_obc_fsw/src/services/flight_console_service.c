@@ -476,11 +476,14 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         if (action && !strcasecmp(action, "set")) {
             if (number(token(&save), 1, &a)) return -1;
             const char *key = token(&save);
-            if (!key || number(token(&save), UINT16_MAX, &b)) return -1;
+            const char *arg = token(&save);
+            if (!key) return -1;
+            if (!arg && !strcmp(key, "burn_time_ms")) b = 30000;
+            else if (number(arg, UINT16_MAX, &b)) return -1;
             memset(payload, 0, 32);
             payload[0] = 1; payload[1] = a+1;
             if (!strcmp(key, "burn_time_ms")) {
-                if (b < 50 || b > 30000) return -1;
+                if (a != 1 || b < 50 || b > 30000) return -1;
                 payload[0] = 2; payload[2] = 1;
             } else if (!strcmp(key, "max_speed_sps")) payload[2] = 1;
             else if (!strcmp(key, "drive_pct")) payload[2] = 2;
@@ -504,7 +507,7 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
             if (!strcasecmp(action, "burn_abort")) {
                 payload[0] = 0xA2; payload[1] = 1; payload[2] = 6;
             } else {
-                if (number(token(&save), 1, &value)) return -1;
+                if (number(token(&save), 1, &value) || value != 1) return -1;
                 payload[0] = 2; payload[1] = value + 1;
                 payload[2] = !strcasecmp(action, "burn_arm") ? 1 : 2;
             }
@@ -843,14 +846,6 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
             if (token(&save)) return -1;
             *type=1;*addr=0x10;return 0;
         }
-        if (camera && !strcmp(camera,"mipi")) {
-            if (number(token(&save),2,&a) || !a || number(token(&save),3,&b)) return -1;
-            char *op=token(&save);
-            if (!op || strcmp(op,"route") || number(token(&save),UINT32_MAX,&c) || !c || token(&save)) return -1;
-            *type=1; *addr=0x10; *length=32;
-            memset(payload,0,32); payload[0]=2; payload[1]=a; payload[2]=b; payload[3]=1;
-            size_t off=4; bee_dal_put_u32(payload,&off,c); return 0;
-        }
         if (camera && !strcmp(camera,"ir")) {
             if (number(token(&save),1,&a)) return -1;
             char *op=token(&save), *model=token(&save);
@@ -941,16 +936,13 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         } else return -1;
     }
     else if (!strcmp(cmd,"uvc_stat")) {
+        if (token(&save)) return -1;
         *type=1; *addr=0x12;
     }
     else if (!strcmp(cmd,"uvc_ctl")) {
         char *target=token(&save);
         unsigned kind=1, sensor=0;
-        if (target && !strcmp(target,"mipi")) {
-            kind=2;
-            if (number(token(&save),2,&a) || !a || number(token(&save),3,&c)) return -1;
-            sensor=c;
-        } else if (target && !strcmp(target,"ir")) {
+        if (target && !strcmp(target,"ir")) {
             kind=3;
             if (number(token(&save),1,&a)) return -1;
         } else {
@@ -1139,11 +1131,6 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
             const char *buffer = !(state & 0x80) ? "unknown" : state & 0x40 ? "on" : "off";
             append(info, sizeof(info), &used, "\nir%u state=%s buffer=%s", i, ir_states[state & 7], buffer);
         }
-        static const char *const phases[]={"idle","running","done","failed"};
-        unsigned phase=(known>>4)&3;
-        append(info,sizeof(info),&used,"\nmipi state=%s",phases[phase]);
-        if (phase) append(info,sizeof(info),&used," board=%u sensor=%u operation=%s tag=%u",
-                          1+((known>>7)&1),(known>>8)&3,known&64?"capture":"route",known>>10);
     }
     else if (type==1 && addr==4 && reply->length>=6 && reply->length<=200 &&
              reply->payload[1]==2 && reply->length==22U+6U*reply->payload[2] && reply->payload[3]==0) {
@@ -1363,13 +1350,11 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
             append(info, sizeof(info), &used, " mode=%s home=0x%02x min=0x%02x max=0x%02x",
                 detail[0]==1?"MANUAL":detail[0]==2?"OPERATION":"UNKNOWN",detail[1],detail[2],detail[3]);
         }
-        off = 20;
-        for (unsigned i = 0; i < 2; ++i) {
-            unsigned ms = bee_dal_get_u16(reply->payload, &off);
-            unsigned attempts = bee_dal_get_u16(reply->payload, &off);
-            unsigned peak = bee_dal_get_u16(reply->payload, &off);
-            if (ms) append(info, sizeof(info), &used, "\nwire%u burn_time_ms=%u attempts=%u peak_delta_ma=%u", i, ms, attempts, peak);
-        }
+        off = 26;
+        unsigned ms = bee_dal_get_u16(reply->payload, &off);
+        unsigned attempts = bee_dal_get_u16(reply->payload, &off);
+        unsigned peak = bee_dal_get_u16(reply->payload, &off);
+        if (ms) append(info, sizeof(info), &used, "\nwire1 burn_time_ms=%u attempts=%u peak_delta_ma=%u", ms, attempts, peak);
     }
     else if (type==1 && addr==0x1b && reply->length==16) {
         static const char *const states[]={"stopped","moving","jogging","homing","holding","error"};
@@ -1387,8 +1372,8 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
         }
         if (p[3] & 0x80) {
             static const char *const phases[] = {"IDLE","ARMED","FIRING","POST_MONITOR"};
-            append(info,sizeof(info),&used,"\nburn state=%s active_wire=%d result0=%u result1=%u",
-                phases[(p[3]>>4)&3], (p[3]&0x30) ? (int)((p[3]>>6)&1) : -1, p[1]>>4, p[2]>>4);
+            append(info,sizeof(info),&used,"\nburn state=%s active_wire=%d result1=%u",
+                phases[(p[3]>>4)&3], (p[3]&0x30) ? (int)((p[3]>>6)&1) : -1, p[2]>>4);
         }
         for (unsigned i=0;i<4;i++)
             append(info,sizeof(info),&used,"\nlimit%u=%s",i,
@@ -1500,8 +1485,8 @@ static void handle_client(int fd)
                            "sen_cfg get | sen_cfg set bme <temp_os> <press_os> <hum_os> <filter>\n"
                            "sen_cfg set imu accel|gyro <odr> <scale> | sen_cfg set imu freefall|wakeup <threshold> <duration>\n"
                            "sen_stat all|temperature|bme|imu|flow (ICD v1.2)\n"
-                           "uvc_cfg usb <1-4> set <setting> <value> | uvc_cfg mipi <1-2> <0-3> route <id> | uvc_cfg ir <0-1> set <model> <addr> <format> <hz> <emissivity_milli>\n"
-                           "uvc_ctl usb <1-4> capture <id> | uvc_ctl usb <1-4> record <1-60 seconds> <id> | uvc_ctl usb <1-4> stop <id or 0=current> | uvc_ctl mipi <1-2> <0-3> capture <id> | uvc_ctl ir <0-1> capture|init|buffer_on|buffer_off <id> | uvc_stat\n"
+                           "uvc_cfg usb <1-4> set <setting> <value> | uvc_cfg ir <0-1> set <model> <addr> <format> <hz> <emissivity_milli>\n"
+                           "uvc_ctl usb <1-4> capture <id> | uvc_ctl usb <1-4> record <1-60 seconds> <id> | uvc_ctl usb <1-4> stop <id or 0=current> | uvc_ctl ir <0-1> capture|init|buffer_on|buffer_off <id> | uvc_stat\n"
                            "thm_cfg profile <1-2> get|sample|set <x> <y> <target_cC> <cutoff_cC> <timeout_ms> <max_duty> <slew> <kp> <ki>\n"
                            "thm_ctl profile <1-2> start|stop\n"
                            "thm_cfg get | thm_cfg heater <1-4> set <field value ...> (max_duty, slew, max_on_ms: one or all)\n"
@@ -1521,8 +1506,8 @@ static void handle_client(int fd)
                            "exp_cfg system <32-byte hex record> | exp_ctl system <8-byte hex record>\n"
                            "fld_ctl pump <u11|u15> on|off|frequency <Hz>|voltage [channel] <Vpp>\n"
                            "fld_stat [get] (valves and U11/U15 pump actuator state)\n"
-                           "rba_cfg get | rba_cfg set <0|1> <max_speed_sps|drive_pct|pwm_freq_hz|mode|burn_time_ms> <value>\n"
-                           "rba_ctl burn_arm|burn_fire <0|1> | rba_ctl burn_abort\n"
+                           "rba_cfg get | rba_cfg set <0|1> <max_speed_sps|drive_pct|pwm_freq_hz|mode> <value> | rba_cfg set 1 burn_time_ms [50..30000, default 30000]\n"
+                           "rba_ctl burn_arm|burn_fire 1 | rba_ctl burn_abort\n"
                            "rba_ctl init|disable|clear_faults|move|move_limits <0|1> <steps> [speed]|goto <0|1> <position> [speed]|jog <0|1> <cw|ccw> [speed]|home <0|1>|stop <0|1|all>|stop_hold <0|1>\n"
                            "uvc_cfg usb <1-4> set format MJPG resolution <width>x<height> (selects the camera mode's frame rate)\n"
                            "uvc_cfg get | uvc_stat (native empty GET)\n"

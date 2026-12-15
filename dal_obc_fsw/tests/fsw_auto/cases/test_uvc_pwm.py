@@ -15,7 +15,7 @@ class UvcPwm(unittest.TestCase):
             folder.mkdir(exist_ok=True)
             now = int(time.time())
             for t in range(now, now + 15):
-                (folder / time.strftime("USB0_%m%d%H%M%S.7z", time.gmtime(t))).write_bytes(b"original")
+                (folder / time.strftime("USB0_%m%d%H%M%S.jpg", time.gmtime(t))).write_bytes(b"original")
             fsw.link.txrx(1, 0x11, bytes([1, 1, 0, 1, 41, 0, 0, 0])).expect_ack(1, 0x11, 4)
             deadline = time.monotonic() + 4
             while time.monotonic() < deadline:
@@ -25,7 +25,7 @@ class UvcPwm(unittest.TestCase):
                 time.sleep(.05)
             else:
                 self.fail("Expected capture failure when both UTC filenames exist")
-            self.assertTrue(all(p.read_bytes() == b"original" for p in folder.glob("*.7z")))
+            self.assertTrue(all(p.read_bytes() == b"original" for p in folder.glob("*.jpg")))
 
     def test_profile_pwm_lights_capture_then_turns_off(self):
         fsw = Fsw()
@@ -108,9 +108,9 @@ class UvcPwm(unittest.TestCase):
             self.assertEqual((status[0] >> 4), 3, fsw.log_tail())
             self.assertEqual(observed.read_text(), "1,400000")
             self.assertEqual((pwm / "enable").read_text(), "0")
-            images = list((fsw.data_dir).glob("USB1_*.7z"))
+            images = list((fsw.data_dir).glob("USB1_*.jpg"))
             assert len(images) == 1
-            assert images[0].name in {time.strftime("USB1_%m%d%H%M%S.7z", time.gmtime(t))
+            assert images[0].name in {time.strftime("USB1_%m%d%H%M%S.jpg", time.gmtime(t))
                                       for t in range(started, int(time.time()) + 1)}
             (profile / "fail").touch()
             fsw.link.txrx(1, 0x11, bytes([1, 2, 0, 1, 43, 0, 0, 0])).expect_ack(1, 0x11, 4)

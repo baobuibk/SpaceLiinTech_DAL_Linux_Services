@@ -527,7 +527,7 @@ class Motors(ActuatorCase):
             "burn_info": "BURN_INFO 5000 0 0 30000 12 230",
             "burn_cfg_set 1 burn_time_ms 30000": "OK persisted",
             "burn_arm 1": "OK armed for 5 s", "burn_fire 1": "OK firing",
-            "burn_fire 0": "ERROR: wrong wire", "burn_abort": "OK both outputs off",
+            "burn_abort": "OK both outputs off",
             "rba_wire_stat": "RBA_STAT " + bytes([0, 0x10, 0x70, 0xe0] + [0]*12).hex(),
         }
         extra = self.exp_responder.extra
@@ -535,15 +535,23 @@ class Motors(ActuatorCase):
         self.addCleanup(lambda: [extra.pop(key, None) for key in replies])
         for value in (49, 30001):
             self.tx(0x19, struct.pack("<BBBH27x", 2, 2, 1, value)).expect_err(1)
+        self.tx(0x19, struct.pack("<BBBH27x", 2, 1, 1, 30000)).expect_err(1)
+        for op in (1, 2):
+            self.tx(RBA_CTL, tc8(2, 1, op, 0)).expect_err(1)
+        for args in (("rba_cfg", "set", "0", "burn_time_ms", "30000"),
+                     ("rba_ctl", "burn_arm", "0"), ("rba_ctl", "burn_fire", "0")):
+            self.assertFalse(json.loads(self.fsw.console.run("--json", *args))["ok"])
         self.assertFalse(self.sent())
         cfg = self.tx(0x19, struct.pack("<BBBH27x", 2, 2, 1, 30000)).expect_ack(1, 0x19, 32)
-        self.assertEqual(struct.unpack_from("<6H", cfg, 20), (5000, 0, 0, 30000, 12, 230))
-        self.assertIn("wire1 burn_time_ms=30000", self.fsw.console.run("rba_cfg","set","1","burn_time_ms","30000"))
+        self.assertEqual(struct.unpack_from("<6H", cfg, 20), (0, 0, 0, 30000, 12, 230))
+        self.assertIn("wire1 burn_time_ms=30000", self.fsw.console.run("rba_cfg","set","1","burn_time_ms"))
         self.tx(RBA_CTL, tc8(2, 2, 1, 0)).expect_ack(1, RBA_CTL, 4)
         self.tx(RBA_CTL, tc8(2, 1, 2, 0)).expect_err(1)
         self.tx(RBA_CTL, tc8(2, 2, 2, 0)).expect_ack(1, RBA_CTL, 4)
-        self.assertEqual(self.sent()[-3:], ["burn_arm 1", "burn_fire 0", "burn_fire 1"])
-        self.assertEqual(self.tx(RBA_STAT).expect_ack(1, RBA_STAT, 16)[1:4], bytes([0x10,0x70,0xe0]))
+        self.assertEqual(self.sent()[-2:], ["burn_arm 1", "burn_fire 1"])
+        self.assertEqual(self.tx(RBA_STAT).expect_ack(1, RBA_STAT, 16)[1:4], bytes([0,0x70,0xe0]))
+        extra["rba_wire_stat"] = "RBA_STAT " + bytes([16, 0xf1, 0x71, 0xa3] + [0]*12).hex()
+        self.assertEqual(self.tx(RBA_STAT).expect_ack(1, RBA_STAT, 16)[:4], bytes([16, 1, 1, 3]))
         self.tx(RBA_CTL, tc8(0xa2, 1, 2, 0)).expect_err(1)
         self.fsw.console.run("rba_ctl","burn_abort")
         self.assertEqual(self.sent()[-1], "burn_abort")

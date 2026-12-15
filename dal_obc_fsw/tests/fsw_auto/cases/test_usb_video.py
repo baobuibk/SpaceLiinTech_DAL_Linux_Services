@@ -60,11 +60,11 @@ class UsbVideo(unittest.TestCase):
             self.assertEqual(phase(), 7)
             self.assertTrue(json.loads(fsw.console.run("--json", "uvc_ctl", "usb", "3", "stop", "52"))["ok"])
             wait_phase(9)
-            saved, = fsw.data_dir.glob("USB2_*V.7z")
+            saved, = fsw.data_dir.glob("USB2_*V.jpg")
             self.assertEqual(saved.read_bytes(), b"archive fixture")
             self.assertIn("video_saved", fsw.console.run("uvc_stat"))
             fsw.link.txrx(3, 0, b"\xff").expect_ack(3, 0, 12)
             meta = fsw.link.txrx(3, 1, struct.pack("<BIH", 1, 0, 4096)).expect_ack(3, 1, 41)
-            self.assertEqual(meta[9:29].rstrip(b"\x00").decode(), saved.name)
+            self.assertEqual(meta[9:29], saved.name.encode())  # Uses all 20 bytes of STR(20).
             data = fsw.link.txrx(3, 2, bytes(4)).expect_ack(3, 2, len(b"archive fixture"))
             self.assertEqual(data, saved.read_bytes())

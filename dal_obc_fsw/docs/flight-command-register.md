@@ -59,9 +59,9 @@ For commands whose TM payload is listed as **4-byte uptime ACK**, the complete f
 | `pwr_adj_cfg set <mV>` | `01/02` | U16 target mV + six zero reserved bytes (8 bytes), 800–20000 | Same eight-byte VOUT report | PDU powers TRANS if needed before setting the TPS55287. Matches ICD v1.2 eight-byte SET. |
 | `pwr_en get` / `pwr_en on\|off <mask>` | `01/03` | Empty or global U16 | U16 rail states and board validity | Board and rail names in the console map to the global mask. |
 | `pwr_stat all\|monitor\|enable\|error` | `01/04` | Report selector U8 (1 byte) | 6-byte header + 6 bytes/source + 16-byte PDU trailer, maximum 184 bytes | Aggregate OBC/EXP/PDU readbacks; [layout and error-report limitation](icd-v1p2-console-mapping.md#pwr_stat-0104-native-v12). |
-| [`uvc_cfg`](icd1.2.md#cmd-01-10-payload) | `01/10` | Empty GET or 32-byte SET | 32 bytes | GET returns USB camera 1. SET configures USB or IR, or queues an explicit MIPI route. |
-| [`uvc_ctl`](icd1.2.md#cmd-01-11-payload) | `01/11` | Family, device, sensor, action, U32 LE request ID | U32 uptime ACK | Capture on USB, MIPI or IR. MIPI capture selects the route automatically. IR also supports initialization and I²C buffer switching. |
-| [`uvc_stat`](icd1.2.md#cmd-01-12-payload) | `01/12` | Empty | 6 bytes | USB camera states, latest MIPI job, IR0 and IR1 status. |
+| [`uvc_cfg`](icd1.2.md#cmd-01-10-payload) | `01/10` | Empty GET or 32-byte SET | 32 bytes | GET returns USB camera 1. SET configures USB or IR. Family 2 returns ERR 0x01. |
+| [`uvc_ctl`](icd1.2.md#cmd-01-11-payload) | `01/11` | Family, device, sensor, action, U32 LE request ID | U32 uptime ACK | Capture on USB or IR. Family 2 returns ERR 0x01. IR also supports initialization and I²C buffer switching. |
+| [`uvc_stat`](icd1.2.md#cmd-01-12-payload) | `01/12` | Empty | 6 bytes | USB camera states, USB auto capture flags and IR0/IR1 status. |
 | [`thm_cfg get\|heater\|ir ...`](icd1.2.md#cmd-01-13-payload) | `01/13` | 0 bytes (get) or 32 bytes (set) | 32-byte manual heater and IR limits | Bridged to EXP `thm_cfg`; [payload layout](icd1.2.md#cmd-01-13-payload). |
 | [`thm_ctl heater\|ir ...`](icd1.2.md#cmd-01-14-payload) | `01/14` | 8 bytes | 4-byte uptime ACK | Manual heater/IR control; [layout](icd1.2.md#cmd-01-14-payload). |
 | [`thm_stat [get]`](icd-v1p2-console-mapping.md#thm_stat-0115-native-v12) | `01/15` | 0 bytes | 8 bytes (6 channels + 2 IR profile states) | Thermal status; CRC at byte 13, total frame 15 bytes. |
@@ -118,11 +118,11 @@ Default storage root on the OBC: **`/home/bee/data`**.
 | ---: | --- | --- |
 | `0` HK | `/home/bee/data/logs/hk/` | Housekeeping CSV: `HK0_YYYYMMDD.csv` (OBC), `HK1_YYYYMMDD.csv` (EXP) |
 | `2` SCI2 | `/home/bee/data/logs/lwl/` | LWL firmware diagnostic logs; collected EXP objects: `LWL_1203143522.bin` |
-| `1` Images | `/home/bee/data/images/usb/` | USB photo `USB0_MMDDHHMMSS.7z` or video `USB0_MMDDHHMMSSV.7z` |
+| `1` Images | `/home/bee/data/images/usb/` | USB photo `USB0_MMDDHHMMSS.jpg` or video `USB0_MMDDHHMMSSV.jpg` |
 | `1` Images | `/home/bee/data/images/mipi/` | MIPI camera `.raw` frames and converted `.png` images, e.g. `M00_1203143522.raw` |
 | `1` Images | `/home/bee/data/images/exp/` | EXP IR camera frames, e.g. `IR1_1203143522.bin` |
 | `0` HK | `self_test/` | Self-test report, e.g. `ST_1203143522.csv` |
-| `1` Images | `self_test/` | Matching USB sample, e.g. `ST_1203143522U1.7z` (channels 1–4) |
+| `1` Images | `self_test/` | Matching USB sample, e.g. `ST_1203143522U1.jpg` (channels 1–4) |
 
 Timestamps are UTC MMDDHHMMSS. Self-test JPEGs share the report timestamp. MIPI uses the capture start time for both RAW and PNG. EXP uses the OBC's first collection time. Each EXP output directory keeps a hidden SQLite index (`.exp_objects.sqlite`, table `objects`) mapping boot ID, object ID, encoding and source to filename across retries and restarts. MIPI and EXP append A–Z if the base name is taken. Self-test tries the next actual second if the report or any matching sample exists. Existing short filenames remain downloadable.
 

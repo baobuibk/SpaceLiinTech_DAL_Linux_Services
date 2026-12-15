@@ -153,7 +153,7 @@ run requires operator recovery.
 
 ## Motor control
 
-Native `rba_ctl` TC remains eight bytes: object U8 (0x01 individual motor, 0xA1 motor group, 0x02 individual burn wire, 0xA2 burn-wire group), one-based channel U8 (1/2 for M0/M1, 1 for the group), action U8, speed U8, value I32/U32. [Action definitions and hardware constraints](icd1.2.md#cmd-01-1a-payload) remain applicable to initialization, move, goto, jog, home, stop, disable and stop-hold. Group action 8 clears the shared DRV8910 faults and waits for DONE. Native success always returns uptime ACK. Use `rba_stat` for motor and burn-wire state. Individual wire actions 1/2 arm and fire the matching wire. Group action 6 aborts both outputs.
+Native `rba_ctl` TC remains eight bytes: object U8 (0x01 individual motor, 0xA1 motor group, 0x02 individual burn wire, 0xA2 burn-wire group), one-based channel U8 (1/2 for M0/M1, 1 for the group), action U8, speed U8, value I32/U32. [Action definitions and hardware constraints](icd1.2.md#cmd-01-1a-payload) remain applicable to initialization, move, goto, jog, home, stop, disable and stop-hold. Group action 8 clears the shared DRV8910 faults and waits for DONE. Native success always returns uptime ACK. Use `rba_stat` for motor and burn-wire state. Individual wire actions 1/2 require channel 2 (EXP Burn wire 1). FSW rejects channel 1 with ERR 0x01 for individual wire configuration and control. The duration defaults to 30000 ms. In rba_cfg readback, bytes 20–25 are reserved and zero, and bytes 26–31 contain Burn wire 1. Group action 6 aborts both outputs.
 
 ## Thermal profiles
 

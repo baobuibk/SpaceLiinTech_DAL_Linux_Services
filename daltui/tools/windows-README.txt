@@ -168,5 +168,5 @@ interleaved. Explicit operator-requested slow reads remain available.
 A status transport error is retried rather than treated as a failed capture.
 Install matching OBC flight software and DALTUI builds.
 
-USB videos: download USBn_MMDDHHMMSSV.7z from SCI1 and open it in 7-Zip with password slt_dal to extract the AVI.
-USB still photos: download the .7z from SCI1. Open in 7-Zip with password slt_dal to extract the original JPEG with EXIF.
+USB videos: download USBn_MMDDHHMMSSV.jpg from SCI1 and open it in 7-Zip with password slt_dal to extract the AVI.
+USB still photos: download the .jpg from SCI1. Open in 7-Zip with password slt_dal to extract the original JPEG with EXIF.

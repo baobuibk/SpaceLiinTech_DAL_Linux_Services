@@ -19,7 +19,7 @@ SOURCES = src/main.c src/services/system_experiment.c src/services/self_test.c s
           src/services/uvc_capture.c \
           src/services/power_en.c \
           src/services/power_stat.c \
-          src/services/gui_hw.c src/services/mipi_job.c \
+          src/services/gui_hw.c \
           src/services/exp_uart_service.c \
           src/services/obc_hk_wire.c src/services/obc_snapshot.c \
           lib/bee_dal_proto/src/bee_dal_proto.c \

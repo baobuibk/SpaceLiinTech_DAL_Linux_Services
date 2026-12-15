@@ -230,17 +230,16 @@ mod burn_request_tests {
         let mut st = State::new();
         st.tab = Tab::Exp;
         st.page[Sub::Exp.idx()] = 5;
-        st.sim.exp.burn_sel = 1;
         st.sim.exp.motor = true;
-        st.sim.exp.burn_configured[1] = true;
-        st.sim.exp.burn_setup[1].burn_time_ms = 100;
+        st.sim.exp.burn_configured = true;
+        st.sim.exp.burn_setup.burn_time_ms = 100;
         st.sel[Sub::Exp.idx()][5] = Sub::Exp.controls(5).len() - 1;
         st.on_key(key(KeyCode::Enter));
         st
     }
 
     #[test]
-    fn burn_columns_toggle_shared_motor_power_without_arming_or_firing() {
+    fn burn_panel_toggles_shared_motor_power_without_arming_or_firing() {
         let mut st = State::new();
         st.tab = Tab::Exp;
         st.page[Sub::Exp.idx()] = 5;
@@ -250,14 +249,12 @@ mod burn_request_tests {
             .iter()
             .position(|c| c.id == "exp.motor")
             .unwrap();
-        assert_eq!(row, 1); // First visible row after the hidden wire selector.
+        assert_eq!(row, 0);
         st.sel[Sub::Exp.idx()][5] = row;
         st.on_key(key(KeyCode::Enter));
         assert!(st.sim.exp.motor);
         assert!(st.burn_request.is_none() && st.sim.exp.burn_armed_until.is_none());
         assert_eq!(st.sim.exp.burn_count, 0);
-        st.on_key(key(KeyCode::Char('>')));
-        assert_eq!(st.sim.exp.burn_sel, 1);
         st.on_key(key(KeyCode::Enter));
         assert!(!st.sim.exp.motor);
         assert!(st.burn_request.is_none() && st.sim.exp.burn_armed_until.is_none());
@@ -328,7 +325,6 @@ mod burn_request_tests {
         st.on_key(key(KeyCode::Char('.')));
         st.on_key(key(KeyCode::Char('3')));
         assert_eq!(st.page[Sub::Exp.idx()], 5);
-        assert_eq!(st.sim.exp.burn_sel, 1);
         st.sim.exp.burn_armed_until = Some((0, st.sim.t + 5.0));
         st.on_key(key(KeyCode::Right));
         st.on_key(key(KeyCode::Enter));
@@ -391,28 +387,15 @@ mod panel_navigation_tests {
     }
 
     #[test]
-    fn burn_panels_select_their_wire_and_exit_at_edges() {
+    fn burn_page_has_one_wire_between_ir_temp_and_heater() {
         let mut st = State::new();
         st.tab = Tab::Exp;
         st.page[Sub::Exp.idx()] = 5;
         st.on_key(key(KeyCode::Char('>')));
-        assert_eq!(st.sim.exp.burn_sel, 1);
-        assert_eq!(st.page[Sub::Exp.idx()], 5);
-        st.on_key(key(KeyCode::Down));
-        let wire1_selection = st.sel[Sub::Exp.idx()][5];
-        st.sim.set_num("exp.burn_time", 750);
+        assert_eq!(st.page[Sub::Exp.idx()], 7);
         st.on_key(key(KeyCode::Char('<')));
-        assert_eq!(st.sim.exp.burn_sel, 0);
-        assert_eq!(st.sel[Sub::Exp.idx()][5], 1);
-        assert_eq!(st.sim.exp.burn_setup[1].burn_time_ms, 750);
-        assert_ne!(st.sim.exp.burn_setup[0].burn_time_ms, 750);
         st.on_key(key(KeyCode::Char('<')));
         assert_eq!(st.page[Sub::Exp.idx()], 12);
-        st.page[Sub::Exp.idx()] = 5;
-        st.on_key(key(KeyCode::Char('>')));
-        assert_eq!(st.sel[Sub::Exp.idx()][5], wire1_selection);
-        st.on_key(key(KeyCode::Char('>')));
-        assert_eq!(st.page[Sub::Exp.idx()], 7);
     }
 
     #[test]
@@ -480,14 +463,8 @@ mod panel_navigation_tests {
     }
 
     #[test]
-    fn camera_and_motor_panels_use_the_same_focus_keys() {
+    fn motor_panel_focus_keys() {
         let mut st = State::new();
-        st.tab = Tab::Obc;
-        st.page[Sub::Obc.idx()] = 1;
-        st.on_key(key(KeyCode::Char('>')));
-        assert!(st.sel[Sub::Obc.idx()][1] >= crate::controls::mipi_controls_start());
-        st.on_key(key(KeyCode::Char('<')));
-        assert!(st.sel[Sub::Obc.idx()][1] < crate::controls::mipi_controls_start());
         st.tab = Tab::Exp;
         st.page[Sub::Exp.idx()] = 3;
         st.on_key(key(KeyCode::Char('>')));
@@ -694,7 +671,7 @@ fn panel_count(sub: Sub, page: usize) -> usize {
     }
     if matches!(
         (sub, page),
-        (Sub::Obc, 1) | (Sub::Exp, 7)
+        (Sub::Exp, 7)
     ) {
         2
     } else {
@@ -705,7 +682,6 @@ fn panel_count(sub: Sub, page: usize) -> usize {
 fn panel_of(sub: Sub, page: usize, index: usize) -> usize {
     match (sub, page) {
         (Sub::Obc, 3) => crate::controls::lev_panel(&sub.controls(page)[index]),
-        (Sub::Obc, 1) => usize::from(index >= crate::controls::mipi_controls_start()),
         (Sub::Exp, 7) => usize::from(sub.controls(page)[index].group != "Heater manual"),
         _ => 0,
     }
@@ -713,7 +689,7 @@ fn panel_of(sub: Sub, page: usize, index: usize) -> usize {
 
 fn panel_indices(sub: Sub, page: usize, panel: usize) -> Vec<usize> {
     (0..sub.controls(page).len())
-        .filter(|&i| !(sub == Sub::Exp && matches!(page, 5 | 8 | 12) && i == 0))
+        .filter(|&i| !(sub == Sub::Exp && matches!(page, 8 | 12) && i == 0))
         .filter(|&i| panel_of(sub, page, i) == panel)
         .collect()
 }
@@ -785,6 +761,10 @@ impl State {
         if self.burn_request.is_some() {
             return;
         }
+        if !self.sim.exp.burn_configured || !self.sim.exp.burn_status_seen {
+            self.push_local(Sub::Exp, Level::Warn, "Wire 1 duration unconfirmed: read status or apply Set config.");
+            return;
+        }
         if matches!(
             self.sim.exp.burn_state.as_str(),
             "FIRING" | "POST_MONITOR" | "ARMED"
@@ -798,7 +778,7 @@ impl State {
         }
         self.sim.exp.burn_armed_until = None;
         self.burn_request = Some(BurnRequest {
-            wire: self.sim.exp.burn_sel,
+            wire: 1,
             deadline: Instant::now() + Duration::from_secs(5),
             fire_selected: false,
         });
@@ -828,8 +808,7 @@ impl State {
             KeyCode::Enter | KeyCode::Char(' ') => {
                 if !request.fire_selected {
                     self.cancel_burn_request("Burn request cancelled");
-                } else if self.sim.exp.burn_sel != request.wire
-                    || !self
+                } else if !self
                         .sim
                         .exp
                         .burn_armed_until
@@ -1522,7 +1501,7 @@ impl State {
         let Some(sub) = self.tab.sub() else { return };
         let si = sub.idx();
         let pg = self.page[si];
-        if sub == Sub::Exp && matches!(pg, 5 | 8 | 12) {
+        if sub == Sub::Exp && matches!(pg, 8 | 12) {
             self.sel[si][pg] = self.sel[si][pg].max(1);
         }
         let cur = self.sel[si][pg];
@@ -1574,8 +1553,7 @@ impl State {
             let selected = self.sel[si][pg];
             let selected_panel = if sub == Sub::Exp && matches!(pg, 8 | 12) {
                 self.sim.exp.cam_sel
-            } else if sub == Sub::Exp && pg == 5 {
-                self.sim.exp.burn_sel
+
             } else {
                 panel_of(sub, pg, selected)
             };
@@ -1583,7 +1561,7 @@ impl State {
         }
         if sub == Sub::Exp && self.page[si] != pg && self.sim.live.mode != Mode::Sim {
             let commands = match self.page[si] {
-                3 => vec![crate::proto::rba_cfg_get(), crate::proto::rba_stat()],
+                3 | 5 => vec![crate::proto::rba_cfg_get(), crate::proto::rba_stat()],
                 4 => vec![crate::proto::thm_cfg_get(), crate::proto::thm_stat()],
                 12 => vec![crate::proto::thermal_profile_get(0), crate::proto::thermal_profile_get(1), crate::proto::thm_stat()],
                 8 => vec![crate::proto::thm_stat()],
@@ -1597,12 +1575,8 @@ impl State {
     fn move_panel(&mut self, sub: Sub, direction: isize) {
         let si = sub.idx();
         let page = self.page[si];
-        if sub == Sub::Exp && matches!(page, 5 | 8 | 12) {
-            let current = if matches!(page, 8 | 12) {
-                self.sim.exp.cam_sel
-            } else {
-                self.sim.exp.burn_sel
-            };
+        if sub == Sub::Exp && matches!(page, 8 | 12) {
+            let current = self.sim.exp.cam_sel;
             self.panel_sel[si][page][current] = self.sel[si][page].max(1);
             let next = current as isize + direction;
             if !(0..2).contains(&next) {
@@ -1611,11 +1585,7 @@ impl State {
                 return;
             }
             let next = next as usize;
-            if matches!(page, 8 | 12) {
-                self.sim.exp.cam_sel = next;
-            } else {
-                self.sim.exp.burn_sel = next;
-            }
+            self.sim.exp.cam_sel = next;
             self.sel[si][page] = self.panel_sel[si][page][next].max(1);
             return;
         }

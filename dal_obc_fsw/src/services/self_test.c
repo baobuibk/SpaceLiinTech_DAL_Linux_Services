@@ -329,7 +329,7 @@ static void *run(void *unused)
                     bool available = access(path, F_OK) < 0 && errno == ENOENT;
                     for (unsigned ch = 1; available && ch <= 4; ++ch) {
                         char jpeg[560];
-                        snprintf(jpeg, sizeof(jpeg), "%s/ST_%sU%u.7z", dir, stamp, ch);
+                        snprintf(jpeg, sizeof(jpeg), "%s/ST_%sU%u.jpg", dir, stamp, ch);
                         available = access(jpeg, F_OK) < 0 && errno == ENOENT;
                     }
                     if (available) break;
@@ -376,7 +376,7 @@ static void *run(void *unused)
             r = rc == 0 ? OK : rc < 0 ? FAIL : BLOCK;
             value = measurement;
         } else if (d->probe == USB) {
-            snprintf(image, sizeof(image), "%.13sU%c.7z", name, (char)('0' + d->channel));
+            snprintf(image, sizeof(image), "%.13sU%c.jpg", name, (char)('0' + d->channel));
             r = file ? capture_usb(d->channel, dir, image) : FAIL;
             value = r == OK ? image : "";
         } else if (d->probe == MIPI) {

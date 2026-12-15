@@ -473,6 +473,9 @@ def tag_jpeg(data, metadata):
 
 
 def photo_paths(output):
+    # Flight publishes the encrypted photo with the same .jpg name as its member.
+    if output.suffix.lower() == ".jpg":
+        return output.name, output
     if output.suffix.lower() == ".7z":
         return output.with_suffix(".jpg").name, output
     return output.name, output.with_suffix(".7z")
@@ -536,12 +539,12 @@ def capture(device, output, width, height, timeout, profile=None, *, rates=MJPG_
 
 
 def video_paths(output):
-    if output.suffix.lower() == ".7z":
+    if output.suffix.lower() in (".jpg", ".7z"):
         stem = output.stem
         if re.fullmatch(r"USB[0-3]_[0-9]{10}V", stem):
             stem = stem[:-1]
         return stem + ".avi", output
-    return output.with_suffix(".avi").name, output.with_suffix(".7z")
+    return output.with_suffix(".avi").name, output.with_suffix(".jpg")
 
 
 def record_video(device, output, width, height, fps, seconds, control_fd):

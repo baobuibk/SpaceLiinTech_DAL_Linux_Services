@@ -129,11 +129,11 @@ sending. The UART request is limited to 95 bytes.
 | CAMERA: data list | `data_list` | `exp_run data_list` | `02/0C` |
 | CAMERA: data list page | `data_list <offset>` | `exp_run data_list <offset>` | `02/0C` |
 | BUBBLE: raw | `bubble_raw <sensor>` | `exp_run bubble_raw <sensor>` | `02/0C` |
-| BURN: status | `burn_status` | `exp_run burn_status` | `02/0C` |
-| BURN: configure | `burn_cfg_set <wire> <key> <value>`; keys `duty_pct`, `burn_time_ms`, `max_total_current_ma` | `burn_cfg_set <wire> <key> <value>` (or `exp_run burn_cfg_set ...`) | `02/0C` |
-| BURN: arm | `burn_arm <wire>` | `exp_run burn_arm <wire>` | `02/0C` |
-| BURN: fire | `burn_fire` | `exp_run burn_fire` | `02/0C` |
-| BURN: abort | `burn_abort` | `exp_run burn_abort` | `02/0C` |
+| BURN: status | `burn_info`, `rba_wire_stat` | `rba_cfg get`, `rba_stat` | `01/19`, `01/1B` |
+| BURN: configure | `burn_cfg_set 1 burn_time_ms <ms>` | `rba_cfg set 1 burn_time_ms [ms]` (default 30000) | `01/19` |
+| BURN: arm | `burn_arm 1` | `rba_ctl burn_arm 1` | `01/1A` |
+| BURN: fire | `burn_fire 1` | `rba_ctl burn_fire 1` | `01/1A` |
+| BURN: abort | `burn_abort` | `rba_ctl burn_abort` | `01/1A` |
 
 ## OBC actions in the same application
 
@@ -145,7 +145,7 @@ sending. The UART request is limited to 95 bytes.
 | OBC housekeeping | `tm_obc_get` or `gui_state` | `04/02` 64-byte OBC telemetry; `gui_state` itself is local socket only |
 | EXP housekeeping | Periodic UART `tlm_json` through flight software | `02/0B` section request |
 
-In DALTUI, select the MIPI board and sensor, switch **Power (selected)** ON and press **Capture PNG**. A single `uvc_ctl` request (01/11) selects the route and captures the image. Tab navigation, log scrolling, and
+Tab navigation, log scrolling, and
 JSON display formatting are local UI operations and have no wire command.
 
 ## Remaining GUI operations without a dedicated binary command

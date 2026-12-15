@@ -38,7 +38,7 @@ class UsbAutoCapture(unittest.TestCase):
                 self.assertEqual(status(), expected)
             fsw.link.txrx(1, 0x11, control(2, 5, 10)).expect_ack(1, 0x11, 4)
             self.assertEqual(status()[2] & 15, 13)
-            self.assertFalse(list(fsw.data_dir.glob("USB*.7z")))
+            self.assertFalse(list(fsw.data_dir.glob("USB*.jpg")))
 
     def test_busy_slots_first_deadline_and_disable_in_flight(self):
         fsw = Fsw()
@@ -91,7 +91,7 @@ class UsbAutoCapture(unittest.TestCase):
             self.assertEqual(stat[2] & 15, 0)
             self.assertEqual(stat[0] >> 4, 2)
             finish.touch()
-            wait_for(lambda: list(fsw.data_dir.glob("USB1_*.7z")))
+            wait_for(lambda: list(fsw.data_dir.glob("USB1_*.jpg")))
             time.sleep(2.2)
             self.assertEqual(len(starts()), 1)
             stat = fsw.link.txrx(1, 0x12).expect_ack(1, 0x12, 6)

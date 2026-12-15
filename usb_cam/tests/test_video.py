@@ -13,7 +13,7 @@ class VideoTests(unittest.TestCase):
     def test_archive_after_finalization_and_preserve_existing_file(self):
         control, peer = socket.socketpair()
         with tempfile.TemporaryDirectory() as folder, control, peer:
-            archive = Path(folder) / "USB1_1211163030V.7z"
+            archive = Path(folder) / "USB1_1211163030V.jpg"
             avi = b"RIFF\x04\x00\x00\x00AVI fixture"
 
             def record(argv, **options):
@@ -36,7 +36,7 @@ class VideoTests(unittest.TestCase):
                 with self.assertRaises(FileExistsError):
                     cam.record_video("video", archive, 1920, 1080, 60, 10, control.fileno())
                 publisher.assert_called_once()
-            self.assertEqual(cam.video_paths(Path(folder) / "clip.avi"), ("clip.avi", Path(folder) / "clip.7z"))
+            self.assertEqual(cam.video_paths(Path(folder) / "clip.avi"), ("clip.avi", Path(folder) / "clip.jpg"))
 
     def test_no_published_products_on_record_or_archive_failure(self):
         with tempfile.TemporaryDirectory() as folder:

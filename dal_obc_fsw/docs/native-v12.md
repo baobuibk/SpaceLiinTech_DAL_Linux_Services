@@ -23,6 +23,12 @@ DALTUI applies the command response wait until START. Once START arrives in time
 
 For sys_info (01/00), an empty native TC reads identity. A single byte 01 starts self-test and returns the initial 96-byte summary. All other selectors receive ERR 00. After the test completes, list HK files, select ST_MMDDHHMMSS.csv and download it using dat_get. Detailed progress is available on the local console with `sys_info self_test status`.
 
+## RBA burn wire
+
+The OBC exposes EXP Burn wire 1 on native channel 2. For `rba_cfg` (01/19), the first five SET bytes for the 30000 ms operator default are `02 02 01 30 75`. Pad the payload to 32 bytes with zeros. Readback bytes 20–25 are reserved and zero, and bytes 26–31 report duration, attempts and peak current delta. The local console accepts `rba_cfg set 1 burn_time_ms` to apply the default. GET reports the actual EXP value.
+
+Individual wire actions in `rba_ctl` (01/1A) require channel 2. The shared abort remains available. Object 02 with channel 1 returns ERR 0x01 on SET or control. In `rba_stat` (01/1B) the upper nibble of byte 1 is reserved and zero. Byte 2 carries the Burn wire 1 outcome in its upper nibble. Check byte 3 bit 7 before decoding burn telemetry.
+
 ## Periodic USB JPEG capture
 
 The native envelopes follow ICD rev 1.2 printed pages 16–17. The following camera actions and status bits are DAL payload assignments. Offsets are relative to the payload. Camera numbers are 1–4.
@@ -31,13 +37,15 @@ The native envelopes follow ICD rev 1.2 printed pages 16–17. The following cam
 |---|---|---|
 | `uvc_cfg` 01/10, set schedule interval | 32 bytes: `01 camera 00 02`, U32 LE interval in seconds (1–4294967295), then 24 zero bytes | 32-byte applied schedule record, identical to TC |
 | `uvc_ctl` 01/11, enable / disable | 8 bytes: `01 camera 00 action`, nonzero U32 LE request ID. Action 04 enables, 05 disables. | Uptime U32 LE (4 bytes) |
-| `uvc_stat` 01/12 | Empty | 6 bytes. Bits 0–3 of byte 2 give the enabled flags for USB1–USB4. The other MIPI bits, both IR bytes and the USB job states retain their meanings. |
+| `uvc_stat` 01/12 | Empty | 6 bytes. Bits 0–3 of byte 2 give the enabled flags for USB1–USB4. Bits 4–7 of byte 2 and all of byte 3 are reserved and sent as zero. Bytes 0–1 carry USB job states and bytes 4–5 carry IR status. Camera family 2 (MIPI) is retired in 01/10 and 01/11 and returns ERR 0x01. |
 
 FSW starts with every schedule disabled and its interval unset. Configure before enabling. The first JPEG is due one full interval after Enable. The FSW checks monotonic deadlines on its one-second main-loop tick. Updating an active schedule with a different interval starts a new period; repeating the same interval or Enable preserves the deadline. When USB is busy the elapsed slot is skipped. Competing due cameras rotate priority. Disable cancels future captures and lets an accepted job finish. Each successful shot follows the manual JPEG path, including profile, metadata, encryption and SCI1 publication. Closing the ground connection has no effect on the OBC schedule.
 
 The existing empty `uvc_cfg` GET still returns the USB1 camera profile. Interval confirmation comes from the 32-byte SET readback. After reconnect, use `uvc_stat` to read the four enabled flags.
 
 ## Approved product-format exceptions
+
+New USB stills, including self-test photos, use the .jpg suffix for the encrypted 7z archive. Extract the JPEG of the same name into another directory. USB video uses V.jpg.
 
 The operator retains HK/self-test CSV, USB password-protected 7z containing JPEG or AVI, legacy USB AVI, MIPI RAW/PNG and IR BIN in the existing RS-422 catalog. These formats extend the HK binary and SCI1 JPG descriptions on printed page 35. SCI2 carries binary data. Archiving leaves package timeout, chunk index, per-frame CRC16 and full-file CRC32 unchanged.
 

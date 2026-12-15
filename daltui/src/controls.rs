@@ -160,10 +160,6 @@ pub static OBC_MAIN: &[Control] = &[
     ),
 ];
 
-pub fn mipi_controls_start() -> usize {
-    OBC_CAM.partition_point(|control| control.group != "MIPI cameras")
-}
-
 pub const USB_RESOLUTIONS: &[&str] = &[
     "1600x1200", "3264x2448", "2592x1944", "1920x1080", "1280x720", "800x600", "640x480",
 ];
@@ -183,16 +179,12 @@ pub static OBC_CAM: &[Control] = &[
     c("Settings", "obc.usb_exposure", "Exposure", step(1, 5000, 1, "×100 µs"), "Manual exposure time. 157 equals 15.7 ms."),
     c("Settings", "obc.usb_focus", "Focus", step(1, 1023, 1, ""), "Manual lens position in camera units."),
     c("Settings", "obc.usb_params_set", "Apply settings", Kind::Action, "Apply manual exposure and focus to the selected camera and read both values back."),
-    c("Settings", "obc.capture", "Capture JPEG", Kind::Action, "Powers the selected USB port and saves the JPEG in an encrypted .7z archive under /home/bee/data. The HD USB Camera defaults to 1920x1080 at 60 fps."),
+    c("Settings", "obc.capture", "Capture JPEG", Kind::Action, "Powers the selected USB port and saves an encrypted 7-Zip archive with a .jpg filename under /home/bee/data. The HD USB Camera defaults to 1920x1080 at 60 fps."),
     c("Settings", "obc.auto_interval", "Auto Capture Interval (s)", Kind::Unsigned, "Set the selected camera's interval in whole seconds. Changing the interval does not enable capture."),
     c("Settings", "obc.auto_capture", "Auto Capture", Kind::Toggle, "Enter to read an unknown state or toggle the OBC schedule. The first photo is due after one interval."),
     c("Settings", "obc.video_seconds", "Video duration (s)", step(1, 60, 1, "s"), "Duration on the OBC. Recording stops automatically."),
-    c("Settings", "obc.video_record", "Record video", Kind::Action, "Record MJPEG video and save the AVI inside an encrypted 7z archive."),
+    c("Settings", "obc.video_record", "Record video", Kind::Action, "Record MJPEG video and save the AVI in an encrypted 7z archive named USBn_MMDDHHMMSSV.jpg."),
     c("Settings", "obc.video_stop", "Stop recording", Kind::Action, "Finish the active recording on the selected USB camera and save the encrypted video archive."),
-    c("MIPI cameras", "obc.mipi_sel", "MIPI camera", Kind::Choice(&["Camera 1", "Camera 2"]), "Selects the camera board (sel_mipicam_on2_off1 low = 1, high = 2)."),
-    c("MIPI cameras", "obc.mipi_sensor", "Sensor", Kind::Choice(&["Sensor 0", "Sensor 1", "Sensor 2", "Sensor 3"]), "AR2020 sensor slot on the selected camera. Remembered per camera."),
-    c("MIPI cameras", "obc.mipi_power", "Power (selected)", Kind::Toggle, "pow_mipicam_N and en_i2c_mipicam_N of the selected camera."),
-    c("MIPI cameras", "obc.mipi_capture", "Capture PNG", Kind::Action, "Applies the route, captures 5120x3840 BG10 RAW, then saves a full-resolution PNG. Both files are retained."),
 ];
 
 pub static EXP_MAIN: &[Control] = &[
@@ -845,32 +837,25 @@ pub static EXP_IR_TEMP: &[Control] = &[
 
 pub static EXP_BURN: &[Control] = &[
     c(
-        "Wire",
-        "exp.burn_sel",
-        "Selected wire",
-        Kind::Choice(&["Wire 0", "Wire 1"]),
-        "Configuration and arm apply to this wire.",
-    ),
-    c(
         "Power",
         "exp.motor",
         "Motor power",
         Kind::Toggle,
-        "Shared MOTOR 12 V rail for both burn wires and motors. Enable before Burn request; active consumers may refuse OFF.",
+        "Shared MOTOR 12 V rail for burn wire 1 and the motors. Enable before Burn request; active consumers may refuse OFF.",
     ),
     c(
         "Timing",
         "exp.burn_time",
         "Burn time",
         step(50, 30000, 10, "ms"),
-        "ON duration, 50–30000 ms (default 5000 ms).",
+        "ON duration, 50–30000 ms (default 30000 ms).",
     ),
     c(
         "Configuration",
         "exp.burn_apply",
         "Set config",
         Kind::Action,
-        "Save the selected wire duration on EXP.",
+        "Save the wire 1 duration on EXP.",
     ),
     c(
         "Operation",

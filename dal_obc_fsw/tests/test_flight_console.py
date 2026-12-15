@@ -432,9 +432,9 @@ def main():
                 time.sleep(0.02)
             else:
                 raise AssertionError(state)
-            images = list((pathlib.Path(tmp) / "data").glob("USB1_*.7z"))
+            images = list((pathlib.Path(tmp) / "data").glob("USB1_*.jpg"))
             assert len(images) == 1
-            assert images[0].name in {time.strftime("USB1_%m%d%H%M%S.7z", time.gmtime(t))
+            assert images[0].name in {time.strftime("USB1_%m%d%H%M%S.jpg", time.gmtime(t))
                                       for t in range(started, int(time.time()) + 1)}
             assert images[0].read_bytes().startswith(b"\xff\xd8")
             assert not json.loads(call(path, "--json", "uvc_stat", "2", "get", "1042"))["ok"]

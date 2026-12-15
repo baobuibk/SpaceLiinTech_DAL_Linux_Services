@@ -151,7 +151,7 @@ pub(crate) fn download_folder(kind: u8, name: &str) -> Option<&'static str> {
     }
     if kind == 1 && matches!(ext, "jpg" | "7z" | "avi") {
         let (cam, seq) = stem.strip_prefix("USB")?.split_once('_')?;
-        let seq = if ext == "7z" { seq.strip_suffix('V').unwrap_or(seq) } else { seq };
+        let seq = if matches!(ext, "jpg" | "7z") { seq.strip_suffix('V').unwrap_or(seq) } else { seq };
         if matches!(cam, "0" | "1" | "2" | "3")
             && (8..=10).contains(&seq.len())
             && seq.bytes().all(|b| b.is_ascii_digit())
@@ -801,6 +801,7 @@ mod download_tests {
             (1, "self_test", "ST_0109173319U1.7z"),
             (1, "images/usb", "USB1_1211163030.avi"),
             (1, "images/usb", "USB1_1211163030V.7z"),
+            (1, "images/usb", "USB1_1211163030V.jpg"),
             (1, "images/mipi", "M12_000003.png"),
             (2, "logs/lwl", "L0000040000007K.bin"),
         ] {

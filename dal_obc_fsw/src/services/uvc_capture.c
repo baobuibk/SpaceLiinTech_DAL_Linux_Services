@@ -145,7 +145,7 @@ static void *capture_worker(void *opaque)
     pthread_mutex_unlock(&lock);
 
     /* Automatic jobs perform storage/profile I/O here, outside the FSW timer. */
-    bool path_ok = (job->id || prepare_job(job)) && capture_path(job->directory, job->camera, job->seconds ? "V.7z" : ".7z", job->path, sizeof(job->path));
+    bool path_ok = (job->id || prepare_job(job)) && capture_path(job->directory, job->camera, job->seconds ? "V.jpg" : ".jpg", job->path, sizeof(job->path));
     bool lit = path_ok && job->pwm_duty > 0;
     bool led_ok = !lit || gui_hw_set_led(job->pwm_duty) == 0;
     char seconds[4], control[16];

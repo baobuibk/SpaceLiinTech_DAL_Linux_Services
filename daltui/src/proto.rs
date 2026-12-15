@@ -200,8 +200,12 @@ impl Cmd {
             (1, 4) => matches!(self.payload.as_slice(), [0..=3]),
             (1, 6) => matches!(self.payload.as_slice(), [0..=4]),
             (3, 0 | 5) => n == 1,
-            (1, 0x10 | 0x13 | 0x16 | 0x19 | 0x21) | (2, 1 | 3 | 5 | 9) => matches!(n, 0 | 32),
-            (1, 0x11 | 0x14 | 0x17 | 0x1a | 0x22) | (2, 2) => n == 8,
+            (1, 0x10) => n == 0 || (n == 32 && matches!(self.payload[0], 1 | 3)),
+            (1, 0x11) => n == 8 && matches!(self.payload[0], 1 | 3),
+            (1, 0x19) => n == 0 || (n == 32 && (self.payload[0] != 2 || self.payload[1] == 2)),
+            (1, 0x1a) => n == 8 && (self.payload[0] != 2 || self.payload[1] == 2),
+            (1, 0x13 | 0x16 | 0x21) | (2, 1 | 3 | 5 | 9) => matches!(n, 0 | 32),
+            (1, 0x14 | 0x17 | 0x22) | (2, 2) => n == 8,
             (1, 0x20) => matches!(n, 0 | 130),
             (2, 4 | 6) => n <= 1,
             (2, 7 | 8) => n == 32,
@@ -664,12 +668,6 @@ pub fn uvc_cfg_get() -> Cmd {
     cmd("uvc_cfg get", 1, 0x10, vec![], 5)
 }
 
-pub fn mipi_capture(board: u8, sensor: u8, id: u32) -> Cmd {
-    let mut payload = vec![2, board, sensor, 1];
-    payload.extend(id.to_le_bytes());
-    cmd(format!("uvc_ctl mipi {board} {sensor} capture {id}"), 1, 0x11, payload, 5)
-}
-
 pub fn ir_camera_control(camera: usize, action: u8, id: u32) -> Cmd {
     let verb = ["", "capture", "init", "buffer_on", "buffer_off"][action as usize];
     let mut payload = vec![3, camera as u8, 0, action];
@@ -754,19 +752,19 @@ fn rba(action: u8, motor: u8, speed: u8, value: u32, text: String) -> Cmd {
     p.extend_from_slice(&value.to_le_bytes());
     cmd(text, 1, 0x1a, p, 20)
 }
-pub fn burn_time(wire: usize, ms: i32) -> Result<Cmd, String> {
-    if wire > 1 || !(50..=30000).contains(&ms) { return Err("Burn time must be 50–30000 ms".into()); }
+pub fn burn_time(ms: i32) -> Result<Cmd, String> {
+    if !(50..=30000).contains(&ms) { return Err("Burn time must be 50–30000 ms".into()); }
     let mut p = vec![0; 32];
-    p[..3].copy_from_slice(&[2, wire as u8 + 1, 1]);
+    p[..3].copy_from_slice(&[2, 2, 1]);
     p[3..5].copy_from_slice(&(ms as u16).to_le_bytes());
-    Ok(cmd(format!("rba_cfg set {wire} burn_time_ms {ms}"), 1, 0x19, p, 20))
+    Ok(cmd(format!("rba_cfg set 1 burn_time_ms {ms}"), 1, 0x19, p, 20))
 }
 
-pub fn burn_control(wire: usize, action: u8) -> Cmd {
+pub fn burn_control(action: u8) -> Cmd {
     let (object, channel, text) = match action {
-        1 => (2, wire as u8 + 1, format!("rba_ctl burn_arm {wire}")),
-        2 => (2, wire as u8 + 1, format!("rba_ctl burn_fire {wire}")),
-        6 => (0xA2, 1, "rba_ctl burn_abort".into()),
+        1 => (2, 2, "rba_ctl burn_arm 1"),
+        2 => (2, 2, "rba_ctl burn_fire 1"),
+        6 => (0xA2, 1, "rba_ctl burn_abort"),
         _ => unreachable!(),
     };
     cmd(text, 1, 0x1A, vec![object, channel, action, 0, 0, 0, 0, 0], 20)
@@ -1321,7 +1319,6 @@ mod tests {
         let request_id = 0x12345678;
         for (command, selectors) in [
             (uvc_capture(4, request_id), [1, 4, 0, 1]),
-            (mipi_capture(2, 3, request_id), [2, 2, 3, 1]),
             (ir_camera_control(1, 1, request_id), [3, 1, 0, 1]),
             (ir_camera_control(0, 4, request_id), [3, 0, 0, 4]),
         ] {

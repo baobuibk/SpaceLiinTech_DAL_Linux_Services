@@ -77,7 +77,7 @@ same `A5…CRC16` ICD frames as an external ground PC; it does **not** open
 `/dev/ttyS1` itself. Flight software continues to serve the physical RS-422
 port in parallel. The frame socket accepts one client at a time. Use
 `--manual` with DALTUI to request one housekeeping update using `u`; the default
-control-only mode sends no automatic reads. Use `uvc_cfg` for an explicit MIPI route, `uvc_ctl` for automatic routing and capture, and `uvc_stat` for the result on either link.
+control-only mode sends no automatic reads. Use `uvc_cfg`, `uvc_ctl` and `uvc_stat` for USB and IR cameras.
 
 ## Run from an external host over RS-422
 
@@ -89,7 +89,7 @@ cargo build --release
 ./target/release/daltui --rs422 /dev/ttyUSB0 --baud 921600
 ```
 
-The serial link uses 921600 baud, 8N1, and no flow control. Substitute the actual adapter device and ensure your host user can open it. DALTUI sends the ICD `A5…CRC16` frames and receives telemetry on the same serial link. The Unix `console.sock` and optional `rs422.sock` are local to the OBC and cannot be opened from an external host. OBC → Camera supports MIPI route and capture over physical RS-422. Check the **CFG** page for link status and command history.
+The serial link uses 921600 baud, 8N1, and no flow control. Substitute the actual adapter device and ensure your host user can open it. DALTUI sends the ICD `A5…CRC16` frames and receives telemetry on the same serial link. The Unix `console.sock` and optional `rs422.sock` are local to the OBC and cannot be opened from an external host. OBC → Camera supports USB capture over physical RS-422. Check the **CFG** page for link status and command history.
 
 ## Collect OBC files
 

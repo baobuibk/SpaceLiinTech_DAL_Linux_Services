@@ -95,16 +95,8 @@ pub fn draw_profile(f: &mut Frame, st: &State, area: Rect, i: usize) {
         |c| c.id != "exp.cam_sel", Some(i));
 }
 
-pub fn draw_burn(f: &mut Frame, st: &State, area: Rect, wire: usize) {
-    draw_filtered_channel(
-        f,
-        st,
-        Sub::Exp,
-        area,
-        &format!("BURN {wire} CONTROL"),
-        |c| c.id != "exp.burn_sel",
-        Some(wire),
-    );
+pub fn draw_burn(f: &mut Frame, st: &State, area: Rect) {
+    draw_filtered(f, st, Sub::Exp, area, "BURN 1 CONTROL", |_| true);
 }
 
 fn draw_filtered_channel(
@@ -124,13 +116,7 @@ fn draw_filtered_channel(
         st.sel[sub.idx()][page]
     };
     let active = include(&ctrls[sel])
-        && channel.is_none_or(|i| {
-            i == if page == 5 {
-                st.sim.exp.burn_sel
-            } else {
-                st.sim.exp.cam_sel
-            }
-        });
+        && channel.is_none_or(|i| i == st.sim.exp.cam_sel);
     let active_color = control_color(active);
     let focus = control_focus_style();
     let block = Block::bordered()
@@ -274,11 +260,6 @@ fn channel_value(st: &State, id: &str, channel: Option<usize>) -> Val {
     let Some(i) = channel else {
         return st.sim.value(id);
     };
-    let burn = st.sim.exp.burn_setup[i];
-    match id {
-        "exp.burn_time" => return Val::Num(burn.burn_time_ms),
-        _ => {}
-    }
     let c = &st.sim.exp.camera[i];
     match id {
         "exp.cam_model" => Val::Idx(c.model),

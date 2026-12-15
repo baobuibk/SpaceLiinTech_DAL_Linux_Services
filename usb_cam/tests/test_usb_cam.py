@@ -346,15 +346,15 @@ class CameraTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "camera reports 60/1"):
                     cam.uvc_readback("/dev/video2", 1, profile)
                 cam.capture("/dev/video2", output, 1920, 1080, 1)
-                archive = output.with_suffix(".7z")
-                self.assertFalse(output.exists())
+                archive = output
+                self.assertFalse(output.with_suffix(".7z").exists())
                 original_archive = archive.read_bytes()
                 self.assertTrue(original_archive.startswith(b"7z\xbc\xaf\x27\x1c"))
                 published = self.unpack(archive, output.name)
-                wrong = subprocess.run([cam.ARCHIVER, "l", "-pwrong", str(archive)],
+                wrong = subprocess.run([cam.ARCHIVER, "l", "-slt", "-pwrong", str(archive)],
                                        capture_output=True)
                 self.assertNotEqual(wrong.returncode, 0)
-                self.assertNotIn(output.name.encode(), wrong.stdout)
+                self.assertNotIn(b"Path = " + output.name.encode(), wrong.stdout.splitlines())
                 end = 4 + int.from_bytes(published[4:6], "big")
                 self.assertEqual(published[2:4], b"\xff\xe1")
                 self.assertEqual(published[:2] + published[end:], frame(*expected))
@@ -365,20 +365,20 @@ class CameraTests(unittest.TestCase):
                 rates = {**cam.MJPG_FPS, (1920, 1080): 60}
                 fresh = root / "first-hd.jpg"
                 cam.capture("video", fresh, *cam.DEFAULT_SIZE, 1, rates=rates)
-                self.assertEqual(cam.jpeg_size(self.unpack(fresh.with_suffix(".7z"), fresh.name)), expected)
+                self.assertEqual(cam.jpeg_size(self.unpack(fresh, fresh.name)), expected)
                 expected = (3264, 2448)
                 updated = cam.mode_profile(bytes([2, 1]) + bytes(30), *expected)
                 with self.assertRaisesRegex(RuntimeError, "JPEG is 1920x1080, expected 3264x2448"):
                     cam.capture("video", root / "wrong.jpg", 1920, 1080, 1, updated)
-                self.assertFalse((root / "wrong.7z").exists())
+                self.assertFalse((root / "wrong.jpg").exists())
                 emitted = expected
                 cam.capture("video", root / "large.jpg", 1920, 1080, 1, updated)
-                self.assertEqual(cam.jpeg_size(self.unpack(root / "large.7z", "large.jpg")), expected)
+                self.assertEqual(cam.jpeg_size(self.unpack(root / "large.jpg", "large.jpg")), expected)
             with patch.object(cam, "configure_format"), patch.object(
                     cam, "run", side_effect=subprocess.TimeoutExpired("v4l2-ctl", 1)):
                 with self.assertRaises(subprocess.TimeoutExpired):
                     cam.capture("/dev/video2", root / "failed.jpg", 1920, 1080, 1)
-            self.assertFalse((root / "failed.7z").exists())
+            self.assertFalse((root / "failed.jpg").exists())
             self.assertEqual(list(root.glob(".usb-cam-*")), [])
 
     def test_archive_test_failure_publishes_nothing(self):

@@ -377,7 +377,7 @@ The self-test TM has 96 bytes, schema 2. All multi-byte integers are little-endi
 | 69–88 | Current device name, ASCII, zero padded |
 | 89–95 | Reserved, zero |
 
-To supply power first, select **SYSTEM → Power Supply → Power Supply [ON]**. This sends `pwr_en on 0x1fff` (01/03, payload `FF 3F`). A full readback of `FF FF` confirms all 13 rail enables. After enabling TRANS, FSW reads the PDU target from holding register 40001. If it is unset (0xFFFF), FSW writes and verifies 12000 mV before enabling VOUT. An existing target is used as configured. Some rails can already be on if the request reports an error. Start the inventory separately with **SYSTEM → Self-test → Run self-test**. On RS-422, **Result CSV [Data transfer]** opens the data-transfer page. List HK, select the completed ST_MMDDHHMMSS.csv by index and download it. The local console supports detailed status for the current FSW process. Reports persist under `/home/bee/data/` (or `$DAL_DATA_DIR/`) and appear as HK in `dat_lst`. One English CSV row per physical device or input gives `board,device,test,value,status`. For MIPI1 and MIPI2, the test isolates each powered board in turn and reads the TCA6416 configuration (0x20) and the selected AR2020 chip ID (0x36, expected 0x0653). If AR2020 does not acknowledge and both TCA6416 ports are still inputs (0xFF), FSW temporarily selects sensor 0 and PCA9544 lane 0, retries the ID read and restores the previous hardware register values. A failed lane-register read yields `lane70`; a failed sensor selection yields `select0`. FSW restores the initial board selector and buffers after both probes. CSV values include `20+36` for OK, `nack20` or `nack36` for MISS, `id36`, `io20`, `io36` or `restore` for FAIL, and `power_off`, `lock`, `gpio`, `route` or `bus` for BLOCK. For USB1–USB4 the test selects each camera, captures one JPEG and restores its previous route and power. The capture waits up to 60 seconds for the USB lock. An OK capture records its encrypted archive basename in the value column; a failed capture records FAIL and the test continues. Samples are stored beside the report as `ST_MMDDHHMMSSU1.7z` through `ST_MMDDHHMMSSU4.7z` and appear as SCI1. The shared UTC timestamp matches the report (ST_MMDDHHMMSS.csv). The OBC RTC row contains UTC read from /dev/rtc2 (YYYY-MM-DDTHH:MM:SSZ). Self-test omits the FPGA and leaves its UART to the LEV service. OBC BoardTemp is in degrees Celsius. The OBC BME688 row gives temperature (°C), pressure (Pa), humidity (% RH) and gas resistance (ohms, NA if unavailable). PAC-U6 and PAC-U2 each have four channel rows with the rail name, voltage (V) and signed current (A). EXP records hardware RTC time (UTC), the eight PSRAM ID bytes, and the FRAM manufacturer byte verified by its presence probe. EXP BoardTemp is in °C. EXP BME688 uses the OBC units. The EXP IMU records temperature, XYZ acceleration (mg) and XYZ angular rate (°/s). Each EXP PAC1934 rail has its own voltage (V), signed current (A) and measured power (mW). For NTC rows on OBC, EXP and PDU, a valid sample records the temperature in degrees Celsius with two decimal places in the value column. An unavailable or invalid reading leaves the value empty. For presence checks, value 1 records positive evidence and 0 an address NACK or missing enumeration. An inaccessible rail, route or stale sample yields BLOCK. Outputs without independent readback yield UNSUP. For the MAX22200 (U35), the EXP valve worker initializes the driver if needed and verifies the STATUS and channel configuration registers. The CSV records CFG_CH0. For the DRV8910, EXP briefly wakes a sleeping driver, reads its model ID and restores sleep. Both probes follow the EXP request ID to completion without commanding valve pulses or motor movement. A failed read or missing device yields FAIL for the run. Blocked or unsupported checks alone yield INCOMPLETE. A CSV error is visible independently at byte 68.
+To supply power first, select **SYSTEM → Power Supply → Power Supply [ON]**. This sends `pwr_en on 0x1fff` (01/03, payload `FF 3F`). A full readback of `FF FF` confirms all 13 rail enables. After enabling TRANS, FSW reads the PDU target from holding register 40001. If it is unset (0xFFFF), FSW writes and verifies 12000 mV before enabling VOUT. An existing target is used as configured. Some rails can already be on if the request reports an error. Start the inventory separately with **SYSTEM → Self-test → Run self-test**. On RS-422, **Result CSV [Data transfer]** opens the data-transfer page. List HK, select the completed ST_MMDDHHMMSS.csv by index and download it. The local console supports detailed status for the current FSW process. Reports persist under `/home/bee/data/` (or `$DAL_DATA_DIR/`) and appear as HK in `dat_lst`. One English CSV row per physical device or input gives `board,device,test,value,status`. For MIPI1 and MIPI2, the test isolates each powered board in turn and reads the TCA6416 configuration (0x20) and the selected AR2020 chip ID (0x36, expected 0x0653). If AR2020 does not acknowledge and both TCA6416 ports are still inputs (0xFF), FSW temporarily selects sensor 0 and PCA9544 lane 0, retries the ID read and restores the previous hardware register values. A failed lane-register read yields `lane70`; a failed sensor selection yields `select0`. FSW restores the initial board selector and buffers after both probes. CSV values include `20+36` for OK, `nack20` or `nack36` for MISS, `id36`, `io20`, `io36` or `restore` for FAIL, and `power_off`, `lock`, `gpio`, `route` or `bus` for BLOCK. For USB1–USB4 the test selects each camera, captures one JPEG and restores its previous route and power. The capture waits up to 60 seconds for the USB lock. An OK capture records its encrypted archive basename in the value column; a failed capture records FAIL and the test continues. Samples are stored beside the report as `ST_MMDDHHMMSSU1.jpg` through `ST_MMDDHHMMSSU4.jpg` and appear as SCI1. The shared UTC timestamp matches the report (ST_MMDDHHMMSS.csv). The OBC RTC row contains UTC read from /dev/rtc2 (YYYY-MM-DDTHH:MM:SSZ). Self-test omits the FPGA and leaves its UART to the LEV service. OBC BoardTemp is in degrees Celsius. The OBC BME688 row gives temperature (°C), pressure (Pa), humidity (% RH) and gas resistance (ohms, NA if unavailable). PAC-U6 and PAC-U2 each have four channel rows with the rail name, voltage (V) and signed current (A). EXP records hardware RTC time (UTC), the eight PSRAM ID bytes, and the FRAM manufacturer byte verified by its presence probe. EXP BoardTemp is in °C. EXP BME688 uses the OBC units. The EXP IMU records temperature, XYZ acceleration (mg) and XYZ angular rate (°/s). Each EXP PAC1934 rail has its own voltage (V), signed current (A) and measured power (mW). For NTC rows on OBC, EXP and PDU, a valid sample records the temperature in degrees Celsius with two decimal places in the value column. An unavailable or invalid reading leaves the value empty. For presence checks, value 1 records positive evidence and 0 an address NACK or missing enumeration. An inaccessible rail, route or stale sample yields BLOCK. Outputs without independent readback yield UNSUP. For the MAX22200 (U35), the EXP valve worker initializes the driver if needed and verifies the STATUS and channel configuration registers. The CSV records CFG_CH0. For the DRV8910, EXP briefly wakes a sleeping driver, reads its model ID and restores sleep. Both probes follow the EXP request ID to completion without commanding valve pulses or motor movement. A failed read or missing device yields FAIL for the run. Blocked or unsupported checks alone yield INCOMPLETE. A CSV error is visible independently at byte 68.
 
 **Identity GET (schema 1)**
 
@@ -1058,12 +1058,11 @@ UVC subsystem configure
 
 ##### Current DAL payload
 
-The empty GET returns USB camera 1. Every 32-byte SET begins with four U8 fields: camera family (1 USB, 2 MIPI, 3 EXP IR), device number, sensor and configuration action (1 for a hardware profile or route, 2 for a USB capture interval). The remaining 28 bytes depend on the family.
+The empty GET returns USB camera 1. Every 32-byte SET begins with four U8 fields: camera family (1 USB, 3 EXP IR), device number, sensor and configuration action (1 for a hardware profile or route, 2 for a USB capture interval). The remaining 28 bytes depend on the family. Family 2 (MIPI) returns ERR 0x01 for both configuration and control.
 
 | Family | Device / sensor | Bytes 4–31 | Successful TM (32 bytes) |
 |---|---|---|---|
 | USB | device 1–4, sensor 0 | USB profile below | Effective USB profile |
-| MIPI | board 1–2, sensor 0–3 | Request ID U32 LE at 4–7, nonzero; 8–31 zero | Echo of accepted route setup. Poll 01/12 for completion. Capture already applies the route |
 | EXP IR | camera 0–1, sensor 0 | 4 model (1 MLX90640, 2 MLX90642); 5 I²C address (8–119); 6 format (1 int16, 2 float32); 7 refresh rate (2/4/8/16 Hz); 8–9 U16 LE emissivity (100–1000 milli); 10–31 zero | EXP acknowledged the configuration. Initialize the camera after applying it |
 
 USB action 2 sets the per-camera capture interval in seconds (U32 LE at offsets 4–7, offsets 8–31 zero). The TM echoes the applied 32-byte record. See the [schedule contract](native-v12.md#periodic-usb-jpeg-capture).
@@ -1087,7 +1086,7 @@ USB action 1 profile after the common header:
 | 29 | I16 | Brightness, camera control units |
 | 31 | U8 | LED duty, 0–100% |
 
-Console examples: `uvc_cfg usb 2 set resolution 1280x720 led_pwm 40`, `uvc_cfg mipi 2 3 route 1000`, `uvc_cfg ir 0 set mlx90640 51 float32 8 950`. USB profiles already on disk retain their helper format.
+Console examples: `uvc_cfg usb 2 set resolution 1280x720 led_pwm 40`, `uvc_cfg ir 0 set mlx90640 51 float32 8 950`. USB profiles already on disk retain their helper format.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-01-10-tc) · [PDF TM envelope](#cmd-01-10-tm)
 
@@ -1159,19 +1158,19 @@ UVC subsystem manual control
 
 TC is exactly 8 bytes. Multi-byte fields use little-endian order.
 
-| TC offset | USB | MIPI | EXP IR |
-|---|---|---|---|
-| 0 · family | 01 | 02 | 03 |
-| 1 · device | USB camera 1–4 | board 1–2 | IR camera 0–1 |
-| 2 · sensor / seconds | 1–60 seconds for record, otherwise 00 | sensor 0–3 | 00 |
-| 3 · action | 01 capture JPEG, 02 record MJPEG AVI, 03 stop recording, 04 enable periodic JPEG, 05 disable periodic JPEG | 01 apply route and capture RAW + PNG | 01 capture, 02 initialize, 03 enable buffer, 04 disable buffer |
-| 4–7 · request ID | Nonzero U32. Stop accepts the original recording ID or 0 for the current recording on this camera | Nonzero U32 | Nonzero U32 |
+| TC offset | USB | EXP IR |
+|---|---|---|
+| 0 · family | 01 | 03 |
+| 1 · device | USB camera 1–4 | IR camera 0–1 |
+| 2 · sensor / seconds | 1–60 seconds for record, otherwise 00 | 00 |
+| 3 · action | 01 capture JPEG, 02 record MJPEG AVI, 03 stop recording, 04 enable periodic JPEG, 05 disable periodic JPEG | 01 capture, 02 initialize, 03 enable buffer, 04 disable buffer |
+| 4–7 · request ID | Nonzero U32. Stop accepts the original recording ID or 0 for the current recording on this camera | Nonzero U32 |
 
-For request 1001, use `01 02 00 01 E9 03 00 00` for USB 2, `02 02 03 01 E9 03 00 00` for MIPI 2 sensor 3, or `03 00 00 01 E9 03 00 00` for IR 0. TM is the four-byte uptime ACK. Read 01/12 for completion. Use a new ID for each new capture or recording. Only the most recent identical MIPI request or per-camera IR request can be replayed idempotently.
+For request 1001, use `01 02 00 01 E9 03 00 00` for USB 2 or `03 00 00 01 E9 03 00 00` for IR 0. TM is the four-byte uptime ACK. Read 01/12 for completion. Use a new ID for each new capture or recording. Only the most recent identical per-camera IR request can be replayed idempotently.
 
-USB video examples: `uvc_ctl usb 1 record 10 1006`, `uvc_ctl usb 1 stop 1006`, `uvc_stat`. A clip finalizes on Stop or at its time limit, even after the ground link disconnects. USB video is published in SCI1 as `USBn_MMDDHHMMSSV.7z`, with the original AVI inside. Status remains finalizing through encryption and verification.
+USB video examples: `uvc_ctl usb 1 record 10 1006`, `uvc_ctl usb 1 stop 1006`, `uvc_stat`. A clip finalizes on Stop or at its time limit, even after the ground link disconnects. USB video is published in SCI1 as `USBn_MMDDHHMMSSV.jpg`, with the original AVI inside. Status remains finalizing through encryption and verification.
 
-Console examples: `uvc_ctl usb 2 capture 1001`, `uvc_ctl mipi 2 3 capture 1002`, `uvc_ctl ir 0 buffer_on 1003`, `uvc_ctl ir 0 init 1004`, `uvc_ctl ir 0 capture 1005`. Wait for initialization before capture. Retrieve images through SCI1 file transfer.
+Console examples: `uvc_ctl usb 2 capture 1001`, `uvc_ctl ir 0 buffer_on 1003`, `uvc_ctl ir 0 init 1004`, `uvc_ctl ir 0 capture 1005`. Wait for initialization before capture. Retrieve images through SCI1 file transfer.
 
 [Back to command summary](#tmtc-summary) · [PDF TC envelope](#cmd-01-11-tc) · [PDF TM envelope](#cmd-01-11-tm)
 
@@ -1243,7 +1242,7 @@ TC is empty. Six TM bytes summarize cameras by family, independent of the client
 | TM offset | Contents |
 |---|---|
 | 0–1 USB | Four nibbles in a U16 LE, low to high for cameras 1–4. 0 unknown, 1 queued, 2 capturing, 3 saved, 4 capture/LED failure, 5 output file missing, 6 video starting, 7 recording, 8 finalizing, 9 video saved, 10 video failed |
-| 2–3 MIPI | U16 LE: bits 0–3 USB1–USB4 auto capture enabled, 4–5 MIPI state (idle/running/done/failed), 6 action (0 route, 1 capture), 7 board minus one, 8–9 sensor, 10–15 request ID modulo 64 |
+| 2–3 USB auto capture | U16 LE: bits 0–3 indicate enabled schedules on USB1–USB4. Bits 4–15 are reserved, sent as zero and ignored by DALTUI. |
 | 4 EXP IR0, 5 EXP IR1 | Per-camera byte: bits 0–2 phase (0 idle/no job, 1 capturing, 2 captured on EXP, 3 saved on OBC, 4 failed, 5 initializing, 6 initialized, 7 unconfirmed); bits 3–5 reserved, 6 buffer enabled, 7 buffer setting known |
 
 IR capture completion requires the matching EXP ticket and published object. OBC save confirmation requires a matching camera, boot ID and object in the verified collector output. Enable the EXP collector for file transfer. If FSW lacked a fresh table-6 boot ID at submission, it can confirm capture on EXP but cannot attribute a saved file to that request. Use SCI1 to inspect available files. Status describes the latest job observed by this FSW instance.
@@ -1788,7 +1787,7 @@ RBA subsystem configure
 
 ##### Current DAL payload
 
-GET has an empty TC payload and reads both motors and both burn wires from EXP. SET changes one field on one selected channel. The PDF specifies the payload lengths. DAL assigns the following fields, with offsets relative to the payload.
+GET has an empty TC payload and reports both motors and Burn wire 1. SET changes one field on one selected channel. The PDF specifies the payload lengths. DAL assigns the following fields, with offsets relative to the payload.
 
 | SET byte | Encoding | Meaning |
 | --- | --- | --- |
@@ -1798,9 +1797,9 @@ GET has an empty TC payload and reads both motors and both burn wires from EXP. 
 | 3–4 | U16 LE | New value; mode SET uses 0 MANUAL or 1 OPERATION |
 | 5–31 | Bytes | Reserved, send zero |
 
-GET and SET return a 32-byte readback. Bytes 0–5 describe M0 and 6–11 describe M1, each as three U16 LE values (maximum speed, drive duty, PWM frequency). Bytes 12–15 (M0) and 16–19 (M1) each contain four U8 fields: confirmed mode (1 MANUAL, 2 OPERATION), HOME, MIN, MAX. Each limit encodes 0 unassigned or inputs 1–4 (PMU0, PMU1, PML0, PML1) with bit 7 set for active HIGH. Bytes 20–25 and 26–31 describe Wire 0 and Wire 1. Each has three U16 LE fields: applied burn time in ms (zero if unavailable), attempt number saturated to 65535, and historical peak current delta in mA. An unavailable motor has a zero mode.
+GET and SET return a 32-byte readback. Bytes 0–5 describe M0 and 6–11 describe M1, each as three U16 LE values (maximum speed, drive duty, PWM frequency). Bytes 12–15 (M0) and 16–19 (M1) each contain four U8 fields: confirmed mode (1 MANUAL, 2 OPERATION), HOME, MIN, MAX. Each limit encodes 0 unassigned or inputs 1–4 (PMU0, PMU1, PML0, PML1) with bit 7 set for active HIGH. Bytes 20–25 are reserved and always zero. Bytes 26–31 describe Burn wire 1 in three U16 LE fields: applied burn time in ms (zero if unavailable), attempt number saturated to 65535, and historical peak current delta in mA. An unavailable motor has a zero mode.
 
-Burn-wire SET uses object 02, channel 01/02 (Wire 0/1), field 01, and duration at bytes 3–4 (50–30000 ms, default 5000 ms).
+Burn-wire SET uses object 02, channel 02 (Burn wire 1 only), field 01, and duration at bytes 3–4 (50–30000 ms, default 30000 ms, encoded as 30 75 hex).
 
 FSW sends one EXP configuration command, waits for the matching motor request to finish, then reads both motors and verifies the selected value. The EXP firmware enforces its idle and driver interlocks. Changing maximum speed can also clamp home speed; motor profile changes may invalidate the position reference. If the reply is lost or verification fails, use GET to determine the applied state before retrying. Wrong TC length returns ERR 00, invalid fields, refusal or unverified data return ERR 01, and a UART transport failure returns ERR 03.
 
@@ -1873,7 +1872,7 @@ RBA subsystem manual control
 | Payload byte | Field | Encoding |
 | ---: | --- | --- |
 | 0 | Object | 0x01 individual motor, 0xA1 motor group (M0 and M1), 0x02 individual burn wire, 0xA2 burn-wire group |
-| 1 | Channel | Motor: 1 = M0, 2 = M1. Group: 1 = the shared M0/M1 group. Wire: 1/2 = Wire 0/1. Burn-wire group: 1 |
+| 1 | Channel | Motor: 1 = M0, 2 = M1. Group: 1 = the shared M0/M1 group. Individual wire: only 2 = Burn wire 1. Burn-wire group: 1 |
 | 2 | Operation | Motor: 2 relative move, 3 goto, 4 jog, 5 home, 6 stop, 9 stop and hold, 10 move with limits. Motor group: 1 init, 6 stop all, 7 disable, 8 clear shared DRV8910 faults. Wire: 1 arm, 2 fire the armed channel. Wire group: 6 abort both outputs |
 | 3 | Speed | 0 uses configured speed; explicit move/goto/jog/move-with-limits speed 1–200 steps/s. All other actions require zero |
 | 4–7 | Argument | LE S32 steps for move, LE S32 target for goto, +1 (`01 00 00 00`) CW or −1 (`FF FF FF FF`) CCW for jog; zero otherwise |
@@ -1956,9 +1955,9 @@ RBA subsystem status
 | TM payload byte | Field | Encoding |
 | ---: | --- | --- |
 | 0 | Driver/limit flags | Bit 0 initialized; 1 asleep; 2 faulted; 3 diagnostic mode; 4 burn-wire reservation; 5 optical inputs powered; bits 6–7 zero |
-| 1 | Limit active mask | Bits 0–3 correspond to optical inputs 0–3; a bit is set only when that input is valid and active; bits 4–7 hold Wire 0 historical outcome |
+| 1 | Limit active mask | Bits 0–3 correspond to optical inputs 0–3; a bit is set only when that input is valid and active; bits 4–7 are reserved and always zero |
 | 2 | Limit valid mask | Bits 0–3 correspond to optical inputs 0–3 and indicate a current, valid sample; bits 4–7 hold Wire 1 historical outcome |
-| 3 | Motor flags | Bit 0 motor 0 position reference valid; 1 motor 1 reference valid; 2 motor 0 direction negative; 3 motor 1 direction negative; bits 4–5 burn phase (0 idle, 1 armed, 2 firing, 3 post-monitor), bit 6 active wire when non-idle, bit 7 burn snapshot valid |
+| 3 | Motor flags | Bit 0 motor 0 position reference valid; 1 motor 1 reference valid; 2 motor 0 direction negative; 3 motor 1 direction negative; bits 4–5 burn phase (0 idle, 1 armed, 2 firing, 3 post-monitor), bit 6 set when Burn wire 1 is active, bit 7 indicates a valid Burn wire 1 snapshot |
 | 4 | Motor 0 state | 0 stopped, 1 moving, 2 continuous jog, 3 homing, 4 holding, 5 error |
 | 5 | Motor 1 state | Same values as motor 0 |
 | 6–9 | Motor 0 position | S32 LE, steps; meaningful as an absolute reference only when byte 3 bit 0 is set |
