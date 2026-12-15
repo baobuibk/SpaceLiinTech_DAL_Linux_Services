@@ -44,6 +44,37 @@ class ObcReboot(unittest.TestCase):
         self.assertFalse(self.fsw.systemctl_log.exists(), 'simulation must never execute systemctl')
         self.link.txrx(0, 0).expect_ack(0, 0)
 
+    def test_exp_ctl_board_reset_targets_and_console(self):
+        self.fsw.pdu.online = True
+        ping = int.from_bytes(self.link.txrx(0, 0).expect_ack(0, 0, 4), "little")
+        for target, name in [(3, "exp"), (4, "pdu"), (2, "obc")]:
+            payload = bytes([5, 1, 1, target, 0, 0, 0, 0])
+            ack = self.link.txrx(2, 2, payload).expect_ack(2, 2, 4)
+            self.assertAlmostEqual(int.from_bytes(ack, "little"), ping, delta=5)
+            reply = json.loads(self.fsw.console.run("--json", "exp_ctl", "reset", name))
+            self.assertTrue(reply["ok"], reply)
+            self.assertEqual((reply["type"], reply["address"]), (2, 2))
+        self.wait_for_reboot()
+        self.assertEqual(self.fsw.exp.commands.count("reset"), 2)
+        self.assertEqual(self.fsw.pdu.requests.count((6, 59, 0xA501)), 2)
+        self.assertNotIn((6, 59, 0xB007), self.fsw.pdu.requests)
+        self.assertEqual(sum("[OBC-REBOOT] accepted;" in line for line in self.fsw.log), 1)
+
+    def test_exp_ctl_invalid_board_records_have_no_effect(self):
+        valid = bytes([5, 1, 1, 3, 0, 0, 0, 0])
+        for request in (b"", valid[:1], valid[:-1], valid + bytes(1)):
+            self.link.txrx(2, 2, request).expect_err(0)
+        for idx, value in [(1, 0), (2, 2), (3, 0), (3, 5), (4, 1), (5, 1), (6, 1), (7, 1)]:
+            req = bytearray(valid)
+            req[idx] = value
+            self.link.txrx(2, 2, req).expect_err(1)
+        for args in [(), ("bootloader",), ("exp", "extra")]:
+            response = json.loads(self.fsw.console.run("--json", "exp_ctl", "reset", *args))
+            self.assertFalse(response["ok"], response)
+        self.assertNotIn("reset", self.fsw.exp.commands)
+        self.assertNotIn((6, 59, 0xA501), self.fsw.pdu.requests)
+        self.assertFalse(any("[OBC-REBOOT] accepted;" in line for line in self.fsw.log))
+
     def test_reboot_console_is_strict_and_matches_wire(self):
         for args in [('sys_rtc_cfg','obc'), ('sys_rtc_cfg','obc','yes'), ('sys_rtc_cfg','obc','reboot','extra')]:
             result = json.loads(self.fsw.console.run('--json', *args))

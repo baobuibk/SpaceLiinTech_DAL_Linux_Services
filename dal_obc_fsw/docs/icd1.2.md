@@ -465,7 +465,7 @@ Configure system clock
 
 **TC GET:** empty. **TC SET:** U32 LE UTC Unix epoch at offset 0. **TM:** U32 LE resulting UTC Unix epoch at offset 0. Console: `sys_rtc_cfg` / `sys_rtc_cfg [epoch|now]`. SET changes the OBC clock and attempts to update the hardware RTC.
 
-Reset, reboot and bootloader operations are local maintenance console operations. The external native RTC endpoint rejects 8-byte requests with ERR 00.
+Legacy resets and PDU bootloader entry on this address are local console operations. DALTUI sends board restart requests on 02/02 exp_ctl. The external native RTC endpoint rejects 8-byte requests with ERR 00.
 
 <a id="cmd-01-01-tc"></a>
 
@@ -2399,11 +2399,11 @@ EXP control
 
 | Payload byte | Field | Values |
 | ---: | --- | --- |
-| 0 | Object | 1 manual Delivery; 3 SYSTEM Delivery Experiment; 4 SYSTEM Collect Experiment. See the [automatic records](icd-v1p2-payload-contracts.md#system-automatic-experiments). |
+| 0 | Object | 1 manual Delivery; 3 SYSTEM Delivery Experiment; 4 SYSTEM Collect Experiment; 5 DAL board restart. See the [automatic records](icd-v1p2-payload-contracts.md#system-automatic-experiments). |
 | 1 | Instance | 1 |
-| 2 | Operation | 1 start, 2 stop. |
-| 3 | Selection | Delivery start: 0 all, 1–3 individual step. Otherwise zero. |
-| 4–7 | Run token | Zero for manual Delivery. SYSTEM Start and Stop carry the U32 LE plan token. |
+| 2 | Operation | 1 start, 2 stop for experiments; 1 restart for object 5. |
+| 3 | Selection | Delivery start: 0 all, 1–3 individual step. For object 5: 2 OBC, 3 EXP, 4 PDU. Otherwise zero. |
+| 4–7 | Run token | Zero for board restart and manual Delivery. SYSTEM Start and Stop carry the U32 LE plan token. |
 
 **TM:** exactly 4 bytes: U32 LE system uptime in seconds at payload offset 0. This acknowledges submission/acceptance, not physical completion; no job ID is returned by this native command.
 

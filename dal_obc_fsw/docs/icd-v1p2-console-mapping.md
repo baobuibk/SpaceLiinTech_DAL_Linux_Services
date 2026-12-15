@@ -19,7 +19,7 @@ Targeted configuration GET, further JSON pages and detailed MIPI job results are
 
 ## RTC and board reset
 
-Use `sys_rtc_cfg rtc get` or `sys_rtc_cfg rtc set <epoch>` to read or set UTC. The reset commands are `sys_rtc_cfg obc reboot`, `sys_rtc_cfg exp reset`, and `sys_rtc_cfg pdu reset`. Select `sys_rtc_cfg pdu bootloader` to enter the PDU bootloader. These forms use the DAL 8-byte TC extension. The original empty GET and four-byte SET remain available. [Object/action payload and ACK](icd1.2.md#cmd-01-01-payload)
+Use `sys_rtc_cfg rtc get` or `sys_rtc_cfg rtc set <epoch>` to read or set UTC. The local console also retains the legacy eight-byte RTC aliases for reset and PDU bootloader entry. DALTUI sends `exp_ctl reset obc`, `exp_ctl reset exp`, or `exp_ctl reset pdu` on both console and RS-422. [Board restart payload and ACK](icd1.2.md#cmd-02-02-payload)
 
 ## Native motor configuration
 

@@ -4,11 +4,12 @@ Reference: BEE-DAL_ICDr1p2_EE-TMTC.pdf, rev 1.2, printed pages 7–35. The DALTU
 
 | Command | TC bytes | Successful TM bytes | Binding |
 |---|---:|---:|---|
-| 01/01 RTC | 0 or 4 | 4 | Empty GET or SET with U32 little-endian UTC epoch. Reboot and reset are available on the local console. |
+| 01/01 RTC | 0 or 4 | 4 | Empty GET or SET with U32 little-endian UTC epoch. Legacy local console reset aliases remain available. |
 | 01/16 fluid configuration | 0 or 32 | 32 | Default GET returns flow sensor 1 configuration/status from EXP, device 4, instance 1, operation 4. Target-specific configuration records include a device selector. |
 | 02/01 experiment configuration | 0 or 32 | 32 | Empty GET reads the live Delivery configuration, including valve and pump mappings. The 32-byte records also support the separate SYSTEM sequencer. |
 | 01/20 LEV calibration | 0 or 130 | 130 | Empty GET. An all-zero result indicates no stored profile; a version-1 profile with zero offsets is valid calibration. |
 | 01/21, 01/22 LEV timed move | 32, then 8 | 32, then uptime U32 | Configure the destination while holding a trap, then start the matching configuration. |
+| 02/02 board restart (DAL extension) | 8 | 4 | `05 01 01 TT 00 00 00 00`. TT = 02 OBC, 03 EXP, 04 PDU. ACK returns OBC uptime in seconds (U32 LE) after submission. Use `exp_ctl reset obc\|exp\|pdu` on the console. |
 | 02/03 thermal profile | 0 or 32 | 32 | Empty GET reads heater 0. SET uses the existing EXP thermal profile record. Bytes 0–2 specify write (1), heater/IR (0/1), and channel. Payload validation and application occur at EXP. |
 | 02/04 thermal profile enable | 0 or 1 | 1 | Empty GET reads heater 0. The selector encodes channel in bits 0–1, heater/IR in bit 2, and status/start/stop/resume in bits 3–4. IR supports status/start/stop. The returned status contains phase, reason, configured and running flags. |
 | 04/01 tm_cfg | 0 or 8 | 8 | Empty GET returns HK0 and HK1 CSV intervals. SET updates the requested intervals and returns both applied values. |

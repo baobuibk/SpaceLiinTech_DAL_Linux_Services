@@ -753,9 +753,6 @@ pub fn unwired(id: &str) -> Option<&'static str> {
 }
 
 pub fn unwired_in(mode: Mode, id: &str) -> Option<&'static str> {
-    if mode == Mode::Rs422 && matches!(id, "obc.reboot" | "exp.reset" | "pdu.reset") {
-        return Some("Reset requires the OBC console; ICD v1.2 has no reset command");
-    }
     if mode == Mode::Console && id.starts_with("exp.collect_") {
         return Some("Collect requires RS-422 mode");
     }
@@ -1013,9 +1010,9 @@ fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             s.obc.usb_sel as u8 + 1,
             num.clamp(0, 100) as u8,
         )),
-        "obc.reboot" => one(proto::obc_reboot()),
-        "exp.reset" => one(proto::exp_reset()),
-        "pdu.reset" => one(proto::pdu_reset()),
+        "obc.reboot" => one(proto::board_restart(proto::RestartTarget::Obc)),
+        "exp.reset" => one(proto::board_restart(proto::RestartTarget::Exp)),
+        "pdu.reset" => one(proto::board_restart(proto::RestartTarget::Pdu)),
         "obc.rtc_set" => match act {
             Act::Epoch(epoch) => one(proto::sys_rtc_set(*epoch)),
             _ => Err("UTC time is required".into()),
@@ -2771,15 +2768,17 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             }
             result
         }
-        (1, 0x37) => {
-            if p.as_slice() == [1] {
-                (
-                    Level::Ok,
-                    "OBC reboot accepted; connection will drop while Linux restarts".into(),
-                )
-            } else {
-                bad("sys_reboot")
+        (2, 2) if cmd.payload.first() == Some(&5) => {
+            if !r.ok || r.ack != 2 || r.code != 2 || p.len() != 4 {
+                return bad("exp_ctl reset");
             }
+            let message = match cmd.payload.as_slice() {
+                [5, 1, 1, 2, 0, 0, 0, 0] => "OBC reboot accepted. Reconnect after Linux starts.",
+                [5, 1, 1, 3, 0, 0, 0, 0] => "EXP reset sent. Read status after startup.",
+                [5, 1, 1, 4, 0, 0, 0, 0] => "PDU reset accepted. Read status after startup.",
+                _ => return bad("exp_ctl reset"),
+            };
+            (Level::Info, message.into())
         }
         (1, 3) => {
             s.obc.fpga_power_known = false;
@@ -4144,37 +4143,33 @@ pub fn apply(s: &mut Sim, d: Done) {
                     "; MCU refused manual heater control: check profile ownership and heater limits",
                 );
             }
-            if !r.is_err() && cmd.text == "sys_rtc_cfg exp reset" {
-                if r.payload.len() == 4 {
-                    lvl = Level::Info;
-                    summary =
-                        "EXP reset command sent; reboot not confirmed. Read status after startup."
-                            .into();
-                    s.exp.sensor_actual = None;
-                    s.exp.sensor_readings = [None, None];
-                    s.live.cam_wait = [None; 2];
-                    s.live.cam_download_wait = [None; 2];
-                    for camera in &mut s.exp.camera {
-                        camera.initialized = false;
-                        camera.confirmed = false;
-                        camera.buffer_enabled = None;
-                        camera.monitor = None;
-                        camera.monitor_enabled = None;
-                        camera.monitor_running = false;
-                        camera.monitor_period_ms = None;
-                        camera.pi_status = None;
-                        camera.profile_sample = None;
-                        camera.profile_state = None;
-                        camera.pi_watch = false;
-                        camera.peak = None;
-                        camera.temp_centi = None;
-                        camera.mean_centi = None;
-                        camera.point_max_centi = None;
-                        camera.point_request_id = 0;
-                        camera.point_coords = None;
-                        camera.frame_mean_centi = None;
-                        camera.result = "reset sent; read status".into();
-                    }
+            if r.ok && r.ack == 2 && r.code == 2 && r.payload.len() == 4
+                && (cmd.ty, cmd.addr) == (2, 2) && cmd.payload == [5, 1, 1, 3, 0, 0, 0, 0]
+            {
+                s.exp.sensor_actual = None;
+                s.exp.sensor_readings = [None, None];
+                s.live.cam_wait = [None; 2];
+                s.live.cam_download_wait = [None; 2];
+                for camera in &mut s.exp.camera {
+                    camera.initialized = false;
+                    camera.confirmed = false;
+                    camera.buffer_enabled = None;
+                    camera.monitor = None;
+                    camera.monitor_enabled = None;
+                    camera.monitor_running = false;
+                    camera.monitor_period_ms = None;
+                    camera.pi_status = None;
+                    camera.profile_sample = None;
+                    camera.profile_state = None;
+                    camera.pi_watch = false;
+                    camera.peak = None;
+                    camera.temp_centi = None;
+                    camera.mean_centi = None;
+                    camera.point_max_centi = None;
+                    camera.point_request_id = 0;
+                    camera.point_coords = None;
+                    camera.frame_mean_centi = None;
+                    camera.result = "reset sent; read status".into();
                 }
             }
             if !r.is_err()
@@ -4413,28 +4408,6 @@ pub fn default_target(mode: Mode) -> String {
     }
 }
 
-
-#[cfg(test)]
-mod exp_reset_tests {
-    use super::*;
-    #[test]
-    fn reset_uses_system_command() {
-        for mode in [Mode::Rs422, Mode::Console] {
-            let mut s = Sim::new();
-            s.live.mode = mode;
-            for (id, object, action) in [("exp.reset",3,1)] {
-                if mode == Mode::Rs422 {
-                    assert!(plan(&mut s, id, &Act::Run).is_err());
-                    continue;
-                }
-                assert!(unwired_in(mode, id).is_none(), "{id}");
-                let c = plan(&mut s, id, &Act::Run).unwrap().remove(0);
-                assert_eq!((c.ty, c.addr, c.payload), (1, 1, vec![object,action,0,0,0,0,0,0]));
-                assert_eq!(s.live.pending, 0);
-            }
-        }
-    }
-}
 
 #[cfg(test)]
 mod sensor_action_tests {
@@ -4881,18 +4854,19 @@ mod obc_gas_tests {
 mod obc_reboot_command_tests {
     use super::*;
     #[test]
-    fn board_actions_use_system_command() {
+    fn board_actions_use_exp_ctl_on_both_transports() {
         for mode in [Mode::Rs422, Mode::Console] {
             let mut s = Sim::new();
             s.live.mode = mode;
-            for (id, object, action) in [("obc.reboot",2,1), ("pdu.reset",4,1)] {
-                if mode == Mode::Rs422 {
-                    assert!(plan(&mut s, id, &Act::Run).is_err());
-                    continue;
-                }
-                assert!(unwired_in(mode, id).is_none(), "{id}");
-                let c = plan(&mut s, id, &Act::Run).unwrap().remove(0);
-                assert_eq!((c.ty, c.addr, c.payload), (1, 1, vec![object,action,0,0,0,0,0,0]));
+            for (id, target, name) in [("obc.reboot", 2, "obc"), ("exp.reset", 3, "exp"), ("pdu.reset", 4, "pdu")] {
+                assert!(unwired_in(mode, id).is_none());
+                let commands = plan(&mut s, id, &Act::Run).unwrap();
+                assert_eq!(commands.len(), 1);
+                let c = &commands[0];
+                assert_eq!(c.text, format!("exp_ctl reset {name}"));
+                assert!(c.native_tc_valid() && c.native_reply_valid(4));
+                assert_eq!((c.ty, c.addr), (2, 2));
+                assert_eq!(c.payload, [5, 1, 1, target, 0, 0, 0, 0]);
                 assert_eq!(s.live.pending, 0);
             }
         }

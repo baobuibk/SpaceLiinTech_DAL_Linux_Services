@@ -703,6 +703,16 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         if (!action) return -1;
         *type=2;*addr=0x02;*length=8;
         memset(payload,0,8);
+        if (!strcasecmp(action,"reset")) {
+            char *board = token(&save);
+            if (!board || token(&save)) return -1;
+            if (!strcasecmp(board,"obc")) payload[3]=BEE_DAL_BOARD_OBC;
+            else if (!strcasecmp(board,"exp")) payload[3]=BEE_DAL_BOARD_EXP;
+            else if (!strcasecmp(board,"pdu")) payload[3]=BEE_DAL_BOARD_PDU;
+            else return -1;
+            payload[0]=BEE_DAL_EXP_CTL_BOARD; payload[1]=1; payload[2]=1;
+            return 0;
+        }
         if (!strcasecmp(action,"delivery") || !strcasecmp(action,"dosing")) {
             action=token(&save);
             if (!action) return -1;
@@ -1507,7 +1517,7 @@ static void handle_client(int fd)
                            "fld_cfg pump_type <lowdriver|highdriver>\n"
                            "fld_cfg pump detect <u11|u15> | pump result <request_id>\n"
                            "exp_cfg delivery get|status|set <v1 v2 p1 p2 flow Hz Vpp prime drop delivery timeout delay [p4]>\n"
-                           "exp_ctl delivery start <1|2|3|all> | exp_ctl delivery stop\n"
+                           "exp_ctl delivery start <1|2|3|all> | exp_ctl delivery stop | exp_ctl reset <obc|exp|pdu>\n"
                            "exp_stat [get] (Delivery summary)\n"
                            "thp_cfg get | thp_cfg heater|ir set <channel> <profile fields>\n"
                            "thp_en get | thp_en heater|ir <channel> status|start|stop (heater also supports resume)\n"

@@ -72,7 +72,7 @@ OBC and EXP tabs have several pages, switched with `<` / `>` (or `,` / `.`). The
 | Tab | Pages |
 | --- | --- |
 | SYSTEM | Housekeeping, Power Supply and Self-test each show status on the left and controls in the right third. On wide terminals the control column lines up with the PDU card below. |
-| OBC | **Overview**: system, devices, temperatures, 8 PAC1934 rails; eFuses, editable UTC Set Time, reboot. **Camera**: USB controls and JPEG capture; CAMERA_LED PWM, four USB power switches, camera selection and manual exposure/focus. Select **Resolution**, choose the MJPG size, then press Enter to apply it to the selected USB camera (Esc cancels). The OBC saves the verified size and selects the matching frame rate. The initial resolution is 1920x1080. Choose **Frame rate (fps)** and press Enter to send a rate-only `uvc_cfg` request for that camera. The row initially shows 60 (default) and displays the verified rate after a configuration reply. With the HD USB Camera (05a3:4689), select **Capture JPEG** directly to capture at 1920x1080 and 60 fps. A saved resolution takes precedence. Under **Settings**, edit **Exposure** and **Focus**, then select **Apply settings** to send them to that camera. Capture status and saved paths appear below the controls. |
+| OBC | **Overview**: system, devices, temperatures, 8 PAC1934 rails; eFuses, editable UTC Set Time, reboot. **Camera**: USB controls and JPEG capture; CAMERA_LED PWM, four USB power switches, camera selection and manual exposure/focus. Select **Resolution**, choose the MJPG size, then press Enter to apply it to the selected USB camera (Esc cancels). The OBC saves the verified size and selects the matching frame rate. The initial resolution is 1920x1080. Choose **Frame rate (fps)** and press Enter to send a rate-only `uvc_cfg` request for that camera. The row initially shows 60 (default) and displays the verified rate after a configuration reply. With the HD USB Camera (05a3:4689), select **Capture JPEG** directly to capture at 1920x1080 and 60 fps. A saved resolution takes precedence. Under **Settings**, edit **Exposure** and **Focus**, then select **Apply settings** to send them to that camera. USB Camera Status on the left shows all four cameras and the selected camera’s capture result and saved path. USB Camera Control on the right contains the power, settings and capture actions. |
 | EXP | **Overview**: rails, heaters, IR, burn wire, MCU reset. **Pump U11** (single pump): set/read type, detect, init, frequency, voltage, enable. **Pump U15** (four-channel): detect, init, channel, shared frequency, per-channel voltage, enable. **Flow sensors**: F1/F2 status and settings. **Motor**: MOTOR rail, DRV8910, per-motor mode, max speed, PWM, optical MIN/MAX mapping and polarity; separate MANUAL and OPERATION command panels. **Delivery_cfg**: hardware mapping and the B1–B3 sequence. **Collection_cfg**: valve and pump mapping, auto-stop and collection status. **IR LEDs**: output status and limits, select channel, stage duty and PWM limits, queue configuration, read status, on/off. **IR Camera**: configure either EXP MLX9064x camera, enable its I2C buffer, detect/init/capture, inspect the PSRAM object ID, automatically display the full-frame maximum and its coordinates after capture, and request fresh point/window temperatures using center X/Y and delta. **IR Temp**: temperature monitor and heater control. **NH Temp**: Heater 0 / NTC0 automatic PID profile, configuration, start/stop, resume and status. **Burn wire**: runtime, status and control for Burn wire 1, Set config, Read status, and a timed Burn request confirmation. **Sensor**: BME688 and IMU settings. |
 | PDU | Mode, flags, VOUT/+12/+5_TRANS/+5 rails, faults, events; VOUT/TRANS enable, setpoint, fault clear, PDU reset |
 | LOG | Every command, refusal and fault, newest last |
@@ -123,10 +123,7 @@ Use Enter to edit/select a field; `<` and `>` switch between the two control pan
 OBC Reboot, EXP Reset MCU and Reset PDU use a CANCEL/REBOOT or
 CANCEL/RESET confirmation dialog, initially on CANCEL. Select with arrows/Tab and press Enter;
 Esc cancels. There is no countdown, and opening the dialog sends no command.
-OBC Reboot sends `sys_reboot confirm` through DAL extension 01/37 after REBOOT
-is selected and confirmed. FSW replies accepted, then requests graceful Linux
-reboot after about one second; console and RS-422 disconnect until it returns.
-ACK does not mean the reboot has completed. Update FSW and DALTUI together. Other `[ ! ]` controls retain their Y confirmation. Burn request keeps its separate
+The confirmed board action sends the DAL board restart record on `02/02 exp_ctl` in both live modes. The four-byte ACK carries OBC uptime. For OBC reboot, reconnect after Linux starts. For EXP or PDU reset, read the device status after startup. If the ACK is lost, check status before sending another reset. Other `[ ! ]` controls retain their Y confirmation. Burn request keeps its separate
 timed CANCEL/FIRE dialog.
 
 Step-by-step procedures (simulation, rig, running on the board, cross-build with `tools/build-board.sh`) are in the MkDocs site: `mkdocs/docs/operation.md` (`cd mkdocs && mkdocs serve`).
@@ -145,7 +142,7 @@ In SYSTEM → Overview → Housekeeping Control, select **Mode** with ↑/↓ an
 
 In **CFG → Configuration**, **HK0 interval** controls OBC CSV logging and **HK1 interval** controls EXP CSV logging. Select a row, press Enter, type whole seconds (1–4294967295) and press Enter to apply. R reads both intervals. Live values come from the OBC reply. The FSW default is 60 seconds per file at each service start. The separate Poll interval controls DALTUI reads.
 
-In OBC → Camera → USB cameras, select the camera, edit Auto Capture Interval (s), then press Auto Capture to enable it. If it shows [READ], press Enter to read the current enabled flags first. The first JPEG is due after one interval. Disable stops future shots. Busy slots are skipped. FSW schedules the captures while DALTUI is disconnected. After an FSW restart, set the interval and enable the schedule again.
+In OBC → Camera → USB Camera Control, select the camera, edit Auto Capture Interval (s), then press Auto Capture to enable it. If it shows [READ], press Enter to read the current enabled flags first. The first JPEG is due after one interval. Disable stops future shots. Busy slots are skipped. FSW schedules the captures while DALTUI is disconnected. After an FSW restart, set the interval and enable the schedule again.
 
 ## Talking to the flight software
 
@@ -166,7 +163,7 @@ only queues jobs and drains results, so a slow EXP command never blocks the keys
 | DRV8910, motors | `rba_stat` 01/1B; `rba_ctl init\|home\|stop\|stop_hold` 01/1A; `exp_run motor5_mode_set`, `motor5_run`, `motor5_move`, `motor5_cfg_set`, `motor5_pwm_freq_set`, `motor5_limits_set`, `limit_cfg_set` 02/0C |
 | PDU VOUT, TRANS, inputs, setpoint | `pwr_stat PDU`, `pwr_adj_cfg get\|set` 01/02, `pwr_en on\|off <global_mask>` |
 | PDU latched eFuse fault clear | `pdu_fault_clear` 01/1C; PDU refuses while a live fault remains |
-| Reset PDU | `sys_rtc_cfg pdu reset` 01/01 restarts the PDU application |
+| Reset PDU | `exp_ctl reset pdu` 02/02 restarts the PDU application |
 | PDU temperature, mode | `gui_state` (console only) |
 | Board online, versions | `sys_info` 01/00 |
 | USB camera capture | `uvc_ctl` 01/11, `uvc_stat` 01/12 |
@@ -191,8 +188,8 @@ The staged I2C address in **Apply settings** selects an address already programm
 the sensor if the MCU reports `restart_required=1`.
 
 EXP temperatures and flows use
-native ICD v1.2 `tm_get` in Console and RS-422 modes. EXP reset sends `sys_rtc_cfg exp reset`.
-Reset PDU sends `sys_rtc_cfg pdu reset`. Both use explicit button
+native ICD v1.2 `tm_get` in Console and RS-422 modes. EXP reset sends `exp_ctl reset exp`.
+Reset PDU sends `exp_ctl reset pdu`. Both use explicit button
 confirmation. Ranges for pump frequency/voltage and motor speed are the firmware
 limits from `flight_console_service.c`.
 
@@ -315,7 +312,7 @@ The sampling cadence can slip during manual work or sensor timeouts.
 
 In EXP → Overview, select **Reset EXP** in the **Reset** group. The confirmation
 dialog opens on CANCEL. Select RESET and press Enter to send
-`sys_rtc_cfg exp reset` through Console or RS-422. Read EXP status after
+`exp_ctl reset exp` through Console or RS-422. Read EXP status after
 startup to confirm recovery.
 
 ### Native ICD v1.2 sensor configuration
@@ -351,7 +348,7 @@ destinations are rejected rather than renamed or overwritten. Partial files reta
 files are published only after size/CRC32 verification. RS-422 has a 2000 ms deadline for each complete frame from START. At selection the requested payload is capped to one second of wire time at the configured 8N1 baud rate, including the seven framing bytes. After two unsuccessful retries, an automatic download reselects the same file with half-size chunks (down to 512 bytes), checks its name, category, index, size and CRC32, and resumes at the confirmed byte offset. If the link still fails at the minimum size, press Download file to continue in the same session. After restarting DALTUI, list and select again. A fresh download preserves an earlier partial file by using a numbered temporary filename.
 Only one file-transfer client may use the OBC selection at a time. Simulation does not download files.
 
-The DAL native integration profile authorizes HK and self-test CSV in category 0 and USB 7z (JPEG or AVI), legacy AVI, MIPI RAW/PNG and IR BIN in category 1 as product-format exceptions to ICD rev 1.2 p. 35. Category 2 includes binary LWL logs. Every product uses the same indexed chunks and file CRC32. The native RTC supports read and set only. Reboot and reset use the local OBC console.
+The DAL native integration profile authorizes HK and self-test CSV in category 0 and USB 7z (JPEG or AVI), legacy AVI, MIPI RAW/PNG and IR BIN in category 1 as product-format exceptions to ICD rev 1.2 p. 35. Category 2 includes binary LWL logs. Every product uses the same indexed chunks and file CRC32. The native RTC supports read and set only. Board restart uses DAL exp_ctl object 5 on both live transports.
 
 
 ### Windows x64 terminal client

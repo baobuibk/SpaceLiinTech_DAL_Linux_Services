@@ -288,25 +288,25 @@ pub fn self_test(start: bool) -> Cmd {
     cmd(text, 1, 0, vec![if start { 1 } else { 2 }], 3)
 }
 
-fn system_command(text: String, object: u8, action: u8, epoch: u32) -> Cmd {
-    let mut payload = vec![object, action, 0, 0];
-    payload.extend_from_slice(&epoch.to_le_bytes());
-    cmd(format!("sys_rtc_cfg {text}"), 1, 1, payload, 3)
-}
 pub fn sys_rtc_get() -> Cmd {
     cmd("sys_rtc_cfg rtc get", 1, 1, vec![], 3)
 }
 pub fn sys_rtc_set(epoch: u32) -> Cmd {
     cmd(format!("sys_rtc_cfg rtc set {epoch}"), 1, 1, epoch.to_le_bytes().to_vec(), 3)
 }
-pub fn obc_reboot() -> Cmd {
-    system_command("obc reboot".into(), 2, 1, 0)
+pub enum RestartTarget {
+    Obc,
+    Exp,
+    Pdu,
 }
-pub fn exp_reset() -> Cmd {
-    system_command("exp reset".into(), 3, 1, 0)
-}
-pub fn pdu_reset() -> Cmd {
-    system_command("pdu reset".into(), 4, 1, 0)
+
+pub fn board_restart(target: RestartTarget) -> Cmd {
+    let (id, name) = match target {
+        RestartTarget::Obc => (2, "obc"),
+        RestartTarget::Exp => (3, "exp"),
+        RestartTarget::Pdu => (4, "pdu"),
+    };
+    cmd(format!("exp_ctl reset {name}"), 2, 2, vec![5, 1, 1, id, 0, 0, 0, 0], 5)
 }
 pub fn pdu_vout_get() -> Cmd {
     cmd("pwr_adj_cfg get", 1, 2, vec![], 3)

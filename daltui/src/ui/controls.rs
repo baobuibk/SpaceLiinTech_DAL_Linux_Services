@@ -228,16 +228,6 @@ fn draw_filtered_channel(
     );
 }
 
-pub(super) fn row(
-    st: &State,
-    c: &Control,
-    selected: bool,
-    w: usize,
-    focus: Style,
-) -> Line<'static> {
-    row_value(st, c, selected, w, focus, st.sim.value(c.id), None)
-}
-
 fn camera_buffer_redundant(id: &str, enabled: Option<bool>) -> bool {
     matches!(
         (id, enabled),

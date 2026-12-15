@@ -1129,7 +1129,7 @@ mod camera_layout_tests {
     }
 
     #[test]
-    fn obc_camera_displays_usb_controls() {
+    fn obc_camera_shows_status_on_the_left_and_controls_on_the_right() {
         let mut st = State::new();
         st.tab = Tab::Obc;
         st.page[Sub::Obc.idx()] = 1;
@@ -1139,7 +1139,14 @@ mod camera_layout_tests {
         let rows: Vec<String> = (0..40)
             .map(|y| (0..120).map(|x| buffer[(x, y)].symbol()).collect())
             .collect();
-        assert!(rows.iter().any(|row| row.contains("USB cameras")));
+        let titles = rows.iter().find(|row| row.contains("USB Camera Status")).unwrap();
+        let divider = titles.split_once("USB Camera Control").unwrap().0.chars().count();
+        for label in ["USB 1:", "USB 4:", "exposure / focus"] {
+            assert!(rows.iter().any(|row| row.chars().take(divider).collect::<String>().contains(label)));
+        }
+        for label in ["Capture camera", "Apply settings", "Capture JPEG", "Record video"] {
+            assert!(rows.iter().any(|row| row.chars().skip(divider).collect::<String>().contains(label)));
+        }
         assert!(!rows.iter().any(|row| row.contains("MIPI") || row.contains("Capture PNG")));
     }
 

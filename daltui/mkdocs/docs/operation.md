@@ -40,7 +40,7 @@ On **OBC → Overview → Set Time**, press `Enter` to edit the UTC clock. Enter
 
 ### OBC Camera page
 
-Select **OBC → Camera**. The USB panel controls four USB power switches, the selected capture camera, CAMERA_LED PWM, and JPEG capture. Use `j`/`k` to move between controls, `h`/`l` to change selections or PWM, and `Enter` to run an action. The capture status and saved file path appear below each panel.
+Select **OBC → Camera**. **USB Camera Control** on the right contains the four USB power switches, camera selection, CAMERA_LED PWM and capture actions. Use `j`/`k` to move between controls, `h`/`l` to change selections or PWM, and `Enter` to run an action. **USB Camera Status** on the left shows the state of all four cameras and the selected camera’s result and saved file path.
 
 Each USB shot is published as an encrypted 7z archive with the original JPEG inside. Use SCI1 in Data transfer to download it.
 
@@ -216,7 +216,7 @@ On a serial console, set the size first: `stty rows 40 cols 120`.
 2. Open CFG and read the command history. Each line is one command with its TC and TM.
 3. Switch to AUTO (HOME, `h`) for continuous monitoring. The poll interval is on CFG (0.5 to 10 s).
 4. Controls are real: rails, pumps, motors, burn wire and heaters act on the hardware. Frequency, voltage and speed are staged and only sent by the matching Set / Jog action; `[ ! ]` actions open a confirmation dialog with CANCEL selected.
-5. Controls shown as `[ n/a ]` have no command on the selected transport; reboot and EXP reset are not wired. The UI never sends `reboot`.
+5. Controls shown as `[ n/a ]` have no command on the selected transport; confirmed board resets use `exp_ctl reset obc|exp|pdu` over the console or RS-422.
 
 ### 2.6 RS-422 on the board
 

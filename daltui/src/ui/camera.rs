@@ -5,70 +5,15 @@ use crate::controls::Sub;
 use crate::sim::{Shot, ShotState};
 
 pub fn draw(f: &mut Frame, st: &State, area: Rect) {
-    let selected = st.sel[Sub::Obc.idx()][1];
-    let ctrls = Sub::Obc.controls(1);
-    let panel_color = control_color(true);
-    let block = Block::bordered()
-        .border_style(Style::default().fg(panel_color))
-        .title(Span::styled(
-            " USB cameras ",
-            Style::default()
-                .fg(panel_color)
-                .add_modifier(Modifier::BOLD),
-        ));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-    if inner.height < 6 {
-        return;
-    }
-    let parts = Layout::vertical([
-        Constraint::Length(ctrls.len() as u16 + 2),
-        Constraint::Min(3),
-        Constraint::Length(4),
-    ])
-    .split(inner);
-    let focus = control_focus_style();
-    let mut controls = Vec::new();
-    let mut cursor_row = 0;
-    for (i, control) in ctrls.iter().enumerate() {
-        let group = control.group;
-        if i == 0 || group != ctrls[i - 1].group {
-            let header = format!("─ {group} ");
-            let remaining = usize::from(parts[0].width).saturating_sub(header.chars().count());
-            controls.push(Line::styled(header + &"─".repeat(remaining), dim()));
-        }
-        if i == selected {
-            cursor_row = controls.len();
-        }
-        controls.push(super::controls::row(
-            st,
-            control,
-            i == selected,
-            parts[0].width as usize,
-            focus,
-        ));
-    }
-    f.render_widget(Paragraph::new(controls).scroll(((cursor_row + 1).saturating_sub(parts[0].height as usize) as u16, 0)), parts[0]);
+    let columns = Layout::horizontal([Constraint::Percentage(48), Constraint::Percentage(52)])
+        .split(area);
     f.render_widget(
         Paragraph::new(status_lines(usb_status(st)))
             .wrap(Wrap { trim: false })
-            .block(Block::default().borders(Borders::TOP).border_style(dim())),
-        parts[1],
+            .block(panel_frame("USB Camera Status", STATUS_COLOR)),
+        columns[0],
     );
-    if let Some(control) = ctrls.get(selected) {
-        let hint = if st.sim.live.mode == crate::link::Mode::Sim {
-            None
-        } else {
-            crate::live::unwired_in(st.sim.live.mode, control.id)
-        };
-        f.render_widget(
-            Paragraph::new(hint.unwrap_or(control.hint))
-                .wrap(Wrap { trim: true })
-                .style(dim())
-                .block(Block::default().borders(Borders::TOP).border_style(dim())),
-            parts[2],
-        );
-    }
+    controls::draw_filtered(f, st, Sub::Obc, columns[1], "USB Camera Control", |_| true);
 }
 
 fn shot_status(shot: &Shot) -> (&'static str, Color) {

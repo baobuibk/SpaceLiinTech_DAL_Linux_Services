@@ -46,6 +46,15 @@ typedef enum {
 #define BEE_DAL_EXP_CSP_RESULT 0x0EU
 #define BEE_DAL_EXP_CSP_SNAPSHOT 0x0FU
 
+/* DAL board restart record on exp_ctl (02/02): family, instance, operation,
+ * target, then four reserved zero bytes. Target IDs match the local console. */
+#define BEE_DAL_EXP_CTL_BOARD 5U
+enum {
+    BEE_DAL_BOARD_OBC = 2,
+    BEE_DAL_BOARD_EXP = 3,
+    BEE_DAL_BOARD_PDU = 4
+};
+
 /* Data Transfer (TYPE=0x03) sub-addresses */
 typedef enum {
     BEE_DAL_DAT_LST = 0x00,

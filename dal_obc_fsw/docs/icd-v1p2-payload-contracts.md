@@ -18,7 +18,7 @@ Lengths below are **payload bytes**, excluding the five-byte header and two-byte
 | --- | --- | ---: | ---: | --- |
 | 00/00 | ping | 0 | 4 | Uptime ACK |
 | 01/00 | sys_info | 0 / 1 | 96 | [Identity and self-test](#identity-and-self-test) |
-| 01/01 | sys_rtc_cfg | 0 / 4 | 4 | UTC Unix epoch U32. Reset/reboot are local console commands |
+| 01/01 | sys_rtc_cfg | 0 / 4 | 4 | UTC Unix epoch U32. Legacy 8-byte aliases are console-only |
 | 01/02 | pwr_adj_cfg | 0 / 8 | 8 | [Adjustable power](#adjustable-power) |
 | 01/03 | pwr_en | 0 / 2 | 2 | [Power selection](#power-selection) |
 | 01/04 | pwr_stat | 1 | N ≤ 200 | Selectors 0–3; [power records and PDU trailer](icd-v1p2-console-mapping.md#pwr_stat-0104-native-v12) |
@@ -42,7 +42,7 @@ Lengths below are **payload bytes**, excluding the five-byte header and two-byte
 | 01/23 | lev_stat | 0 | 16 | [LEV service](LEV_ICD.md) |
 | 02/00 | exp_stat | 0 | 1 | [Delivery state](icd1.2.md#cmd-02-00-payload) |
 | 02/01 | exp_cfg | 32 | 32 | [Experiment configuration](#fluidic-and-experiment-configuration) |
-| 02/02 | exp_ctl | 8 | 4 | [Experiment operation](icd1.2.md#cmd-02-02-payload); uptime ACK |
+| 02/02 | exp_ctl | 8 | 4 | [Experiment operation and DAL board restart](icd1.2.md#cmd-02-02-payload); uptime ACK |
 | 02/03 | thp_cfg | 0 / 32 | 32 | [Thermal profiles](#thermal-profiles) |
 | 02/04 | thp_en | 0 / 1 | 1 | [Thermal profile enable/status](#thermal-profiles); detailed PDF TM table takes precedence over summary “ACK” wording |
 | 02/05 | mon_cfg | 0 / 32 | 32 | Unavailable — no OBC handler |

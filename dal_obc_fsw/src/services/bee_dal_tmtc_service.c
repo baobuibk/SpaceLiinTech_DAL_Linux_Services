@@ -729,6 +729,32 @@ static void handle_thp_ctl(const bee_dal_tc_frame_t *f)
     send_ack(f,&status,1);
 }
 
+static unsigned request_board_restart(uint8_t board)
+{
+    char reply[128];
+    int failed;
+    switch (board) {
+    case BEE_DAL_BOARD_OBC: failed = obc_reboot_request(); break;
+    case BEE_DAL_BOARD_EXP: failed = exp_uart_command("reset", reply, sizeof(reply)); break;
+    case BEE_DAL_BOARD_PDU: failed = gui_pdu_reset(); break;
+    default: return BEE_DAL_ERR_DATA;
+    }
+    return failed ? BEE_DAL_ERR_UNKNOWN : 0;
+}
+
+static void handle_board_restart(const bee_dal_tc_frame_t *f)
+{
+    const uint8_t *p = f->payload;
+    if (f->length != 8) { send_err(BEE_DAL_ERR_TC_INVALID); return; }
+    if (p[1] != 1 || p[2] != 1 || memcmp(p + 4, (uint8_t[4]){0}, 4)) {
+        send_err(BEE_DAL_ERR_DATA);
+        return;
+    }
+    unsigned err = request_board_restart(p[3]);
+    if (err) send_err(err);
+    else send_ack_uptime(f);
+}
+
 static void handle_delivery_ctl(const bee_dal_tc_frame_t *f)
 {
     if (f->length!=8) {send_err(BEE_DAL_ERR_TC_INVALID);return;}
@@ -1540,11 +1566,9 @@ static void handle_sys_rtc(const bee_dal_tc_frame_t *f)
         if (!set_clock) {
             if (memcmp(p+4, (uint8_t[4]){0}, 4)) { send_err(BEE_DAL_ERR_DATA); return; }
             int failed;
-            char reply[128];
             if (p[0] == 1 && p[1] == 0) failed = 0;
-            else if (p[0] == 2 && p[1] == 1) failed = obc_reboot_request();
-            else if (p[0] == 3 && p[1] == 1) failed = exp_uart_command("reset", reply, sizeof(reply));
-            else if (p[0] == 4 && p[1] == 1) failed = gui_pdu_reset();
+            else if (p[0] >= BEE_DAL_BOARD_OBC && p[0] <= BEE_DAL_BOARD_PDU && p[1] == 1)
+                failed = request_board_restart(p[0]);
             else if (p[0] == 4 && p[1] == 2) failed = gui_pdu_enter_bootloader();
             else { send_err(BEE_DAL_ERR_DATA); return; }
             if (failed) { send_err(BEE_DAL_ERR_UNKNOWN); return; }
@@ -1913,6 +1937,10 @@ static void dispatch(const bee_dal_tc_frame_t *f)
         break;
 
     case BEE_DAL_TYPE_EXP_CTRL:
+        if (f->addr == 2 && f->length && f->payload[0] == BEE_DAL_EXP_CTL_BOARD) {
+            handle_board_restart(f);
+            return;
+        }
         if ((f->addr==1 || f->addr==2) && f->length && (f->payload[0]==3 || f->payload[0]==4)) {
             if (f->addr==1 && f->length==32) {
                 uint8_t out[32];
