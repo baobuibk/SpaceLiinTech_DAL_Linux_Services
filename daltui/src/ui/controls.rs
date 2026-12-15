@@ -45,17 +45,6 @@ pub fn draw_motor_main(f: &mut Frame, st: &State, area: Rect) {
     draw_filtered(f, st, Sub::Exp, area, "MOTOR 1 CONTROL", |_| true);
 }
 
-pub fn draw_heater_manual(f: &mut Frame, st: &State, area: Rect) {
-    draw_filtered(
-        f,
-        st,
-        Sub::Exp,
-        area,
-        &format!("HEATER MANUAL · ICD {}",st.sim.exp.ht_sel+1),
-        |c| c.group == "Heater manual",
-    );
-}
-
 pub fn draw_heater_auto(f: &mut Frame, st: &State, area: Rect) {
     draw_filtered(
         f,
@@ -63,7 +52,7 @@ pub fn draw_heater_auto(f: &mut Frame, st: &State, area: Rect) {
         Sub::Exp,
         area,
         "HEATER PROFILE / AUTO",
-        |c| c.group != "Heater manual",
+        |_| true,
     );
 }
 
@@ -181,7 +170,7 @@ fn draw_filtered_channel(
             )));
             if group == "Heater profile" {
                 lines.push(Line::from(Span::styled(
-                    format!("  Heater channel: {} (fixed)", st.sim.exp.ht_sel),
+                    "  Heater 0 / NTC0 (fixed)",
                     dim(),
                 )));
             }
@@ -345,7 +334,7 @@ fn row_value(
         (Kind::Action, _) if c.id.starts_with("exp.ht_toggle") => {
             let i = (c.id.as_bytes()[c.id.len() - 1] - b'0') as usize;
             let (label, color) =
-                if st.sim.exp.ht_status_at.is_none() && !st.sim.exp.ht_status_seen[i] {
+                if !st.sim.exp.ht_status_seen[i] {
                     ("[ READ ]", Color::DarkGray)
                 } else if st.sim.exp.ht_running[i] {
                     (

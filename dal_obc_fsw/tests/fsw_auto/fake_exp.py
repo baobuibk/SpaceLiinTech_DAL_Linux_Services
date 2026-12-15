@@ -15,7 +15,7 @@ def _f32(b):
 
 
 class ThermalProfiles:
-    """`thp_wire_cfg <64 hex>`: heater PID profiles 0-3 and IR LED PID profiles 0-1.
+    """`thp_wire_cfg <64 hex>`: heater PID profile 0 and IR LED PID profiles 0-1.
 
     Validation mirrors cli_temperature.c (CMD_THP_Wire_Cfg), profile_config_valid() in
     profile_state.c and valid() in app_ir_temperature.c.
@@ -23,8 +23,8 @@ class ThermalProfiles:
     IR_HARD_MAX_DUTY = 25
 
     def __init__(self):
-        self.heater = [dict(main=0, sec=1, setpoint=3000, delta=500, cutoff=8000, timeout=5000,
-                            resume=0, up=10, down=10, kp=1.5, ki=0.25, kd=0.0) for _ in range(4)]
+        self.heater = [dict(main=0, sec=0, setpoint=1000, delta=500, cutoff=8000, timeout=1000,
+                            resume=0, up=5, down=5, kp=1.5, ki=0.25, kd=0.0) for _ in range(4)]
         self.ir = [None, None]           # unconfigured until set
         self.running = set()             # {("heater", i), ("ir", i)}: configuration refused
         self.heater_phase = [0] * 4      # 0 disabled, 1 SOAK, 2 ERROR (profile_state)
@@ -44,7 +44,7 @@ class ThermalProfiles:
             return "ERROR THP_CFG invalid record"
         p = bytearray.fromhex(hexarg)
         action, kind, idx = p[0], p[1], p[2]
-        if action > 1 or kind > 1 or idx >= (2 if kind else 4):
+        if action > 1 or kind > 1 or idx >= (2 if kind else 1):
             return "ERROR THP_CFG invalid record"
         if action == 0 and any(p[3:]):
             return "ERROR THP_CFG invalid record"
@@ -57,8 +57,11 @@ class ThermalProfiles:
                 main, sec = p[3], p[4]
                 sp, delta, cut, timeout = struct.unpack_from("<hhhH", p, 5)
                 resume, up, down = p[13], p[14], p[15]
+                if (timeout, up, down) == (0, 0, 0):
+                    previous = self.heater[idx]
+                    timeout, up, down = previous["timeout"], previous["up"], previous["down"]
                 kp, ki, kd = struct.unpack_from("<fff", p, 16)
-                ok = (main < 4 and sec < 4 and delta > 0 and cut > sp and 0 < cut <= 20000 and
+                ok = (main == 0 and sec == 0 and delta > 0 and cut > sp and 0 < cut <= 20000 and
                       sp >= -10000 and 0 < timeout <= 60000 and resume <= 1 and
                       1 <= up <= 100 and 1 <= down <= 100 and
                       all(math.isfinite(g) and g >= 0 for g in (kp, ki, kd)))
@@ -96,7 +99,7 @@ class ThermalProfiles:
             return "ERROR THP_CTL invalid selector"
         sel = int(hexarg, 16)
         ch, kind, action = sel & 3, (sel >> 2) & 1, (sel >> 3) & 3
-        if sel & 0xE0 or (kind and (ch > 1 or action == 3)):
+        if sel & 0xE0 or (not kind and ch) or (kind and (ch > 1 or action == 3)):
             return "ERROR THP_CTL invalid selector"
         if not kind:
             if action == 2:                                   # stop: always succeeds

@@ -387,12 +387,14 @@ mod panel_navigation_tests {
     }
 
     #[test]
-    fn burn_page_has_one_wire_between_ir_temp_and_heater() {
+    fn nh_temp_has_one_control_panel_between_ir_temp_and_burn_wire() {
         let mut st = State::new();
         st.tab = Tab::Exp;
-        st.page[Sub::Exp.idx()] = 5;
+        st.page[Sub::Exp.idx()] = 7;
+        let controls = Sub::Exp.controls(7);
+        assert!(controls.iter().all(|c| matches!(c.group, "Heater profile" | "Heater auto")));
         st.on_key(key(KeyCode::Char('>')));
-        assert_eq!(st.page[Sub::Exp.idx()], 7);
+        assert_eq!(st.page[Sub::Exp.idx()], 5);
         st.on_key(key(KeyCode::Char('<')));
         st.on_key(key(KeyCode::Char('<')));
         assert_eq!(st.page[Sub::Exp.idx()], 12);
@@ -403,7 +405,7 @@ mod panel_navigation_tests {
         let mut st = State::new();
         st.tab = Tab::Exp;
         let order = ["Overview", "Pump U11", "Pump U15", "Flow sensors", "Motor", "Delivery_cfg",
-                     "Collection_cfg", "IR LEDs", "IR Camera", "IR Temp", "Burn wire", "Heater", "Sensor"];
+                     "Collection_cfg", "IR LEDs", "IR Camera", "IR Temp", "NH Temp", "Burn wire", "Sensor"];
         for expected in order {
             let page = st.page[Sub::Exp.idx()];
             assert!(Sub::Exp.pages().contains(&(page, expected)));
@@ -435,7 +437,7 @@ mod panel_navigation_tests {
         st.on_key(key(KeyCode::Char('>')));
         assert_eq!(st.sim.exp.cam_sel, 1);
         st.on_key(key(KeyCode::Char('>')));
-        assert_eq!(st.page[Sub::Exp.idx()], 5);
+        assert_eq!(st.page[Sub::Exp.idx()], 7);
     }
 
     #[test]
@@ -666,23 +668,12 @@ pub(crate) fn control_by_id(id: &str) -> Option<&'static crate::controls::Contro
 }
 
 fn panel_count(sub: Sub, page: usize) -> usize {
-    if (sub, page) == (Sub::Obc, 3) {
-        return 3;
-    }
-    if matches!(
-        (sub, page),
-        (Sub::Exp, 7)
-    ) {
-        2
-    } else {
-        1
-    }
+    if (sub, page) == (Sub::Obc, 3) { 3 } else { 1 }
 }
 
 fn panel_of(sub: Sub, page: usize, index: usize) -> usize {
     match (sub, page) {
         (Sub::Obc, 3) => crate::controls::lev_panel(&sub.controls(page)[index]),
-        (Sub::Exp, 7) => usize::from(sub.controls(page)[index].group != "Heater manual"),
         _ => 0,
     }
 }

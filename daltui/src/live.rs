@@ -341,6 +341,7 @@ impl Sim {
         e.ht_status_at = None;
         e.ht_native_seen_at = [None; 4];
         e.ht_loaded = [false; 4];
+        e.ht_target_actual = [f32::NAN; 4];
         e.ht_main_temp = [f32::NAN; 4];
         e.ht_sec_temp = [f32::NAN; 4];
         e.motor_mode_verified = [false; 2];
@@ -815,21 +816,15 @@ fn is_local(id: &str) -> bool {
             | "exp.mmin_level"
             | "exp.mmax_level"
             | "exp.ht_sel"
-            | "exp.ht_profile_sel"
             | "exp.ht_duty"
             | "exp.ht_duration"
             | "exp.ht_max_duty"
             | "exp.ht_manual_slew"
             | "exp.ht_max_on"
-            | "exp.ht_main_ntc"
-            | "exp.ht_sec_ntc"
             | "exp.ht_target"
             | "exp.ht_delta"
             | "exp.ht_cutoff"
-            | "exp.ht_timeout"
             | "exp.ht_resume_boot"
-            | "exp.ht_slew_up"
-            | "exp.ht_slew_down"
             | "exp.ht_kp"
             | "exp.ht_ki"
             | "exp.ht_kd"
@@ -1070,46 +1065,39 @@ fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
         "exp.power_all_on" => one(proto::pwr_en_mask(Board::Exp, 7, true, false)),
         "exp.power_all_off" => one(proto::pwr_en_mask(Board::Exp, 7, false, false)),
         "exp.ht_profile_read" => {
-            if e.ht_sel != 0 { return Err("The native empty THP GET reads heater 0".into()); }
             one(proto::cmd("thp_cfg get", 2, 3, vec![], 20))
         }
         "exp.ht_profile_apply" => {
-            let p = e.ht_profile[e.ht_sel];
+            let p = e.ht_profile[0];
             if p.cutoff <= p.target {
                 return Err("cutoff must exceed target".into());
             }
-            if p.slew_up < 1 || p.slew_down < 1 {
-                return Err("profile slew must be 1..100".into());
-            }
-            one(proto::thp_cfg_set(e.ht_sel as u8, &p))
+            one(proto::thp_cfg_set(&p))
         }
-        "exp.ht_toggle0" | "exp.ht_toggle1" | "exp.ht_toggle2" | "exp.ht_toggle3" => {
-            let i = id.as_bytes()[id.len() - 1] - b'0';
-            if !e.ht_status_seen[i as usize] {
-                return Err(format!(
-                    "profile {i} status unavailable; use Read status first"
-                ));
+        "exp.ht_toggle0" => {
+            let i = 0;
+            if !e.ht_status_seen[i] {
+                return Ok(vec![proto::tm_get(), proto::thp_en(0)]);
             }
-            if !e.ht_running[i as usize] && !e.exp12v {
+            if !e.ht_running[i] && !e.exp12v {
                 return Err("EXP 12 V is OFF; enable it before starting a heater profile".into());
             }
-            if !e.ht_running[i as usize] && !e.ht_configured[i as usize] {
+            if !e.ht_running[i] && !e.ht_configured[i] {
                 return Err(format!("profile {i} is not configured on EXP"));
             }
-            if !e.ht_running[i as usize]
-                && (!e.ht_main_temp[i as usize].is_finite()
-                    || !e.ht_sec_temp[i as usize].is_finite())
+            if !e.ht_running[i]
+                && (!e.ht_main_temp[i].is_finite()
+                    || !e.ht_sec_temp[i].is_finite())
             {
                 return Err(format!("profile {i} NTC readings are unavailable"));
             }
             one(proto::thp_en(
-                i,
-                if e.ht_running[i as usize] { 2 } else { 1 },
+                if e.ht_running[i] { 2 } else { 1 },
             ))
         }
-        "exp.ht_start" => one(proto::thp_en(e.ht_sel as u8, 1)),
-        "exp.ht_stop" => one(proto::thp_en(e.ht_sel as u8, 2)),
-        "exp.ht_resume" => one(proto::thp_en(e.ht_sel as u8, 3)),
+        "exp.ht_start" => one(proto::thp_en(1)),
+        "exp.ht_stop" => one(proto::thp_en(2)),
+        "exp.ht_resume" => one(proto::thp_en(3)),
         "exp.ht_limits_read" => one(proto::thm_cfg_get()),
         "exp.ht_limits_apply" => {
             let p = e.ht_profile[e.ht_sel];
@@ -1118,7 +1106,7 @@ fn plan_actions(s: &mut Sim, id: &str, act: &Act) -> Result<Vec<Cmd>, String> {
             }
             one(proto::thm_cfg_set(e.ht_sel as u8, &p))
         }
-        "exp.ht_status" => one(proto::thm_stat()),
+        "exp.ht_status" => Ok(vec![proto::thm_stat(), proto::tm_get(), proto::thp_en(0)]),
         "exp.ht_manual_set" => {
             if e.ht_status_seen[e.ht_sel] && e.ht_phase[e.ht_sel] != 0 {
                 return Err(format!(
@@ -2559,13 +2547,8 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
                 s.obc.boot_count = Some(h.boot);
                 let celsius = |v: Option<i16>| v.map_or(f32::NAN, |n| n as f32 / 100.0);
                 s.exp.ntc = h.ntc_centi.map(celsius);
-                for i in 0..4 {
-                    if s.exp.ht_loaded[i] {
-                        let hp=&s.exp.ht_profile[i];
-                        s.exp.ht_main_temp[i]=s.exp.ntc.get(hp.main_ntc).copied().unwrap_or(f32::NAN);
-                        s.exp.ht_sec_temp[i]=s.exp.ntc.get(hp.sec_ntc).copied().unwrap_or(f32::NAN);
-                    }
-                }
+                s.exp.ht_main_temp[0] = s.exp.ntc[0];
+                s.exp.ht_sec_temp[0] = s.exp.ntc[0];
                 s.exp.board_t = celsius(h.board_centi[1]);
                 // All BME fields share the native source-validity group. Do not
                 // turn missing pressure/humidity into a plausible zero reading.
@@ -2920,6 +2903,7 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             Some(t) => {
                 for i in 0..4 {
                     let measured = if t[i].0 { t[i].1 } else { 0 };
+                    s.exp.ht_applied[i] = measured;
                     if let Some((expected, sent_at)) = s.live.heater_pending[i] {
                         if measured == expected || s.t - sent_at >= 3.0 {
                             s.live.heater_pending[i] = None;
@@ -3047,18 +3031,14 @@ fn decode(s: &mut Sim, cmd: &Cmd, r: &Reply) -> (Level, String) {
             }
             None => bad("rba_stat"),
         },
-        (2, 3) if p.len() == 32 && p[1] == 0 && p[2] < 4 => {
+        (2, 3) if p.len() == 32 && p[1..5] == [0; 4] => {
             let i = p[2] as usize;
             let hp = &mut s.exp.ht_profile[i];
-            hp.main_ntc = p[3] as usize;
-            hp.sec_ntc = p[4] as usize;
+            s.exp.ht_target_actual[0] = i16::from_le_bytes([p[5], p[6]]) as f32 / 100.0;
             hp.target = i16::from_le_bytes([p[5], p[6]]) as i32;
             hp.delta = i16::from_le_bytes([p[7], p[8]]) as i32;
             hp.cutoff = i16::from_le_bytes([p[9], p[10]]) as i32;
-            hp.timeout = u16::from_le_bytes([p[11], p[12]]) as i32;
             hp.resume_boot = p[13] != 0;
-            hp.slew_up = p[14] as i32;
-            hp.slew_down = p[15] as i32;
             hp.kp = (f32::from_le_bytes(p[16..20].try_into().unwrap()) * 1000.0).round() as i32;
             hp.ki = (f32::from_le_bytes(p[20..24].try_into().unwrap()) * 1000.0).round() as i32;
             hp.kd = (f32::from_le_bytes(p[24..28].try_into().unwrap()) * 1000.0).round() as i32;
@@ -3371,6 +3351,25 @@ mod heater_reply_tests {
             plan(&mut sim, "exp.ht_manual_set", &Act::Run).unwrap()[0].text,
             "thm_ctl heater 1 set 10 1000"
         );
+    }
+
+    #[test]
+    fn profile_commands_use_heater_zero_even_with_manual_heater_three_selected() {
+        let mut sim = Sim::new();
+        sim.exp.ht_sel = 3;
+        for mode in [Mode::Console, Mode::Rs422] {
+            sim.live.mode = mode;
+            let set = plan(&mut sim, "exp.ht_profile_apply", &Act::Run).unwrap();
+            assert_eq!(&set[0].payload[..7], &[1, 0, 0, 0, 0, 0xe8, 0x03]);
+            assert!(set[0].text.starts_with("thp_cfg heater apply 1000 "));
+            assert_eq!(set[0].payload.len(), 32);
+            assert_eq!(&set[0].payload[11..13], &[0, 0]);
+            assert_eq!(&set[0].payload[14..16], &[0, 0]);
+            assert_eq!(plan(&mut sim, "exp.ht_resume", &Act::Run).unwrap()[0].payload, [24]);
+            let status = plan(&mut sim, "exp.ht_status", &Act::Run).unwrap().pop().unwrap();
+            assert_eq!(status.text, "thp_en get");
+            assert!(status.payload.is_empty());
+        }
     }
 
     #[test]

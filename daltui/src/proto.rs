@@ -494,34 +494,25 @@ pub fn exp_csp_snapshot(table: u8) -> Cmd {
     cmd(format!("exp_csp_snapshot {table}"), 2, 0x0f, vec![table], 3)
 }
 
-pub fn thp_cfg_set(i: u8, p: &crate::sim::HeaterProfile) -> Cmd {
+pub fn thp_cfg_set(p: &crate::sim::HeaterProfile) -> Cmd {
     let mut b = vec![0u8; 32];
     b[0] = 1;
-    b[2] = i;
-    b[3] = p.main_ntc as u8;
-    b[4] = p.sec_ntc as u8;
+    // Profile 0, primary NTC0 and secondary NTC0 are encoded as zero.
     b[5..7].copy_from_slice(&(p.target as i16).to_le_bytes());
     b[7..9].copy_from_slice(&(p.delta as i16).to_le_bytes());
     b[9..11].copy_from_slice(&(p.cutoff as i16).to_le_bytes());
-    b[11..13].copy_from_slice(&(p.timeout as u16).to_le_bytes());
+    // Zero timing fields ask EXP to retain its current NTC timeout and PWM ramp.
     b[13] = u8::from(p.resume_boot);
-    b[14] = p.slew_up as u8;
-    b[15] = p.slew_down as u8;
     for (o, v) in [(16, p.kp), (20, p.ki), (24, p.kd)] {
         b[o..o + 4].copy_from_slice(&((v as f32) / 1000.0).to_le_bytes());
     }
     cmd(
         format!(
-            "thp_cfg heater set {i} {} {} {} {} {} {} {} {} {} {:.3} {:.3} {:.3}",
-            p.main_ntc,
-            p.sec_ntc,
+            "thp_cfg heater apply {} {} {} {} {:.3} {:.3} {:.3}",
             p.target,
             p.delta,
             p.cutoff,
-            p.timeout,
             u8::from(p.resume_boot),
-            p.slew_up,
-            p.slew_down,
             p.kp as f32 / 1000.0,
             p.ki as f32 / 1000.0,
             p.kd as f32 / 1000.0
@@ -532,13 +523,16 @@ pub fn thp_cfg_set(i: u8, p: &crate::sim::HeaterProfile) -> Cmd {
         20,
     )
 }
-pub fn thp_en(i: u8, action: u8) -> Cmd {
+pub fn thp_en(action: u8) -> Cmd {
+    if action == 0 {
+        return cmd("thp_en get", 2, 0x04, vec![], 20);
+    }
     let name = ["status", "start", "stop", "resume"][action as usize];
     cmd(
-        format!("thp_en heater {i} {name}"),
+        format!("thp_en heater 0 {name}"),
         2,
         0x04,
-        vec![i | (action << 3)],
+        vec![action << 3],
         20,
     )
 }

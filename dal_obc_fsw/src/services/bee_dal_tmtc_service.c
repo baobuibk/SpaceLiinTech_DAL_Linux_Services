@@ -682,14 +682,16 @@ static void handle_thp_cfg(const bee_dal_tc_frame_t *f)
     if (f->length && p[0] != 1) {
         send_err(BEE_DAL_ERR_DATA); return;
     }
-    if (p[0]>1 || p[1]>1 || p[2]>=(p[1]?2:4)) {send_err(BEE_DAL_ERR_DATA);return;}
+    if (p[0]>1 || p[1]>1 || p[2]>=(p[1]?2:1)) {send_err(BEE_DAL_ERR_DATA);return;}
     if (!p[0]) {
         for (unsigned i=3;i<32;i++) if (p[i]) {send_err(BEE_DAL_ERR_DATA);return;}
     } else if (!p[1]) {
+        if (p[3] || p[4]) { send_err(BEE_DAL_ERR_DATA); return; }
         for (unsigned i=28;i<32;i++) if (p[i]) {send_err(BEE_DAL_ERR_DATA);return;}
     }
     uint8_t out[32];
     unsigned err=exp_profile_cfg(p,out,false);
+    if (!err && !p[1] && (out[3] || out[4])) err = BEE_DAL_ERR_DATA;
     if (err) {send_err(err);return;}
     send_ack(f,out,32);
 }
@@ -718,7 +720,7 @@ static void handle_thp_ctl(const bee_dal_tc_frame_t *f)
     if (f->length > 1) {send_err(BEE_DAL_ERR_TC_INVALID);return;}
     uint8_t selector = f->length ? f->payload[0] : 0;
     unsigned channel=selector&3u,kind=(selector>>2)&1u,action=(selector>>3)&3u;
-    if ((selector&0xe0u) || (kind && (channel>1u || action==3u))) {
+    if ((selector&0xe0u) || (!kind && channel) || (kind && (channel>1u || action==3u))) {
         send_err(BEE_DAL_ERR_DATA);return;
     }
     uint8_t status;

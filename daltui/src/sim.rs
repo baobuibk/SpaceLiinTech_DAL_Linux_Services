@@ -256,10 +256,7 @@ pub struct HeaterProfile {
     pub target: i32,
     pub delta: i32,
     pub cutoff: i32,
-    pub timeout: i32,
     pub resume_boot: bool,
-    pub slew_up: i32,
-    pub slew_down: i32,
     pub kp: i32,
     pub ki: i32,
     pub kd: i32,
@@ -273,14 +270,11 @@ impl Default for HeaterProfile {
             manual_slew: 10,
             max_on: 60000,
             main_ntc: 0,
-            sec_ntc: 1,
-            target: 3000,
+            sec_ntc: 0,
+            target: 1000,
             delta: 500,
             cutoff: 8000,
-            timeout: 5000,
             resume_boot: false,
-            slew_up: 10,
-            slew_down: 10,
             kp: 1500,
             ki: 250,
             kd: 0,
@@ -781,7 +775,7 @@ impl Sim {
             ht_requested: [0; 4],
             ht_applied: [0; 4],
             ht_limit: [100; 4],
-            ht_target_actual: [30.0; 4],
+            ht_target_actual: [10.0; 4],
             ht_manual_left: [0.0; 4],
             u11: Pump1 {
                 ptype: 0,
@@ -1454,24 +1448,19 @@ impl Sim {
             "exp.sln" => Val::Bool(e.sln),
             "exp.motor" => Val::Bool(e.motor),
             "exp.exp12v" => Val::Bool(e.exp12v),
-            "exp.ht_sel" | "exp.ht_profile_sel" => Val::Idx(e.ht_sel),
-            "exp.ht_main_ntc" => Val::Idx(e.ht_profile[e.ht_sel].main_ntc),
-            "exp.ht_sec_ntc" => Val::Idx(e.ht_profile[e.ht_sel].sec_ntc),
-            "exp.ht_resume_boot" => Val::Bool(e.ht_profile[e.ht_sel].resume_boot),
+            "exp.ht_sel" => Val::Idx(e.ht_sel),
+            "exp.ht_resume_boot" => Val::Bool(e.ht_profile[0].resume_boot),
             "exp.ht_duty" => Val::Num(e.ht_profile[e.ht_sel].duty),
             "exp.ht_duration" => Val::Num(e.ht_profile[e.ht_sel].duration),
             "exp.ht_max_duty" => Val::Num(e.ht_profile[e.ht_sel].max_duty),
             "exp.ht_manual_slew" => Val::Num(e.ht_profile[e.ht_sel].manual_slew),
             "exp.ht_max_on" => Val::Num(e.ht_profile[e.ht_sel].max_on),
-            "exp.ht_target" => Val::Num(e.ht_profile[e.ht_sel].target),
-            "exp.ht_delta" => Val::Num(e.ht_profile[e.ht_sel].delta),
-            "exp.ht_cutoff" => Val::Num(e.ht_profile[e.ht_sel].cutoff),
-            "exp.ht_timeout" => Val::Num(e.ht_profile[e.ht_sel].timeout),
-            "exp.ht_slew_up" => Val::Num(e.ht_profile[e.ht_sel].slew_up),
-            "exp.ht_slew_down" => Val::Num(e.ht_profile[e.ht_sel].slew_down),
-            "exp.ht_kp" => Val::Num(e.ht_profile[e.ht_sel].kp),
-            "exp.ht_ki" => Val::Num(e.ht_profile[e.ht_sel].ki),
-            "exp.ht_kd" => Val::Num(e.ht_profile[e.ht_sel].kd),
+            "exp.ht_target" => Val::Num(e.ht_profile[0].target),
+            "exp.ht_delta" => Val::Num(e.ht_profile[0].delta),
+            "exp.ht_cutoff" => Val::Num(e.ht_profile[0].cutoff),
+            "exp.ht_kp" => Val::Num(e.ht_profile[0].kp),
+            "exp.ht_ki" => Val::Num(e.ht_profile[0].ki),
+            "exp.ht_kd" => Val::Num(e.ht_profile[0].kd),
             "exp.heater0" | "exp.heater1" | "exp.heater2" | "exp.heater3" => {
                 Val::Num(e.heater[idx(id)])
             }
@@ -1702,7 +1691,7 @@ impl Sim {
             "obc.ai_efuse" => self.obc.ai_efuse = on,
             "obc.fpga_power" | "obc.fpga_efuse" => self.obc.fpga_efuse = on,
             "obc.usb0" | "obc.usb1" | "obc.usb2" | "obc.usb3" => self.obc.usb[idx(id)] = on,
-            "exp.ht_resume_boot" => return self.exp.ht_profile[self.exp.ht_sel].resume_boot = on,
+            "exp.ht_resume_boot" => return self.exp.ht_profile[0].resume_boot = on,
             "exp.sln" => {
                 if !on && (self.exp.u11.en || self.exp.u15.en ) {
                     return self.log(
@@ -1946,15 +1935,12 @@ impl Sim {
             "exp.ht_max_duty" => return self.exp.ht_profile[self.exp.ht_sel].max_duty = v,
             "exp.ht_manual_slew" => return self.exp.ht_profile[self.exp.ht_sel].manual_slew = v,
             "exp.ht_max_on" => return self.exp.ht_profile[self.exp.ht_sel].max_on = v,
-            "exp.ht_target" => return self.exp.ht_profile[self.exp.ht_sel].target = v,
-            "exp.ht_delta" => return self.exp.ht_profile[self.exp.ht_sel].delta = v,
-            "exp.ht_cutoff" => return self.exp.ht_profile[self.exp.ht_sel].cutoff = v,
-            "exp.ht_timeout" => return self.exp.ht_profile[self.exp.ht_sel].timeout = v,
-            "exp.ht_slew_up" => return self.exp.ht_profile[self.exp.ht_sel].slew_up = v,
-            "exp.ht_slew_down" => return self.exp.ht_profile[self.exp.ht_sel].slew_down = v,
-            "exp.ht_kp" => return self.exp.ht_profile[self.exp.ht_sel].kp = v,
-            "exp.ht_ki" => return self.exp.ht_profile[self.exp.ht_sel].ki = v,
-            "exp.ht_kd" => return self.exp.ht_profile[self.exp.ht_sel].kd = v,
+            "exp.ht_target" => return self.exp.ht_profile[0].target = v,
+            "exp.ht_delta" => return self.exp.ht_profile[0].delta = v,
+            "exp.ht_cutoff" => return self.exp.ht_profile[0].cutoff = v,
+            "exp.ht_kp" => return self.exp.ht_profile[0].kp = v,
+            "exp.ht_ki" => return self.exp.ht_profile[0].ki = v,
+            "exp.ht_kd" => return self.exp.ht_profile[0].kd = v,
             "exp.heater0" | "exp.heater1" | "exp.heater2" | "exp.heater3" => {
                 if v > 0 && !self.exp.exp12v {
                     return self.log(Sub::Exp, Level::Warn, "heater refused: EXP 12 V is OFF");
@@ -2084,11 +2070,9 @@ impl Sim {
                     }
                 }
             }
-            "exp.ht_sel" | "exp.ht_profile_sel" => {
+            "exp.ht_sel" => {
                 self.exp.ht_sel = v.min(3);
             }
-            "exp.ht_main_ntc" => self.exp.ht_profile[self.exp.ht_sel].main_ntc = v.min(3),
-            "exp.ht_sec_ntc" => self.exp.ht_profile[self.exp.ht_sel].sec_ntc = v.min(3),
             "exp.ir_sel" => self.exp.ir_sel = v.min(1),
             "exp.cam_sel" => {
                 self.exp.cam_sel = v.min(1);
@@ -2880,7 +2864,7 @@ impl Sim {
                 self.log(Sub::Exp, Level::Ok, format!("heater {i} limits configured"));
             }
             "exp.ht_profile_apply" => {
-                let i = self.exp.ht_sel;
+                let i = 0;
                 if self.exp.ht_profile[i].cutoff <= self.exp.ht_profile[i].target {
                     return self.log(Sub::Exp, Level::Warn, "cutoff must exceed target");
                 }
@@ -2923,12 +2907,8 @@ impl Sim {
                 self.exp.ht_manual_left[i] = 0.0;
                 self.log(Sub::Exp, Level::Ok, format!("heater {i} manual OFF"));
             }
-            "exp.ht_start" | "exp.ht_resume" | "exp.ht_toggle0" | "exp.ht_toggle1"
-            | "exp.ht_toggle2" | "exp.ht_toggle3" => {
-                let i = id
-                    .strip_prefix("exp.ht_toggle")
-                    .and_then(|n| n.parse::<usize>().ok())
-                    .unwrap_or(self.exp.ht_sel);
+            "exp.ht_start" | "exp.ht_resume" | "exp.ht_toggle0" => {
+                let i = 0;
                 if id.starts_with("exp.ht_toggle") && self.exp.ht_running[i] {
                     self.exp.ht_running[i] = false;
                     self.exp.ht_phase[i] = 0;
@@ -2944,7 +2924,7 @@ impl Sim {
                 self.log(Sub::Exp, Level::Ok, format!("heater {i} auto running"));
             }
             "exp.ht_stop" => {
-                let i = self.exp.ht_sel;
+                let i = 0;
                 self.exp.ht_running[i] = false;
                 self.exp.ht_phase[i] = 0;
                 self.exp.heater[i] = 0;
@@ -3442,25 +3422,25 @@ mod exp_output_tests {
         assert!(sim.exp.ht_running[0]);
         assert_eq!(sim.exp.ht_phase[0], 1);
         sim.tick(1.0);
-        assert!(sim.exp.heater[0] > 0);
+        assert_eq!(sim.exp.heater[0], 0); // Simulation starts above the 10 C target.
         sim.run("exp.ht_stop");
         assert!(!sim.exp.ht_running[0]);
         assert_eq!(sim.exp.heater[0], 0);
     }
 
     #[test]
-    fn per_profile_button_controls_its_own_heater() {
+    fn manual_channel_selection_does_not_redirect_the_heater_profile() {
         let mut sim = Sim::new();
         sim.set_bool("exp.exp12v", true);
-        sim.set_idx("exp.ht_profile_sel", 2);
-        assert_eq!(sim.exp.ht_sel, 2);
+        sim.set_idx("exp.ht_sel", 2);
+        assert_eq!(sim.exp.ht_profile[0].target, 1000);
+        let profile = &sim.exp.ht_profile[0];
+        assert_eq!((profile.main_ntc, profile.sec_ntc), (0, 0));
         sim.run("exp.ht_profile_apply");
-        sim.set_idx("exp.ht_profile_sel", 0);
-        sim.run("exp.ht_toggle2");
-        assert!(sim.exp.ht_running[2]);
+        sim.run("exp.ht_toggle0");
+        assert_eq!(sim.exp.ht_running, [true, false, false, false]);
+        sim.run("exp.ht_toggle0");
         assert!(!sim.exp.ht_running[0]);
-        sim.run("exp.ht_toggle2");
-        assert!(!sim.exp.ht_running[2]);
     }
 
     #[test]

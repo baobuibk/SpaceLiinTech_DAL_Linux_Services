@@ -2472,6 +2472,12 @@ Thermal profile configure
 
 <a id="cmd-02-03-payload"></a>
 
+The automatic heater profile is fixed to Heater 0 and NTC0. The heater record has zero at offsets 1–4 (kind, channel and both NTC fields). The default target is 1000 centi-degrees Celsius, encoded as E8 03 at offsets 5–6. Manual heater and IR controls retain their own channel selectors.
+
+A heater SET from DALTUI leaves bytes 11–12 and 14–15 zero. Together these request that EXP retain its current sensor timeout and both duty slew rates. Factory values are 1000 ms and 5 percentage points per second in each direction. Legacy SET records with all three values supplied still apply them. Partial timing groups are refused. The 32-byte reply reports the applied values. Heater status uses the empty 02/04 GET.
+
+Console syntax: `thp_cfg heater apply <target_cC> <delta_cC> <cutoff_cC> <resume_0_or_1> <kp> <ki> <kd>`.
+
 The following tables describe the PDF envelopes.
 
 <a id="cmd-02-03-tc"></a>
@@ -2537,6 +2543,8 @@ Thermal profile enable
 [Command summary](#tmtc-summary) · [TC](#cmd-02-04-tc) · [TM](#cmd-02-04-tm) · [Frame RS-422](#cmd-02-04-frame) · [PDF printed page 26](assets/icd/BEE-DAL_ICDr1p2_EE-TMTC.pdf#page=22)
 
 <a id="cmd-02-04-payload"></a>
+
+For the heater family, only channel 0 is accepted for status, start, stop and resume.
 
 The following tables describe the PDF envelopes.
 

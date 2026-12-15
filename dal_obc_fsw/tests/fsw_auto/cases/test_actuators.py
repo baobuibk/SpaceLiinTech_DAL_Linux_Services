@@ -41,6 +41,45 @@ class ActuatorCase(FswTestCase):
 
 
 class Thermal(ActuatorCase):
+    def test_single_heater_profile(self):
+        cfg = self.link.txrx(2, 3).expect_ack(2, 3, 32)
+        self.assertEqual(cfg[1:7], bytes.fromhex("00 00 00 00 e8 03"))
+        wire = bytearray(cfg)
+        wire[0] = 1
+        wire[5:7] = struct.pack("<h", 1250)
+        self.assertEqual(self.link.txrx(2, 3, wire).expect_ack(2, 3, 32), wire)
+        before = len(self.sent())
+        for offset in (2, 3, 4):
+            invalid = wire.copy()
+            invalid[offset] = 1
+            self.link.txrx(2, 3, invalid).expect_err(1)
+        for channel in (1, 2, 3):
+            for action in range(4):
+                self.link.txrx(2, 4, bytes([channel | action << 3])).expect_err(1)
+        self.assertEqual(len(self.sent()), before)
+        self.assertEqual(self.link.txrx(2, 4, bytes([8])).expect_ack(2, 4, 1)[0], 0xc1)
+        self.assertEqual(self.link.txrx(2, 4, bytes([16])).expect_ack(2, 4, 1)[0], 0x40)
+
+    def test_heater_apply_preserves_timing_on_both_links(self):
+        old = bytearray(self.link.txrx(2, 3).expect_ack(2, 3, 32))
+        old[0] = 1
+        old[11:13] = struct.pack("<H", 3456)
+        old[14:16] = bytes([7, 12])
+        self.assertEqual(self.link.txrx(2, 3, old).expect_ack(2, 3, 32), old)
+        request = old.copy()
+        request[11:13] = request[14:16] = bytes(2)
+        request[5:7] = struct.pack("<h", 1234)
+        old[5:7] = request[5:7]
+        self.assertEqual(self.link.txrx(2, 3, request).expect_ack(2, 3, 32), old)
+        reply = json.loads(self.fsw.console.run("--json", "thp_cfg", "heater", "apply",
+                                                "1234", "500", "8000", "0", "1.5", "0.25", "0"))
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(self.sent()[-1], "thp_wire_cfg " + request.hex())
+        request[14] = 1
+        self.link.txrx(2, 3, request).expect_err(1)
+        self.assertEqual(self.link.txrx(2, 3).expect_ack(2, 3, 32)[1:], old[1:])
+        self.assertEqual(self.link.txrx(2, 4).expect_ack(2, 4, 1), bytes([0x40]))
+
     # -- thm_cfg ---------------------------------------------------------------------------
     def test_thm_01_get_returns_the_limit_record(self):
         p = self.tx(THM_CFG).expect_ack(1, THM_CFG, 32)

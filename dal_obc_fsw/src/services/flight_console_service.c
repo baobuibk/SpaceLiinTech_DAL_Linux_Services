@@ -627,17 +627,25 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         if (!strcasecmp(kind,"heater")) payload[1]=0;
         else if (!strcasecmp(kind,"ir")) payload[1]=1;
         else return -1;
+        if (!payload[1] && !strcasecmp(action,"apply")) {
+            payload[0]=1;
+            if (thp_i16_arg(&save,payload,5,-10000,20000) || thp_i16_arg(&save,payload,7,1,32767) ||
+                thp_i16_arg(&save,payload,9,1,20000) || thp_u8_arg(&save,payload,13,1) ||
+                thp_gain_arg(&save,payload,16) || thp_gain_arg(&save,payload,20) ||
+                thp_gain_arg(&save,payload,24) || token(&save)) return -1;
+            return 0;
+        }
         if (!strcasecmp(action,"get")) {
             if (payload[1] || number(token(&save),0,&profile) || token(&save)) return -1;
             *length=0; return 0;
         }
         else if (!strcasecmp(action,"set")) payload[0]=1;
         else return -1;
-        if (number(token(&save),payload[1]?1:3,&profile)) return -1;
+        if (number(token(&save),payload[1]?1:0,&profile)) return -1;
         payload[2]=(uint8_t)profile;
         if (!payload[0]) {if (token(&save)) return -1;}
         else if (!payload[1]) {
-            if (thp_u8_arg(&save,payload,3,3) || thp_u8_arg(&save,payload,4,3) ||
+            if (thp_u8_arg(&save,payload,3,0) || thp_u8_arg(&save,payload,4,0) ||
                 thp_i16_arg(&save,payload,5,-10000,20000) || thp_i16_arg(&save,payload,7,1,32767) ||
                 thp_i16_arg(&save,payload,9,1,20000) || thp_u16_arg(&save,payload,11,1,60000) ||
                 thp_u8_arg(&save,payload,13,1) || thp_u8_arg(&save,payload,14,100) ||
@@ -666,7 +674,7 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
         if (!strcasecmp(kind,"heater")) kind_code=0;
         else if (!strcasecmp(kind,"ir")) kind_code=1;
         else return -1;
-        if (number(index,kind_code?1:3,&channel)) return -1;
+        if (number(index,kind_code?1:0,&channel)) return -1;
         uint8_t action_code;
         if (!strcasecmp(action,"status")) action_code=0;
         else if (!strcasecmp(action,"start")) action_code=1;

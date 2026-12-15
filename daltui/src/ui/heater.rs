@@ -1,11 +1,10 @@
-//! Manual heater and automatic temperature profile controls.
+//! NTC0 feedback and automatic Heater 0 profile controls.
 use super::*;
 
 pub fn draw(f: &mut Frame, st: &State, area: Rect) {
     let cols = Layout::horizontal([
-        Constraint::Percentage(31),
-        Constraint::Percentage(32),
-        Constraint::Percentage(37),
+        Constraint::Percentage(48),
+        Constraint::Percentage(52),
     ])
     .split(area);
     let e = &st.sim.exp;
@@ -13,11 +12,11 @@ pub fn draw(f: &mut Frame, st: &State, area: Rect) {
         kv1(
             "Source",
             8,
-            match e.ht_status_at {
-                Some(_) if e.ht_status_seen[0] => "RPARAM 3 fresh".to_string(),
-                Some(at) => format!("RPARAM 3 stale {:.0}s", (st.sim.t - at).max(0.0)),
+            match e.ht_native_seen_at[0].or(e.ht_status_at) {
+                Some(_) if e.ht_status_seen[0] => "EXP".to_string(),
+                Some(at) => format!("EXP stale {:.0}s", (st.sim.t - at).max(0.0)),
                 None if st.sim.live.mode == crate::link::Mode::Sim => "simulation".to_string(),
-                None => "RPARAM 3 waiting".to_string(),
+                None => "waiting".to_string(),
             },
             if e.ht_status_seen[0] {
                 Color::Cyan
@@ -37,9 +36,10 @@ pub fn draw(f: &mut Frame, st: &State, area: Rect) {
         ),
         Line::raw(""),
     ];
-    for i in 0..4 {
+    {
+        let i = 0;
         let fresh = e.ht_status_seen[i];
-        let known = fresh || e.ht_status_at.is_some();
+        let known = fresh || e.ht_native_seen_at[0].is_some() || e.ht_status_at.is_some();
         let phase = ["disabled", "soak", "error"]
             .get(e.ht_phase[i] as usize)
             .copied()
@@ -62,8 +62,7 @@ pub fn draw(f: &mut Frame, st: &State, area: Rect) {
         };
         lines.push(Line::from(txt(
             format!(
-                "{} P{i}/H{i} {:<8} {button}",
-                if i == e.ht_sel { '▶' } else { ' ' },
+                "Profile 0 / Heater 0  {:<8} {button}",
                 if known { phase } else { "n/a" },
             ),
             color,
@@ -78,9 +77,8 @@ pub fn draw(f: &mut Frame, st: &State, area: Rect) {
             };
             lines.push(Line::from(txt(
                 format!(
-                    "  NTC {}/{} -> {} °C",
+                    "  NTC0 {} °C  Target {} °C",
                     temp(e.ht_main_temp[i]),
-                    temp(e.ht_sec_temp[i]),
                     temp(e.ht_target_actual[i])
                 ),
                 if fresh { Color::White } else { Color::DarkGray },
@@ -123,11 +121,6 @@ pub fn draw(f: &mut Frame, st: &State, area: Rect) {
         }
         lines.push(Line::raw(""));
     }
-    lines.push(Line::from(txt(
-        "Use Profile 0-3 actions →",
-        Color::DarkGray,
-    )));
-    panel(f, cols[0], "ALL HEATER PROFILES", Color::LightGreen, lines);
-    controls::draw_heater_manual(f, st, cols[1]);
-    controls::draw_heater_auto(f, st, cols[2]);
+    panel(f, cols[0], "HEATER 0 / NTC0", Color::LightGreen, lines);
+    controls::draw_heater_auto(f, st, cols[1]);
 }

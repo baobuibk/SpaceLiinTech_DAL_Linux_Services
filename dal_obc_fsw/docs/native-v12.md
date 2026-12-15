@@ -23,6 +23,14 @@ DALTUI applies the command response wait until START. Once START arrives in time
 
 For sys_info (01/00), an empty native TC reads identity. A single byte 01 starts self-test and returns the initial 96-byte summary. All other selectors receive ERR 00. After the test completes, list HK files, select ST_MMDDHHMMSS.csv and download it using dat_get. Detailed progress is available on the local console with `sys_info self_test status`.
 
+## Automatic heater profile (02/03 and 02/04)
+
+The automatic heater profile is fixed to Heater 0 and NTC0. The heater record has zero at offsets 1–4 (kind, channel and both NTC fields). The default target is 1000 centi-degrees Celsius, encoded as E8 03 at offsets 5–6. Manual heater and IR controls retain their own channel selectors.
+
+A heater SET from DALTUI leaves bytes 11–12 and 14–15 zero. Together these request that EXP retain its current sensor timeout and both duty slew rates. Factory values are 1000 ms and 5 percentage points per second in each direction. Legacy SET records with all three values supplied still apply them. Partial timing groups are refused. The 32-byte reply reports the applied values. Heater status uses the empty 02/04 GET.
+
+Console syntax: `thp_cfg heater apply <target_cC> <delta_cC> <cutoff_cC> <resume_0_or_1> <kp> <ki> <kd>`.
+
 ## RBA burn wire
 
 The OBC exposes EXP Burn wire 1 on native channel 2. For `rba_cfg` (01/19), the first five SET bytes for the 30000 ms operator default are `02 02 01 30 75`. Pad the payload to 32 bytes with zeros. Readback bytes 20–25 are reserved and zero, and bytes 26–31 report duration, attempts and peak current delta. The local console accepts `rba_cfg set 1 burn_time_ms` to apply the default. GET reports the actual EXP value.
