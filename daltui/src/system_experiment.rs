@@ -55,6 +55,12 @@ const PHASE: &[&str] = &[
     "Start collection",
     "Collect Time",
     "Stop and park fluid path",
+    "MOTOR ON, init M1, check HOME/MAX (≤5 s)",
+    "Burn wire 1 · 30 s",
+    "Switch off burn wire 1",
+    "After burn · MOTOR ON, init M1, check HOME/MAX (≤5 s)",
+    "CCW (-Z) to MAX · 1000 steps / 100 s",
+    "CW (+Z) to HOME (MIN) · 1000 steps / 100 s",
 ];
 const ERROR: &[&str] = &[
     "None",
@@ -64,10 +70,19 @@ const ERROR: &[&str] = &[
     "Fluid path / configuration",
     "Step timed out",
     "Stop unconfirmed",
+    "MOTOR ON command failed",
+    "Check HOME, MAX and EXP 511+ firmware",
+    "Burn wire 1 start or shutdown failed",
+    "Motor driver not ready or command refused",
+    "Legacy EXP · HOME active for 5 s",
+    "MAX limit not confirmed",
+    "HOME limit not confirmed",
 ];
 
 #[derive(Default)]
 pub struct Experiment {
+    pub commission_row: usize,
+    pub commission_confirm: Option<u32>,
     pub column: usize,
     pub row: usize,
     pub edit: Option<FieldEdit>,
@@ -242,9 +257,10 @@ impl Experiment {
         let kind = match r[7] {
             3 => "Delivery",
             4 => "Collect",
+            6 => "RBA Commission",
             _ => "No run",
         };
-        vec![
+        let mut lines = vec![
             format!(
                 "{kind}   {}   ·   {}",
                 STATE[r[3] as usize], PHASE[r[4] as usize]
@@ -255,8 +271,26 @@ impl Experiment {
                 get32(&r, 12) as f64 / 1000.,
                 ERROR[r[5] as usize]
             ),
-            format!("Updated {:.1} s ago    {}", (now - t).max(0.), self.note),
-        ]
+        ];
+        if r[0] == 6 && r[7] == 6 {
+            let mut missing = Vec::new();
+            for (bit, label) in [(1, "ABORT"), (2, "DISABLE"), (4, "MOTOR OFF")] {
+                if r[26] & bit != 0 {
+                    missing.push(label);
+                }
+            }
+            if !missing.is_empty() {
+                lines.push(format!("{} unconfirmed", missing.join(", ")));
+            } else if r[26] & 8 != 0 {
+                lines.push("EXP CAN status unavailable · M1 may still be moving".into());
+            }
+        }
+        lines.push(format!(
+            "Updated {:.1} s ago    {}",
+            (now - t).max(0.),
+            self.note
+        ));
+        lines
     }
     pub fn fields(&self, col: usize) -> Vec<String> {
         let pos = |p: Option<Point>| p.map(point).unwrap_or_else(|| "—".into());
@@ -425,8 +459,78 @@ pub fn key(sim: &mut Sim, k: KeyEvent) {
         _ => {}
     }
 }
+pub fn read_commission(sim: &mut Sim) {
+    let mut data = vec![0; 32];
+    data[..3].copy_from_slice(&[6, 1, 3]);
+    sim.experiment.poll_at = sim.t + 1.0;
+    request(sim, wire(1, data));
+}
+
+fn start_token(e: &Experiment, now: f64) -> Option<u32> {
+    let (r, at) = e.report?;
+    let token = get32(&r, 22);
+    (r[0] == 6
+        && now - at <= 5.0
+        && !matches!(r[3], 1 | 3)
+        && r[6] == 0
+        && token != 0
+        && e.pending.is_none())
+    .then_some(token)
+}
+
+pub fn commission_key(sim: &mut Sim, code: KeyCode) {
+    let e = &mut sim.experiment;
+    if let Some(token) = e.commission_confirm.take() {
+        if matches!(code, KeyCode::Char('Y' | 'y'))
+            && sim.live.link.is_some()
+            && start_token(e, sim.t) == Some(token)
+        {
+            e.pending = Some((6, token));
+            e.commission_row = 1;
+            e.note = "Requesting RBA commissioning".into();
+            request(sim, control(6, 1, token));
+        } else {
+            e.note = "Start cancelled or status changed".into();
+        }
+        return;
+    }
+    match code {
+        KeyCode::Down | KeyCode::Char('j') => e.commission_row = (e.commission_row + 1) % 3,
+        KeyCode::Up | KeyCode::Char('k') => e.commission_row = (e.commission_row + 2) % 3,
+        KeyCode::Enter | KeyCode::Char('r' | 's') => {
+            if sim.live.link.is_none() {
+                e.note = "Connect to the OBC first".into();
+                return;
+            }
+            if code == KeyCode::Char('s') || (code == KeyCode::Enter && e.commission_row == 1) {
+                let active = e.report.filter(|(r, _)| r[7] == 6 && matches!(r[3], 1 | 3));
+                let token = e
+                    .pending
+                    .filter(|p| p.0 == 6)
+                    .map(|p| p.1)
+                    .or_else(|| active.map(|(r, _)| get32(&r, 8)));
+                if let Some(id) = token {
+                    request(sim, control(6, 2, id));
+                } else {
+                    e.note = "No confirmed RBA run. Refreshing status".into();
+                    read_commission(sim);
+                }
+            } else if code == KeyCode::Enter && e.commission_row == 0 {
+                e.commission_confirm = start_token(e, sim.t);
+                if e.commission_confirm.is_none() {
+                    e.note = "Check OBC status, active runs and held droplet before Start".into();
+                    read_commission(sim);
+                }
+            } else {
+                read_commission(sim);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn matches(cmd: &proto::Cmd) -> bool {
-    cmd.ty == 2 && matches!(cmd.addr, 1 | 2) && matches!(cmd.payload.first(), Some(3 | 4))
+    cmd.ty == 2 && matches!(cmd.addr, 1 | 2) && matches!(cmd.payload.first(), Some(3 | 4 | 6))
 }
 pub fn receive(sim: &mut Sim, c: &proto::Cmd, p: Option<&[u8]>) {
     let e = &mut sim.experiment;
@@ -439,10 +543,28 @@ pub fn receive(sim: &mut Sim, c: &proto::Cmd, p: Option<&[u8]>) {
                 && (v[4] as usize) < PHASE.len()
                 && (v[5] as usize) < ERROR.len()
                 && v[6] <= 1
-                && matches!(v[7], 0 | 3 | 4)
+                && matches!(v[7], 0 | 3 | 4 | 6)
         }) {
             e.report = Some((r.try_into().unwrap(), sim.t));
+            if r[0] == 6 {
+                if matches!(e.pending, Some((6, _))) {
+                    e.pending = None;
+                }
+                e.note = match (r[7], r[3]) {
+                    (6, 2) => "MAX and HOME verified".into(),
+                    (6, 5) => ERROR[r[5] as usize].into(),
+                    (6, 1 | 3) => PHASE[r[4] as usize].into(),
+                    (6, 4) => "Commission stopped".into(),
+                    _ if r[6] != 0 => "Delivery endpoint retained".into(),
+                    _ if get32(r, 22) != 0 => "Ready for preflight".into(),
+                    _ => "Start unavailable".into(),
+                };
+            }
         } else {
+            if c.payload[0] == 6 {
+                e.commission_confirm = None;
+                e.report = None;
+            }
             e.note = "Status unavailable; press r to read again".into();
         }
         return;
@@ -460,14 +582,21 @@ pub fn receive(sim: &mut Sim, c: &proto::Cmd, p: Option<&[u8]>) {
             e.note = "Plan was not confirmed".into();
         }
     } else {
-        e.pending = None;
+        // Keep STOP available until the first status after the commissioning ACK.
+        if c.payload[0] != 6 {
+            e.pending = None;
+        }
         e.note = if p.is_some_and(|v| v.len() == 4) {
             "OBC accepted control"
         } else {
             "Control unconfirmed; check status"
         }
         .into();
-        read(sim);
+        if c.payload[0] == 6 {
+            read_commission(sim);
+        } else {
+            read(sim);
+        }
     }
 }
 
@@ -484,6 +613,68 @@ mod tests {
         for c in text.chars() {
             press(st, KeyCode::Char(c));
         }
+    }
+
+    #[test]
+    fn commission_warnings_preserve_the_primary_error() {
+        let mut experiment = Experiment::default();
+        let mut report = [0; 32];
+        report[..8].copy_from_slice(&[6, 1, 3, 5, 15, 13, 0, 6]);
+        report[26] = 4;
+        experiment.report = Some((report, 0.0));
+        let lines = experiment.status(0.0);
+        assert!(lines[1].contains("HOME limit not confirmed"));
+        assert_eq!(lines[2], "MOTOR OFF unconfirmed");
+        report[26] = 8;
+        experiment.report = Some((report, 0.0));
+        assert!(experiment.status(0.0)[2].contains("M1 may still be moving"));
+    }
+
+    #[test]
+    fn commission_status_shows_both_initializations_and_stroke_directions() {
+        let mut experiment = Experiment::default();
+        for (phase, description) in [
+            (10, "MOTOR ON, init M1, check HOME/MAX (≤5 s)"),
+            (11, "Burn wire 1 · 30 s"),
+            (12, "Switch off burn wire 1"),
+            (13, "After burn · MOTOR ON, init M1, check HOME/MAX (≤5 s)"),
+            (14, "CCW (-Z) to MAX · 1000 steps / 100 s"),
+            (15, "CW (+Z) to HOME (MIN) · 1000 steps / 100 s"),
+        ] {
+            let mut report = [0; 32];
+            report[..8].copy_from_slice(&[6, 1, 3, 1, phase, 0, 0, 6]);
+            experiment.report = Some((report, 0.0));
+            assert!(experiment.status(0.0)[0].contains(description));
+        }
+    }
+
+    #[test]
+    fn commission_requires_live_status_and_uses_the_obc_token() {
+        let mut st = State::new();
+        press(&mut st, KeyCode::Right);
+        assert_eq!(st.system_page, crate::app::SystemPage::Commission);
+        press(&mut st, KeyCode::Enter);
+        assert!(st.sim.experiment.commission_confirm.is_none());
+        let mut status = vec![0; 32];
+        status[..3].copy_from_slice(&[6, 1, 3]);
+        let query = wire(1, status.clone());
+        assert!(matches(&query));
+        status[22..26].copy_from_slice(&1234u32.to_le_bytes());
+        receive(&mut st.sim, &query, Some(&status));
+        let token = start_token(&st.sim.experiment, st.sim.t).unwrap();
+        assert_eq!(token, 1234);
+        assert_eq!(start_token(&st.sim.experiment, st.sim.t + 6.), None);
+        for op in [1, 2] {
+            let cmd = control(6, op, token);
+            assert!(matches(&cmd) && cmd.implemented_in_v12());
+            assert_eq!(cmd.payload, [6, 1, op, 0, 0xd2, 4, 0, 0]);
+        }
+        status[3..8].copy_from_slice(&[5, 14, 11, 0, 6]);
+        receive(&mut st.sim, &query, Some(&status));
+        assert!(st.sim.experiment.status(st.sim.t)[1].contains("HOME active for 5 s"));
+        status[3] = 1;
+        receive(&mut st.sim, &query, Some(&status));
+        assert_eq!(start_token(&st.sim.experiment, st.sim.t), None);
     }
 
     #[test]
@@ -505,6 +696,7 @@ mod tests {
     #[test]
     fn position_dialog_validates_then_saves_all_axes_and_cancels_edits() {
         let mut st = State::new();
+        press(&mut st, KeyCode::Right);
         press(&mut st, KeyCode::Right);
         press(&mut st, KeyCode::Enter);
         type_value(&mut st, "-1.2");
@@ -536,6 +728,7 @@ mod tests {
     #[test]
     fn ending_positions_are_independent_and_collect_start_is_read_only() {
         let mut st = State::new();
+        press(&mut st, KeyCode::Right);
         press(&mut st, KeyCode::Right);
         press(&mut st, KeyCode::Down);
         for z in ["2", "26.285"] {

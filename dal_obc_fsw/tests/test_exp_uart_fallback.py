@@ -4,7 +4,10 @@ import json
 import time
 
 from fsw_auto.fixtures import Fsw
-from test_exp_csp import ICD_ROWS, IDENTITY_ROWS, INVENTORY_ROWS, THERMAL_ROWS, ROWS
+from fsw_auto.collect import collect_result
+from test_exp_csp import (ICD_ROWS, IDENTITY_ROWS, INVENTORY_ROWS, THERMAL_ROWS,
+                          ROWS, submit_config, wait_until)
+
 
 
 def cli_table(table, rows):
@@ -17,15 +20,6 @@ def cli_table(table, rows):
             lines.append(f"  {name:<13}{suffix:<6} = {value}")
     lines.extend(["===================", ""])
     return "\n".join(lines)
-
-
-def wait_until(predicate, seconds, message):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if predicate():
-            return
-        time.sleep(0.05)
-    raise AssertionError(message)
 
 
 def main():
@@ -74,29 +68,29 @@ def main():
             wait_until(online, 10, "UART param_show did not restore EXP identity")
         except AssertionError as exc:
             raise AssertionError(f"{exc}; commands={fsw.exp.commands}; log={fsw.log_tail(20)}") from exc
-        def fresh_table(table):
-            result = json.loads(fsw.console.run("--json", "exp_csp_snapshot", str(table)))
-            return json.loads(result["text"])["fresh"]
 
         for table in (0, 2, 3, 6, 12):
-            wait_until(lambda table=table: fresh_table(table), 8,
-                       f"UART table {table} unavailable; commands={fsw.exp.commands}; log={fsw.log_tail(20)}")
-        assert "param_show 2" in fsw.exp.commands
-        assert "param_show 12" in fsw.exp.commands
-        assert "param_show 3" in fsw.exp.commands
-        request = json.loads(fsw.console.run("--json", "exp_csp_set", "5", "apply_profile", "128"))
-        ticket = int.from_bytes(bytes.fromhex(request["payload_hex"]), "little")
-
-        def rejected():
-            result = json.loads(fsw.console.run("--json", "exp_csp_result", str(ticket)))
-            return "read-only" in result.get("text", "")
-
-        wait_until(rejected, 3, "CSP write was not rejected on UART fallback")
+            wait_until(lambda: f"param_show {table}" in fsw.exp.commands, 8,
+                       f"UART table {table} unavailable")
+        snapshot_path = fsw.tmp / "exp_data.json"
+        wait_until(lambda: json.loads(snapshot_path.read_text()).get("sensor_seq") == 42,
+                   5, "UART sensor table unavailable")
+        thermal = fsw.link.txrx(1, 0x15).expect_ack(1, 0x15, 8)
+        assert thermal == bytes([10, 20, 30, 40, 50, 60, 255, 255]), thermal
+        submit_config(fsw, 1)
+        state, detail = collect_result(fsw.link, 1)
+        assert state == 4 and "No Collect response" in detail, (state, detail)
+        assert not any(cmd.startswith("collect_config_set") for cmd in fsw.exp.commands)
         uart_down.touch()
-        wait_until(lambda: "EXP offline" in fsw.console.run("sys_info"), 5,
+        wait_until(lambda: "EXP offline" in fsw.console.run("sys_info"), 25,
                    "EXP was not marked offline after UART failed")
-        snapshot = json.loads((fsw.tmp / "exp_data.json").read_text())
-        assert snapshot["online"] == 0 and snapshot["data_valid"] == 0, snapshot
+        # SYS_INFO checks the deadline at request time. JSON follows on the
+        # next worker publication, which may be after that deadline.
+        def offline_snapshot():
+            snapshot = json.loads(snapshot_path.read_text())
+            return snapshot["online"] == 0 and snapshot["data_valid"] == 0
+
+        wait_until(offline_snapshot, 5, "EXP snapshot stayed online after UART loss")
         uart_down.unlink()
         can_up.touch()
         wait_until(lambda: any("CAN recovered" in line for line in fsw.log), 15,

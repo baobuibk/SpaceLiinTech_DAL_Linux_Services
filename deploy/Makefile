@@ -9,6 +9,7 @@ STOP_UNITS := dal_obc_fsw.service hk_service.service temp.service bme.service rs
 CONSOLE_SOCKET ?= /run/dal/dal_obc_fsw/console.sock
 
 STAGED_FILES := dal_obc_fsw/lev/dal_lev.py dal_obc_fsw/lev/start.sh dal_obc_fsw/lev/dal-lev.service \
+                dal_obc_fsw/lev/calibration.json \
                 storage/boot-media.sh storage/boot_env.py storage/setup.sh storage/storage.conf \
                 storage/90-dal-storage.rules storage/dal-publish-data@.service storage/dal-boot-confirm.service \
                 storage/home-bee-data-emmc.mount storage/home-bee-data-sdcard.mount \
@@ -155,6 +156,15 @@ install: preflight
 	install -m 0644 dal_obc_fsw/lev/obc-web-simulation.conf "$(DESTDIR)/etc/systemd/system/obc-web.service.d/50-lev-simulation.conf"
 	install -m 0644 dal_obc_fsw/lev/*.py dal_obc_fsw/lev/LICENSE "$(DESTDIR)/usr/lib/dal-lev/"
 	install -m 0755 dal_obc_fsw/lev/start.sh "$(DESTDIR)/usr/lib/dal-lev/"
+	# Every install replaces the active calibration with the packaged FM1 profile.
+	@set -eu; \
+	    calib="$(DESTDIR)/home/bee/fpga/calibration.json"; \
+	    mkdir -p "$(DESTDIR)/home/bee/fpga"; \
+	    test ! -d "$$calib"; \
+	    tmp=$$(mktemp "$$calib.XXXXXX"); \
+	    trap 'rm -f "$$tmp"' EXIT; \
+	    cat dal_obc_fsw/lev/calibration.json > "$$tmp"; \
+	    mv -f "$$tmp" "$$calib"
 	install -m 0644 dal_obc_fsw/lev/dal-lev.service "$(DESTDIR)$(UNIT_DIR)/"
 	ln -sfn "$(UNIT_DIR)/dal-lev.service" "$(DESTDIR)/etc/systemd/system/dal_obc_fsw.service.wants/dal-lev.service"
 	install -d "$(DESTDIR)/etc/default"

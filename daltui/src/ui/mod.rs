@@ -12,7 +12,7 @@ mod ir_temp;
 mod log;
 mod panels;
 
-use crate::app::{State, Tab};
+use crate::app::{State, SystemPage, Tab};
 use crate::controls::Sub;
 use crate::sim::{Level, Rail};
 use ratatui::{prelude::*, widgets::*};
@@ -1066,10 +1066,12 @@ fn draw_footer(f: &mut Frame, st: &State, area: Rect) {
     );
     let hint = match st.tab {
         Tab::Cfg => " []/Tab/1-6  ·  < > section  ·  k/j select  ·  Enter edit/run  ·  PgUp/PgDn history  ·  q quit",
-        Tab::Home if st.experiment_page && st.sim.experiment.edit.is_some() =>
+        Tab::Home if st.system_page == SystemPage::Experiment && st.sim.experiment.edit.is_some() =>
             " Type to replace  ·  Backspace delete  ·  Ctrl+U clear field",
-        Tab::Home if st.experiment_page => " ←/→ or ,/. Overview · Delivery · Collect  |  ↑/↓ field  ·  Enter edit/run  ·  r status",
-        Tab::Home => " ←/→ or ,/. Overview · Delivery · Collect  |  ↑/↓ select  ·  Enter toggle/run  ·  u UPDATE",
+        Tab::Home if st.system_page == SystemPage::Commission =>
+            " ←/→ or ,/. panel  |  ↑/↓ select  ·  Enter action  ·  r status  ·  s stop",
+        Tab::Home if st.system_page == SystemPage::Experiment => " ←/→ or ,/. Overview · Commission · Delivery · Collect  |  ↑/↓ field  ·  Enter edit/run  ·  r status",
+        Tab::Home => " ←/→ or ,/. Overview · Commission · Delivery · Collect  |  ↑/↓ select  ·  Enter toggle/run  ·  u UPDATE",
         Tab::Log => " []/Tab/1-6  ·  k/j scroll  ·  g/G oldest/newest  ·  c clear  ·  q quit",
         _ => " []/Tab  ·  , . page  ·  < > panel  ·  k/j select  ·  Enter edit/run  ·  f fault  ·  p pause  ·  q quit",
     };

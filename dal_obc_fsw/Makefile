@@ -6,7 +6,7 @@ COMMON_FLAGS = -std=c11 -D_GNU_SOURCE -Wall -Wextra -O2 -Iinclude \
                -Ilib/bee_dal_proto/include -Ilib/bee_dal_files/include \
                -Ilib/libutils/include -pthread
 SOURCES = src/main.c src/services/system_experiment.c src/services/self_test.c src/services/flow_wire.c src/services/dose_wire.c src/services/ir_camera.c src/services/obc_reboot.c src/services/hk_service.c src/services/bee_dal_tmtc_service.c \
-          src/services/exp_csp_can.c src/services/exp_csp_uart.c src/services/exp_csp_service.c \
+          src/services/rba_commission.c src/services/exp_csp_can.c src/services/exp_csp_uart.c src/services/exp_csp_service.c \
           src/services/exp_data_service.c \
           src/services/obc_hk_collector.c \
           src/services/obc_hk/hk_temp_src.c src/services/obc_hk/hk_bme_src.c \
@@ -95,6 +95,14 @@ build-host/test_self_test_values: tests/test_self_test_values.c src/services/sel
 	install -d build-host
 	$(HOSTCC) $(COMMON_FLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_self_test_values.c
 
+build-host/test_rba_commission: tests/test_rba_commission.c src/services/rba_commission.c $(HEADERS)
+	install -d build-host
+	$(HOSTCC) $(COMMON_FLAGS) -o $@ tests/test_rba_commission.c
+
+build-host/test_exp_csp_cache: tests/test_exp_csp_cache.c src/services/exp_csp_service.c $(HEADERS)
+	install -d build-host
+	$(HOSTCC) $(COMMON_FLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_exp_csp_cache.c
+
 build-host/test_exp_object_name: tests/test_exp_object_name.c src/services/exp_data_service.c $(HEADERS)
 	install -d build-host
 	$(HOSTCC) $(COMMON_FLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_exp_object_name.c -lsqlite3
@@ -104,11 +112,13 @@ build-host/test_storage: tests/test_storage.c src/services/obc_hk/hk_csv.c $(HEA
 	$(HOSTCC) $(COMMON_FLAGS) -DDAL_STORE_BASE='"data"' -o $@ \
 	    tests/test_storage.c src/services/obc_hk/hk_csv.c -Wl,--wrap=statvfs,--wrap=stat
 
-check: build-host/test_storage build-host/test_exp_object_name build-host/test_self_test_values build-host/test_mipi_probe build-host/test_mipi_job build-host/test_obc_reboot build-host/test_power_stat_v12 build-host/test_sensor_cfg build-host/dal_obc_fsw build-host/dal_flight_console build-host/test_obc_hk_wire build-host/test_tm_payload \
+check: build-host/test_rba_commission build-host/test_exp_csp_cache build-host/test_storage build-host/test_exp_object_name build-host/test_self_test_values build-host/test_mipi_probe build-host/test_mipi_job build-host/test_obc_reboot build-host/test_power_stat_v12 build-host/test_sensor_cfg build-host/dal_obc_fsw build-host/dal_flight_console build-host/test_obc_hk_wire build-host/test_tm_payload \
        build-host/test_obc_snapshot build-host/test_hk_csv_files build-host/test_exp_uart_probe build-host/test_port_config
 	./build-host/dal_obc_fsw --help >/dev/null
 	./build-host/dal_flight_console --help >/dev/null
 	./build-host/test_storage
+	./build-host/test_rba_commission
+	./build-host/test_exp_csp_cache
 	./build-host/test_exp_object_name
 	./build-host/test_self_test_values
 	./build-host/test_obc_reboot
@@ -132,7 +142,7 @@ check: build-host/test_storage build-host/test_exp_object_name build-host/test_s
 	python3 tests/test_rs422_socket.py
 	python3 tests/test_quiet_housekeeping.py
 
-# Automated RS-422/console framework (tests/fsw_auto); ~1 min, not part of `check`.
+# Run the automated RS-422 and console tests separately from `check`.
 fsw-sim-test: build-host/dal_obc_fsw build-host/dal_flight_console
 	python3 -W ignore tests/fsw_auto/run_all.py $(FSW_TEST_ARGS)
 
@@ -152,7 +162,7 @@ deploy: target
 	install -m 0644 files/dal-obc-fsw.env "$(DEPLOY_DIR)/dal-obc-fsw.env"
 	install -m 0644 docs/LEV_ICD.md "$(DEPLOY_DIR)/../LEV_ICD.md"
 	install -d "$(DEPLOY_DIR)/lev"
-	install -m 0644 lev/*.py lev/LICENSE files/obc-web-simulation.conf files/dal-lev.service "$(DEPLOY_DIR)/lev/"
+	install -m 0644 lev/*.py lev/LICENSE files/obc-web-simulation.conf files/dal-lev.service files/calibration.json "$(DEPLOY_DIR)/lev/"
 	install -m 0755 lev/start.sh "$(DEPLOY_DIR)/lev/"
 
 

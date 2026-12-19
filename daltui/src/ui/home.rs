@@ -6,9 +6,41 @@ use crate::system_experiment::{FieldEdit, NumberEditor, AXES, COLLECT_TIME_LABEL
 
 pub fn draw(f: &mut Frame, st: &State, area: Rect) {
     let [tabs,area]=Layout::vertical([Constraint::Length(1),Constraint::Min(1)]).areas(area);
-    f.render_widget(Tabs::new(["Overview","Experiment"]).select(st.experiment_page as usize)
+    f.render_widget(Tabs::new(["Overview","Commission","Experiment"]).select(st.system_page as usize)
         .highlight_style(control_focus_style()),tabs);
-    if st.experiment_page {
+    if st.system_page == SystemPage::Commission {
+        let e = &st.sim.experiment;
+        let [status, controls] = Layout::vertical([Constraint::Length(6), Constraint::Min(1)]).areas(area);
+        let lines = e.status(st.sim.t).into_iter().map(Line::raw).collect::<Vec<_>>();
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false })
+            .block(panel_frame("SYSTEM status", STATUS_COLOR)), status);
+        let mut lines = vec![
+            Line::raw("  1   Turn MOTOR ON, initialize M1, verify HOME/MAX (up to 5 s)"),
+            Line::raw("  2   Burn wire 1 for 30 s, then switch it off"),
+            Line::raw("  3   Repeat step 1, then move CCW (-Z) to MAX · up to 100 s"),
+            Line::raw("  4   Move CW (+Z) to MIN (HOME) · up to 100 s"),
+            Line::raw(""),
+            Line::raw("  1000 steps per stroke. Return to MIN even if MAX stays active."),
+            Line::raw("  CAN monitors M1. UART carries commands, including STOP."),
+            Line::raw(""),
+        ];
+        for (i, label) in ["Start RBA commissioning", "Stop", "Read status"].iter().enumerate() {
+            lines.push(if i == e.commission_row {
+                Line::styled(format!("▶ {label}"), control_focus_style())
+            } else {
+                Line::raw(format!("  {label}"))
+            });
+        }
+        if e.commission_confirm.is_some() {
+            lines.push(Line::styled("  Fire burn wire 1 and move M1?  Y to confirm  ·  Esc to cancel", Style::default().fg(Color::Yellow)));
+        } else if st.sim.live.link.is_none() {
+            lines.push(Line::raw("  Connect to the OBC to commission M1."));
+        }
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false })
+            .block(panel_frame("RBA commissioning", control_color(true))), controls);
+        return;
+    }
+    if st.system_page == SystemPage::Experiment {
         let e=&st.sim.experiment;
         let [status,controls]=Layout::vertical([Constraint::Length(5),Constraint::Min(1)]).areas(area);
         panel(f,status,"Experiment status",STATUS_COLOR,e.status(st.sim.t).into_iter().map(Line::raw).collect());

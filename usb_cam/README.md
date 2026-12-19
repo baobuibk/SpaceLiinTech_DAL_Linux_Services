@@ -1,7 +1,7 @@
 # DAL USB camera capture
 
-This project copies the `usb-cam` Yocto recipe's Python source and camera
-configuration. `target` embeds both in one executable shell wrapper at
+The `target` build embeds the Python helper, camera map and the single-shot
+adaptation of `linux_DAL_ref/usb_cam/chup_yocto.sh` in a shell wrapper at
 `build-target/usb_cam`. `deploy` stages it at `service/deploy/usb_cam/usb_cam`.
 
 ```sh
@@ -11,7 +11,8 @@ make -C service/usb_cam deploy
 
 The service-level `make -C service deploy` also stages this command. Install
 the staged helper at `/home/root/tools/bin/usb_cam` on the OBC. It needs Python
-3, `v4l2-ctl`, `uvcvideo`, and access to the USB camera GPIO controls.
+3, Bash 5+, `v4l2-ctl`, `uvcvideo`, awk, coreutils or equivalent BusyBox
+utilities, and access to the USB camera GPIO controls.
 
 The bundled map is in `files/usb-cam.json`. The board's SEL1–SEL0 positions
 `00`, `01`, `10`, and `11` select cameras 1–4, respectively. Because the JSON
@@ -33,12 +34,25 @@ For the Arducam USB 8 MP, DALTUI's **UVC params** applies both manual settings
 in one `01/10` request. The equivalent console command for camera 1 is:
 
 ```sh
-dal_flight_console uvc_cfg usb 1 set exposure manual exposure_time 157 autofocus off focus 330
+dal_flight_console uvc_cfg usb 1 set exposure manual exposure_time 157 autofocus off focus 280
 ```
 
 Exposure uses units of 100 µs (157 = 15.7 ms). Focus is an absolute lens
 position (1–1023). The tool selects the manual modes, sets both controls,
 reads the values back, and saves the profile for subsequent captures.
+
+USB1–USB4 use manual focus. The saved position takes priority. With no
+position in the profile, including a legacy autofocus-on profile, the default
+is 280. Requests to enable autofocus fail. A camera without a focus control
+can still capture using its fixed lens if the profile requests no position.
+
+For a manual-focus JPEG, the helper disables autofocus when available and
+starts one MJPEG stream. The embedded script warms up for 1 second, checks
+the format, disables autofocus again and sets the absolute position while
+streaming. It drains frames for 1.5 seconds, extracts one complete JPEG and
+checks the controls again. A readback mismatch prevents publication. The
+same sequence runs for scheduled captures and the USB self-test. Video
+recording retains its separate recording pipeline.
 
 ### USB camera MJPG modes
 
@@ -92,7 +106,10 @@ and the saved profile's requested LED PWM percentage. The `requested` and
 `pre_stream_readback` objects record the settings applied for this capture and the
 camera controls read immediately before starting the stream. They include focus,
 autofocus, exposure mode, exposure time in units of 100 µs, gain and FPS as a fraction.
-A missing value is JSON `null`. Lens position readback is in camera units.
+A missing value is JSON `null`. The manual position is set after stream
+startup, so `pre_stream_readback.focus` is null. The script verifies the
+position in camera units and reports it in `in_stream_readback.focus`.
+Readback confirms the control value only. Check optical sharpness on the board.
 If existing camera EXIF is malformed or too large to extend, the capture keeps it
 and places the same JSON in JPEG `Comment` (read with `exiftool -s3 -Comment`).
 

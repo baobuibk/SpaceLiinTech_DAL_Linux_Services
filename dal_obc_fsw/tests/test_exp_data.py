@@ -68,7 +68,9 @@ def make_client(path, ack_path, icd_rows=ICD_ROWS):
         "  table=sys.argv[4]\n"
         "  if table == '2': print(ROWS)\n"
         "  elif table == '3': print(THERMAL)\n"
-        "  elif table == '12': print(ACK.with_name('table12').read_text() if ACK.with_name('table12').exists() else ICD)\n"
+        "  elif table == '12':\n"
+        "    print(ACK.with_name('table12').read_text() if ACK.with_name('table12').exists() else ICD)\n"
+        "    ACK.with_name('table12_read').touch()\n"
         "  elif table == '6':\n"
         "    rows=[]\n"
         "    values={'pending': 0 if ACK.exists() else 1, 'ready': 0 if ACK.exists() else 1,\n"
@@ -197,7 +199,14 @@ class ExpDataCollection(unittest.TestCase):
             start = bytes((3,1,1)) + bytes(5)
             fsw.link.txrx(1,0x14,start).expect_ack(1,0x14,4)
             wait_states(bytes((255,132)))
-            time.sleep(.3)
+            # FSW uses the first post-command table as a barrier. Keep seq 52
+            # until the client reads it, even on a busy build host.
+            marker = fsw.tmp / "table12_read"
+            marker.unlink(missing_ok=True)
+            deadline = time.monotonic() + 5
+            while not marker.exists() and time.monotonic() < deadline:
+                time.sleep(.05)
+            self.assertTrue(marker.exists(), "No post-control table 12 read")
             self.assertEqual(states(), bytes((255,132)))
             # Configured + Starting + Camera init, followed by a fresh sample.
             preparing = 0x80 | (12 << 3) | 1

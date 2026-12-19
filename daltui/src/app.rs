@@ -187,6 +187,13 @@ pub struct ActionRequest {
     pub confirm_selected: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SystemPage {
+    Overview,
+    Commission,
+    Experiment,
+}
+
 pub struct State {
     pub tab: Tab,
     pub sim: Sim,
@@ -202,7 +209,7 @@ pub struct State {
     pub log_scroll: usize,
     pub cfg_sel: usize,
     pub cfg_ports: bool,
-    pub experiment_page: bool,
+    pub system_page: SystemPage,
     /// Overview row: 0 = housekeeping mode, 1 = UPDATE (manual only).
     pub home_sel: usize,
     pub cfg_edit: Option<String>,
@@ -356,16 +363,18 @@ mod panel_navigation_tests {
             (KeyCode::Char('.'), KeyCode::Char(',')),
         ] {
             for (code, column) in [
+                (forward, None),
                 (forward, Some(0)),
                 (forward, Some(1)),
                 (back, Some(0)),
+                (back, None),
                 (back, None),
                 (back, Some(1)),
                 (forward, None),
             ] {
                 st.on_key(key(code));
                 assert_eq!(
-                    st.experiment_page.then_some(st.sim.experiment.column),
+                    (st.system_page == SystemPage::Experiment).then_some(st.sim.experiment.column),
                     column
                 );
             }
@@ -699,7 +708,7 @@ impl State {
             log_scroll: 0,
             cfg_sel: 0,
             cfg_ports: false,
-            experiment_page: false,
+            system_page: SystemPage::Overview,
             home_sel: 0,
             cfg_edit: None,
             rtc_edit: None,
@@ -720,9 +729,9 @@ impl State {
 
     pub fn tick(&mut self, dt: f64) {
         self.sim.tick(dt);
-        if self.tab == Tab::Home && self.experiment_page && self.sim.live.link.is_some() &&
+        if self.tab == Tab::Home && self.system_page != SystemPage::Overview && self.sim.live.link.is_some() &&
             self.sim.live.pending == 0 && self.sim.t >= self.sim.experiment.poll_at {
-            crate::system_experiment::read(&mut self.sim);
+            self.read_system_page();
         }
         self.expire_burn_request();
         self.pump_logs();
@@ -1055,27 +1064,45 @@ impl State {
         );
     }
 
+    fn read_system_page(&mut self) {
+        match self.system_page {
+            SystemPage::Overview => {}
+            SystemPage::Commission => crate::system_experiment::read_commission(&mut self.sim),
+            SystemPage::Experiment => crate::system_experiment::read(&mut self.sim),
+        }
+    }
+
     fn home_key(&mut self, code: KeyCode) {
-        let next_column = match code {
-            KeyCode::Right | KeyCode::Char('.') => Some(1),
-            KeyCode::Left | KeyCode::Char(',') => Some(0),
-            _ => None,
+        use SystemPage::*;
+        let direction = match code {
+            KeyCode::Right | KeyCode::Char('.') => 1,
+            KeyCode::Left | KeyCode::Char(',') => 3,
+            _ => 0,
         };
-        if let Some(column) = next_column {
-            if !self.experiment_page {
-                self.experiment_page = true;
-                self.sim.experiment.select_column(1 - column);
-                if self.sim.live.link.is_some() {
-                    crate::system_experiment::read(&mut self.sim);
+        if direction != 0 {
+            let current = match self.system_page {
+                Overview => 0,
+                Commission => 1,
+                Experiment => 2 + self.sim.experiment.column,
+            };
+            self.system_page = match (current + direction) % 4 {
+                0 => Overview,
+                1 => Commission,
+                n => {
+                    self.sim.experiment.select_column(n - 2);
+                    Experiment
                 }
-            } else if self.sim.experiment.column == column {
-                self.experiment_page = false;
-            } else {
-                self.sim.experiment.select_column(column);
+            };
+            if self.sim.live.link.is_some() {
+                self.read_system_page();
             }
             return;
         }
-        if self.experiment_page {
+        if self.system_page == Commission {
+            crate::system_experiment::commission_key(&mut self.sim, code);
+            return;
+        }
+        if self.system_page == Experiment {
             crate::system_experiment::key(&mut self.sim, KeyEvent::new(code,KeyModifiers::NONE));
             return;
         }
@@ -1204,7 +1231,12 @@ impl State {
     }
 
     pub fn on_key(&mut self, k: KeyEvent) {
-        if self.tab==Tab::Home && self.experiment_page &&
+        if self.tab == Tab::Home && self.system_page == SystemPage::Commission
+            && self.sim.experiment.commission_confirm.is_some() {
+            crate::system_experiment::commission_key(&mut self.sim, k.code);
+            return;
+        }
+        if self.tab==Tab::Home && self.system_page == SystemPage::Experiment &&
             (self.sim.experiment.edit.is_some() || self.sim.experiment.confirm) {
             crate::system_experiment::key(&mut self.sim,k);
             return;

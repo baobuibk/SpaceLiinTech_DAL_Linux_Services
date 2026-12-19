@@ -76,7 +76,8 @@ static const Row icd_rows[] = {
     R("valid_mask","U8",15,1), R("group_tick_ms","U32",16,4),
     R("thm_stat","U8",32,6), R("fld_stat","U8",38,16),
     R("rba_stat","U8",54,16),
-    R("build_id","STR",71,1), R("ir_pi0","U32",91,4), R("ir_pi1","U32",107,4)
+    R("build_id","STR",71,1), R("ir_pi0","U32",91,4), R("ir_pi1","U32",107,4),
+    R("rba_cycle","U32",123,10)
 };
 #undef R
 

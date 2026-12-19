@@ -8,9 +8,10 @@ TARGET = build-target/usb_cam
 all: target
 
 check:
+	bash -n files/chup_yocto.sh
 	python3 -m unittest discover -s tests -q
 
-$(TARGET): $(SOURCE) $(CONFIG) build_bundle.py
+$(TARGET): $(SOURCE) $(CONFIG) files/chup_yocto.sh build_bundle.py
 	install -d build-target
 	python3 build_bundle.py $(SOURCE) $(CONFIG) $(TARGET)
 	chmod 0755 $(TARGET)

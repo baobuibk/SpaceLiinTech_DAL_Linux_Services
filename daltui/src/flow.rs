@@ -100,7 +100,7 @@ impl Flow {
             c.health = if fresh {
                 health(code.unwrap_or(-1))
             } else {
-                "EXP link unavailable"
+                "Flow data unavailable"
             }
             .into();
             let get = |key: &str| {
@@ -348,6 +348,6 @@ mod tests {
         assert!(f.channels[1].current(1.0).is_none());
         f.snapshot(&j, false, 4000, 2.0);
         assert!(f.channels[0].current(2.0).is_none());
-        assert_eq!(f.channels[0].health, "EXP link unavailable");
+        assert_eq!(f.channels[0].health, "Flow data unavailable");
     }
 }

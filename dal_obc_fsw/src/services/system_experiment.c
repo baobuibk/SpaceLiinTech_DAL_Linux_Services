@@ -1,4 +1,6 @@
 #include "services/system_experiment.h"
+#include "services/rba_commission.h"
+#include <sys/random.h>
 #include "services/bee_dal_tmtc_service.h"
 #include "services/exp_csp_service.h"
 #include "services/dose_wire.h"
@@ -21,6 +23,13 @@ static atomic_bool cancel;
 static _Thread_local bool internal;
 static uint8_t staged[2][32], run[32], held_xyz[6];
 static uint32_t held_id, consumed[2];
+static uint32_t commission_token;
+static atomic_uchar commission_flags;
+
+static void report_commission(uint8_t flags)
+{
+    atomic_store(&commission_flags, flags);
+}
 static unsigned state, phase, error;
 static uint64_t began, ended;
 static bool shutting_down;
@@ -53,6 +62,13 @@ static bool step(unsigned next)
     pthread_mutex_unlock(&lock);
     return !cancel;
 }
+bool system_commission_owned(void)
+{
+    pthread_mutex_lock(&lock);
+    bool active = busy() && run[0] == RBA_COMMISSION;
+    pthread_mutex_unlock(&lock);
+    return active;
+}
 static bool zero(const uint8_t *p, unsigned n) { return !memcmp(p, (uint8_t[32]){0}, n); }
 static bool valid_plan(const uint8_t *p)
 {
@@ -65,10 +81,12 @@ static bool valid_plan(const uint8_t *p)
 }
 bool system_experiment_cfg(const uint8_t p[32], uint8_t out[32])
 {
-    if ((p[0] != DELIVERY && p[0] != COLLECT) || p[1] != 1) return false;
+    bool commission = p[0] == RBA_COMMISSION;
+    if ((!commission && p[0] != DELIVERY && p[0] != COLLECT) || p[1] != 1 ||
+        (commission && p[2] != 3)) return false;
     pthread_mutex_lock(&lock);
     bool ok = false;
-    uint8_t *plan = staged[p[0]-DELIVERY];
+    uint8_t *plan = commission ? NULL : staged[p[0]-DELIVERY];
     if (p[2] == 1 && !busy() && valid_plan(p)) {
         // A token binds a Start to exactly one verified plan.
         if (!memcmp(plan,p,32) || (u32(p+26)!=consumed[p[0]-DELIVERY] && u32(plan+26)!=u32(p+26))) {
@@ -87,6 +105,16 @@ bool system_experiment_cfg(const uint8_t p[32], uint8_t out[32])
         memcpy(out+8,run+26,4);
         put32(out+12, state == IDLE ? 0 : (uint32_t)((busy()?now():ended)-began));
         memcpy(out+16,held_xyz,6);
+        if (commission && run[0]==RBA_COMMISSION) out[26]=atomic_load(&commission_flags);
+        if (commission && !busy() && !held_id && !shutting_down) {
+            /* A new OBC-issued token is required after each attempt or reboot. */
+            if (!commission_token) {
+                uint32_t t;
+                if (getrandom(&t,sizeof(t),GRND_NONBLOCK)==sizeof(t) && t!=u32(run+26))
+                    commission_token=t;
+            }
+            put32(out+22,commission_token);
+        }
         ok = true;
     }
     pthread_mutex_unlock(&lock);
@@ -262,10 +290,25 @@ static bool stop_confirmed(unsigned device)
     } while (now()<until);
     return false;
 }
+static void finish_job(int err)
+{
+    ended=now();
+    state=cancel && err!=STOP_FAILED ? STOPPED : err ? FAILED : COMPLETE;
+    error=state==FAILED ? err : 0;
+    pthread_cond_broadcast(&finished);
+}
 static void *worker(void *unused)
 {
     (void)unused;
     internal=true;
+    if (run[0]==RBA_COMMISSION) {
+        int err=rba_commission(step,u32(run+26),report_commission);
+        pthread_mutex_lock(&lock);
+        if (cancel && atomic_load(&commission_flags)) err=STOP_FAILED;
+        finish_job(err);
+        pthread_mutex_unlock(&lock);
+        return NULL;
+    }
     bool delivery=run[0]==DELIVERY;
     bool motor=false, lev=false, fluid=false;
     uint32_t target=0;
@@ -342,28 +385,33 @@ static void *worker(void *unused)
         memcpy(held_xyz,run+10,6);
         held_id=target;
     } else held_id=0;
-    ended=now();
-    state=cancel && err!=STOP_FAILED ? STOPPED : err ? FAILED : COMPLETE;
-    error=state==FAILED ? err : 0;
-    pthread_cond_broadcast(&finished);
+    finish_job(err);
     pthread_mutex_unlock(&lock);
     return NULL;
 }
 bool system_experiment_ctl(const uint8_t p[8])
 {
-    if ((p[0]!=DELIVERY && p[0]!=COLLECT) || p[1]!=1 || p[3]) return false;
+    bool commission=p[0]==RBA_COMMISSION;
+    if ((!commission && p[0]!=DELIVERY && p[0]!=COLLECT) || p[1]!=1 || p[3]) return false;
     pthread_mutex_lock(&lock);
-    uint8_t *plan=staged[p[0]-DELIVERY];
     uint32_t token=u32(p+4);
+    uint8_t job[32]={RBA_COMMISSION,1};
+    put32(job+26,token);
+    unsigned index=commission ? 0 : p[0]-DELIVERY;
+    uint8_t *plan=commission ? job : staged[index];
     bool ok=false;
     if (p[2]==2 && run[0]==p[0] && token && token==u32(run+26)) {
         if (busy()) { cancel=true; state=STOPPING; }
         ok=true;
     } else if (p[2]==1 && token && run[0]==p[0] && token==u32(run+26)) {
         ok=true; /* replay after lost ACK */
-    } else if (p[2]==1 && !shutting_down && !busy() && token && token!=consumed[p[0]-DELIVERY] && token==u32(plan+26) &&
-               (p[0]==DELIVERY || (held_id && !memcmp(held_xyz,plan+4,6)))) {
-        consumed[p[0]-DELIVERY]=token;
+    } else if (p[2]==1 && !shutting_down && !busy() && token &&
+               (commission ? (!held_id && token==commission_token) :
+                (token!=consumed[index] && token==u32(plan+26) &&
+                 (p[0]==DELIVERY || (held_id && !memcmp(held_xyz,plan+4,6)))))) {
+        commission_token=0;
+        report_commission(0);
+        if (!commission) consumed[index]=token;
         memcpy(run,plan,32);
         if (p[0]==DELIVERY) held_id=0;
         began=now(); state=RUNNING; phase=CHECK; error=0; cancel=false;

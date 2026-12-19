@@ -25,6 +25,13 @@ int exp_csp_collect_result(uint32_t ticket, exp_csp_state_t *state,
 int exp_csp_snapshot_json(unsigned table, char *output, size_t output_size);
 /* Groups 0..2: THM, FLD, RBA. Fails if the group is stale or invalid. */
 int exp_csp_icd_status(unsigned group, uint8_t *output, size_t output_size);
+/* During commissioning force native CAN and exclude fallback transports. */
+void exp_csp_commission_mode(bool active);
+/* The poll number advances once per worker sweep, including failed reads. */
+int exp_csp_commission_status(HkExpIcdStatus *out, uint64_t *received_ms, uint32_t *poll);
+#define EXP_BURN_STALE_MS 2500u
+/* Manual FIRE status uses the native table 12 RBA layout, CAN only. */
+int exp_csp_manual_burn_status(uint64_t fired_ms, uint8_t output[16]);
 /* Copy profile telemetry without issuing a transport request. */
 int exp_csp_thermal_status(uint8_t out[8]);
 int exp_csp_ir_profile(unsigned channel, HkIrProfile *out);
@@ -32,6 +39,9 @@ void exp_csp_refresh_ir(unsigned channel);
 /* Cached MCU identity from table 0, qualified by the current table 12 boot ID. */
 int exp_csp_identity(uint8_t firmware[3], uint8_t hardware[3],
                      char *build_id, size_t build_size);
+/* SYS_INFO display only. Do not use the retained identity to authorize a command. */
+int exp_csp_link_identity(uint8_t firmware[3], uint8_t hardware[3],
+                          char *build_id, size_t build_size);
 /* Current EXP power rail feedback from the one-second table 2 poll. */
 bool exp_csp_flow_summary(uint8_t out[2]);
 int exp_csp_rail_state(uint16_t *known, uint16_t *on);

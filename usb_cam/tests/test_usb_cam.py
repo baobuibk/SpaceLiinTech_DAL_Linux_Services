@@ -18,6 +18,8 @@ spec.loader.exec_module(cam)
 
 class CameraTests(unittest.TestCase):
     def setUp(self):
+        cam.camera_control_names.cache_clear()
+        self.addCleanup(cam.camera_control_names.cache_clear)
         ram = tempfile.TemporaryDirectory()
         self.addCleanup(ram.cleanup)
         tool = shutil.which("7zz") or shutil.which("7z") or shutil.which("7za")
@@ -73,7 +75,7 @@ class CameraTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "camera.7z"
             with patch.object(cam, "uvc_apply") as apply, patch.object(cam, "uvc_readback"), \
-                    patch.object(cam, "run"), patch.object(cam, "find_camera", return_value="/dev/video4"), \
+                    patch.object(cam, "run", return_value=""), patch.object(cam, "find_camera", return_value="/dev/video4"), \
                     patch.object(cam, "jpeg_size", side_effect=[RuntimeError("empty JPEG"), (1920, 1080)]), \
                     patch.object(cam, "capture_metadata"), patch.object(cam, "tag_jpeg", return_value=b"tagged"), \
                     patch.object(cam, "publish_archive", side_effect=OSError("SD read-only")) as publish:
@@ -166,6 +168,8 @@ class CameraTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             (work / "usb_cam.py").write_text(SOURCE.read_text())
+            script = SOURCE.with_name("chup_yocto.sh")
+            shutil.copyfile(script, work / script.name)
             (work / "usb-cam.json").write_text(
                 '{"usb_path":"1-3","cameras":{"1":[0,0],"2":null}}')
 
@@ -175,6 +179,8 @@ class CameraTests(unittest.TestCase):
             self.assertTrue(bundled.read_text().startswith("#!/bin/sh\n"))
             # No source/config files are present alongside the deployed executable.
             (work / "usb_cam.py").unlink()
+            (work / script.name).unlink()
+            self.assertIn(repr(script.read_text()), bundled.read_text())
             (work / "usb-cam.json").unlink()
             result = subprocess.run(["sh", str(bundled), "--help"],
                                     capture_output=True, text=True, cwd="/")
@@ -279,12 +285,12 @@ class CameraTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "requires 60"):
                     cam.uvc_apply("video", cam.uvc_merge(saved, legacy), rates=rates)
                 with patch.object(cam, "configure_format"), patch.object(cam, "run") as run:
-                    run.side_effect = ["", "Width/Height : 1920/1080\nPixel Format : 'MJPG'",
+                    run.side_effect = ["", "", "Width/Height : 1920/1080\nPixel Format : 'MJPG'",
                                        "Frames per second: 60.000 (60/1)", ""]
                     # The mock streaming process leaves the temporary file empty.
                     with self.assertRaisesRegex(RuntimeError, "JPEG"):
                         cam.capture("video", root / "shot.jpg", 1920, 1080, 15, saved, rates=rates)
-                    self.assertIn("--set-parm=60", run.call_args_list[0].args)
+                    self.assertIn("--set-parm=60", run.call_args_list[1].args)
                     self.assertIn("--set-parm=60", run.call_args_list[-1].args)
                     self.assertIn("--stream-skip=1", run.call_args_list[-1].args)
                     self.assertIn("--stream-count=1", run.call_args_list[-1].args)
@@ -326,6 +332,8 @@ class CameraTests(unittest.TestCase):
             rates = cam.MJPG_FPS
 
             def stream(*args, **kwargs):
+                if args[-1] == "--list-ctrls-menus":
+                    return ""  # Fixed-focus camera.
                 if args[-1].startswith("--set-parm="):
                     return ""
                 if args[-1] == "--get-parm":
@@ -399,7 +407,7 @@ class CameraTests(unittest.TestCase):
     def test_empty_capture_not_published(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "empty.jpg"
-            with patch.object(cam, "uvc_apply"), patch.object(cam, "uvc_readback"), patch.object(cam, "run"):
+            with patch.object(cam, "uvc_apply"), patch.object(cam, "uvc_readback"), patch.object(cam, "run", return_value=""):
                 with self.assertRaisesRegex(RuntimeError, "JPEG"):
                     cam.capture("/dev/video2", output, 1920, 1080, 1)
             self.assertFalse(output.exists())

@@ -1,9 +1,9 @@
 """Exercise Collect through the real TM/TC gateway and a fake CSP client."""
 import struct
-import time
 import unittest
 
 from fsw_auto.bdal import encode_tc
+from fsw_auto.collect import collect_payload as payload, collect_result
 from fsw_auto.fixtures import Fsw
 
 
@@ -50,10 +50,6 @@ else:
                              DAL_EXP_CSP_RS485_ENABLE="1")
         fsw.start()
 
-        def payload(op, token, offset=0, size=32):
-            return (bytes([9, 1, op]) + token.to_bytes(4, "little")
-                    + bytes([offset])).ljust(size, b"\0")
-
         token = 0
 
         def run(op, settings=b""):
@@ -66,22 +62,7 @@ else:
                 request = request[:8] + settings + request[8 + len(settings):]
                 self.assertEqual(fsw.link.txrx(1, 0x16, request)
                                  .expect_ack(1, 0x16, 32), bytes(32))
-            deadline = time.monotonic() + 8
-            detail = bytearray()
-            while time.monotonic() < deadline:
-                reply = fsw.link.txrx(1, 0x16, payload(3, token, len(detail)))
-                data = reply.expect_ack(1, 0x16, 32)
-                state, length, offset = data[:3]
-                self.assertEqual(offset, len(detail))
-                if state in (3, 4):
-                    detail.extend(data[3:3 + min(29, length - offset)])
-                    if len(detail) == length:
-                        return state, detail.decode()
-                else:
-                    self.assertIn(state, (1, 2))
-                    self.assertEqual(data[1:], bytes(31))
-                    time.sleep(0.05)
-            self.fail(f"Collect token {token} did not finish")
+            return collect_result(fsw.link, token)
 
         self.assertEqual(encode_tc(1, 0x18), bytes.fromhex("A5 01 18 00 00 FF FF"))
         self.assertEqual(run(0), (3, "CAN state=STANDBY error=NONE"))

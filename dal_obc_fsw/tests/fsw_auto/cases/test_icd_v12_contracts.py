@@ -314,7 +314,11 @@ class IcdV12Contracts(FswTestCase):
             for address in addresses:
                 with self.subTest(ty=ty, address=address):
                     self.link.txrx(ty, address).expect_err(error)
-        for command in ("exp_run help", "exp_csp_snapshot 2", "tm_obc_get", "gui_state",
+        for table in (0, 2, 3, 6, 12):
+            self.link.txrx(2, 0x0f, bytes([table])).expect_err(3)
+        for command in ("exp_run help", "exp_csp_snapshot 2", "exp_csp_snapshot 6",
+                        "exp_csp_set 5 apply_profile 128", "exp_csp_result 1", "exp_csp_refresh 0",
+                        "tm_obc_get", "gui_state",
                         "port_cfg get", "sys_reboot", "shell echo", "uvc_cfg 2 get",
                         "thp_cfg heater get 2", "exp_cfg get 1", "fld_cfg get 1"):
             with self.subTest(command=command):

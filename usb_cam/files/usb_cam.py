@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,10 @@ LEDS = Path("/sys/class/leds")
 USB = Path("/sys/bus/usb/devices")
 VIDEO = Path("/sys/class/video4linux")
 DEFAULT_CONFIG = None  # Replaced with usb-cam.json by the Yocto build.
+FOCUS_SCRIPT = None
+DEFAULT_FOCUS = 280
+AF_BIT = 1 << 7
+FOCUS_BIT = 1 << 8
 DEFAULT_SIZE = (1920, 1080)  # Also supports older camera maps without default_resolution.
 ARCHIVER = "/home/root/tools/bin/7zzs"
 ARCHIVE_KEY = Path("/etc/dal/usb-camera.pass")
@@ -188,6 +193,25 @@ def camera_control_names(device):
     return names, auto
 
 
+def manual_profile(device, blob):
+    """Use the saved manual position, including on ports with a legacy AF profile."""
+    mask = uvc_decode(blob)
+    result = bytearray(blob)
+    names, _ = camera_control_names(device)
+    result[23] = 0
+    if 0x009a090c in names:
+        mask |= AF_BIT
+    else:
+        mask &= ~AF_BIT
+    if 0x009a090a in names and not mask & FOCUS_BIT:
+        struct.pack_into("<H", result, 24, DEFAULT_FOCUS)
+        mask |= FOCUS_BIT
+    if mask & FOCUS_BIT and 0x009a090a not in names:
+        raise RuntimeError("Camera lacks the configured focus_absolute control")
+    struct.pack_into("<H", result, 2, mask)
+    return result
+
+
 def manual_control_names(device, mask):
     if not mask & 0xb0:
         return {}, 0
@@ -205,6 +229,8 @@ def manual_control_names(device, mask):
 def uvc_apply(device, blob, default_size=DEFAULT_SIZE, *, rates=MJPG_FPS):
     """Apply only selected fields; v4l2-ctl fails on unsupported controls."""
     mask = uvc_decode(blob)
+    if mask & AF_BIT and blob[23]:
+        raise ValueError("Autofocus is disabled; select a manual focus position")
     validate_controls(blob, mask)
     if mask & 15:
         blob = mode_profile(blob, *default_size, rates=rates)
@@ -266,6 +292,8 @@ def uvc_readback(device, camera, requested, *, single_frame=False):
         if not match:
             raise RuntimeError(f"cannot read {name}")
         value = int(match.group(1))
+        if bit == 7 and value != 0:
+            raise RuntimeError("Camera did not disable autofocus")
         if bit == 4:
             value = 1 if value == 1 else 0
         offset, size = offsets[bit]
@@ -504,6 +532,25 @@ def publish_archive(media, output, *, pass_fds=(), timeout=60):
         os.link(archive, output)
 
 
+def focused_frame(device, target, width, height, fps, focus, timeout):
+    script = FOCUS_SCRIPT or Path(__file__).with_name("chup_yocto.sh").read_text()
+    env = dict(os.environ, WIDTH=str(width), HEIGHT=str(height), TMPDIR=str(target.parent))
+    args = ["bash", "-c", script, "chup_yocto.sh", device, str(focus), str(target), str(fps)]
+    # The script owns a streaming process and a FIFO reader. Bound the whole group.
+    with subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                          start_new_session=True) as proc:
+        try:
+            _, errors = proc.communicate(timeout=timeout)
+        except BaseException as exc:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise RuntimeError(f"chup_yocto.sh timed out after {timeout}s") from exc
+            raise
+        if proc.returncode:
+            raise RuntimeError(f"chup_yocto.sh failed: {errors.decode(errors='replace').strip()}")
+
+
 def capture(device, output, width, height, timeout, profile=None, *, rates=MJPG_FPS, route=None):
     effective = mode_profile(profile or bytes([1, 1]) + bytes(30), width, height, rates=rates)
     member, archive = photo_paths(output)
@@ -515,13 +562,24 @@ def capture(device, output, width, height, timeout, profile=None, *, rates=MJPG_
         # buffer can contain a duplicated header; keep the next frame instead.
         skip = ["--stream-skip=1"] if (width, height) == HD_USB_1080P and fps == 60 else []
         for attempt in range(2):
-            uvc_apply(device, effective, rates=rates)
-            readback = uvc_readback(device, effective[0], effective, single_frame=True)
+            requested = manual_profile(device, effective)
+            mask = uvc_decode(requested)
+            validate_controls(requested, mask)
+            before = requested.copy()
+            if mask & FOCUS_BIT:
+                # The script sets and verifies focus only after streaming starts.
+                struct.pack_into("<H", before, 2, mask & ~FOCUS_BIT)
+            uvc_apply(device, before, rates=rates)
+            readback = uvc_readback(device, before[0], before, single_frame=True)
             started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             temporary.write_bytes(b"")
             try:
-                run("v4l2-ctl", "-d", device, mjpg_format(width, height), f"--set-parm={fps}",
-                    "--stream-mmap", *skip, "--stream-count=1", f"--stream-to={temporary}", timeout=timeout)
+                if mask & FOCUS_BIT:
+                    focus, = struct.unpack_from("<H", requested, 24)
+                    focused_frame(device, temporary, width, height, fps, focus, timeout)
+                else:
+                    run("v4l2-ctl", "-d", device, mjpg_format(width, height), f"--set-parm={fps}",
+                        "--stream-mmap", *skip, "--stream-count=1", f"--stream-to={temporary}", timeout=timeout)
                 data = temporary.read_bytes()
                 actual = jpeg_size(data)
                 break
@@ -529,11 +587,15 @@ def capture(device, output, width, height, timeout, profile=None, *, rates=MJPG_
                 if attempt or route is None:
                     raise
                 print(f"usb_cam: USB {route} frame failed on {device}: {exc}; retrying once", file=sys.stderr)
+                camera_control_names.cache_clear()
                 device = wait_for(lambda: find_camera(route), min(timeout, 3),
                                   f"USB camera on {route} unavailable after failed frame")
         if actual != (width, height):
             raise RuntimeError(f"JPEG is {actual[0]}x{actual[1]}, expected {width}x{height}")
-        temporary.write_bytes(tag_jpeg(data, capture_metadata(effective, readback, started)))
+        metadata = capture_metadata(requested, readback, started)
+        if mask & FOCUS_BIT:
+            metadata["in_stream_readback"] = {"focus": focus, "autofocus": False if mask & AF_BIT else None}
+        temporary.write_bytes(tag_jpeg(data, metadata))
         publish_archive(temporary, archive)
     return archive
 
@@ -661,6 +723,8 @@ def main():
         except ValueError as exc:
             raise ValueError("UVC configuration must be hex") from exc
         requested_mask = uvc_decode(requested)
+        if requested_mask & AF_BIT and requested[23]:
+            raise ValueError("Autofocus is disabled; select a manual focus position")
         validate_controls(requested, requested_mask)
         if requested[0] != args.camera:
             raise ValueError("UVC camera ID mismatch")
@@ -701,9 +765,11 @@ def main():
         rates = camera_rates(route)
         saved = uvc_profile(args.camera, rates) or bytes([args.camera, 1]) + bytes(30)
         if args.uvc_set:
-            combined = uvc_merge(saved, requested)
+            combined = uvc_merge(manual_profile(device, saved), requested)
             combined = uvc_apply(device, combined, default_size, rates=rates)
             verified = uvc_readback(device, args.camera, combined)
+            if uvc_decode(combined) & FOCUS_BIT and verified[23:26] != combined[23:26]:
+                raise RuntimeError("Camera did not accept the manual focus position")
             mask_requested = int.from_bytes(requested[2:4], "little")
             for bit, offset in ((4, 16), (7, 23)):
                 if mask_requested & (1 << bit) and verified[offset] != requested[offset]:
@@ -711,11 +777,12 @@ def main():
             uvc_save(verified)
             print(verified.hex())
         elif args.uvc_get:
-            effective = mode_profile(saved, *default_size, rates=rates)
+            effective = mode_profile(manual_profile(device, saved), *default_size, rates=rates)
             uvc_apply(device, effective, rates=rates)
             print(uvc_readback(device, args.camera, effective).hex())
         elif args.record:
-            effective = mode_profile(saved, args.width or default_size[0], args.height or default_size[1], rates=rates)
+            effective = mode_profile(manual_profile(device, saved), args.width or default_size[0],
+                                     args.height or default_size[1], rates=rates)
             uvc_apply(device, effective, rates=rates)
             verified = uvc_readback(device, args.camera, effective)
             width, height, num, den = struct.unpack_from("<HHHH", verified, 8)

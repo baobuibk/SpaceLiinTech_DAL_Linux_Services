@@ -11,6 +11,89 @@ every second, validates it, and copies it into mutex-protected memory.
 RS422 telemetry handlers read that cache; they never wait for sensor I/O or
 file parsing.
 
+## Motor operation with EXP 512
+
+After `rba_ctl init`, read a fresh `rba_stat` before commanding motion.
+An acknowledgement may precede completion. Check for `initialized=yes`,
+`asleep=no` and `fault=no`. INIT invalidates both position references.
+The EXP motor loop no longer polls seven DRV8910 registers every millisecond.
+Table 4 `drv_fault` contains cached diagnostic bytes from INIT or fault
+clearing. Use the driver state and `motor5_status 1` reason to diagnose a
+stop. The nFAULT input, power interlocks and checked control writes remain
+active. The commissioning sequence still requires CAN table 12 layout 3.
+
+## Burn wire monitoring
+
+Commissioning requires EXP 511 or compatible firmware with CAN RPARAM
+table 12, schema 6, layout 3. The OBC checks the advertised budgets before
+powering MOTOR. In phases 10 and 13 the OBC requires an acknowledgement of
+`power_motor_on` (error 7 on failure). It proceeds to M1 initialization
+without waiting for a separate rail flag or PAC voltage measurement.
+The OBC sends `motor5_init` once, waits up to 10 s for the matching CAN
+completion, then allows up to 5 s for a ready driver, valid
+limits, HOME active and MAX inactive. Failure blocks ARM or motion.
+Once EXP has been identified, `SYS_INFO` retains its identity until both
+10 s have elapsed since the last good update and five consecutive polls
+have missed a fresh identity. Motion warning 0x08 uses the same thresholds
+for the current cycle token. A fresh update resets the corresponding count.
+Data freshness checks and command deadlines remain independent.
+Only CAN supplies monitoring data during commissioning, including when
+the CAN link fails. UART carries single-shot commands and their immediate
+replies. Loss of UART can prevent remote STOP. Provide independent power
+isolation during bench tests.
+
+In phase 11 the OBC sends `burn_arm 1`, allows 120 ms for a fresh PAC sample
+and sends `burn_commission` once. The temporary 30000 ms pulse leaves the
+saved manual duration unchanged. A rejected or ambiguous FIRE is never retried.
+During the 30 s wait the OBC reserves the EXP UART and skips CAN table 9 and
+UART burn status polling. SYSTEM status and Stop remain available.
+EXP retains the live voltage, sample freshness, current and rail interlocks.
+It turns the output off locally at the deadline without waiting for post-off
+measurements. Phase 12 sends `burn_off`. EXP refuses handover after an early
+protective shutdown. Failure to confirm handover blocks motion and triggers
+shutdown. On confirmed handover the OBC repeats the preparation in phase 13
+without switching MOTOR off or enabling any other rail. Elapsed time alone cannot establish wire separation.
+
+Since EXP 507 the MCU tolerates missing PAC1934 reads during commissioning once it has a
+valid sample under load. It uses the original sample time and sequence for
+up to 2000 ms inclusive. During this gap changes in voltage and current
+cannot be observed. EXP checks each new reading and switches off on expiry.
+ARM, FIRE, the first loaded sample and manual burns keep
+the 100 ms limit. The 30 s deadline stays fixed.
+
+The OBC sends `motor5_commission 1 cycle <token>` once and follows the
+matching boot ID and START token on CAN. EXP independently drives M1
+CCW (−Z) to MAX and CW (+Z) to MIN (HOME). Each stroke starts with a
+fresh budget of 1000 commanded steps and 100 s, at up to 100 steps/s.
+From EXP 514, the first filtered MAX hit (default debounce 5 ms) stops
+outward steps and holds the winding phase. With MIN valid and clear, the
+MCU starts the CW return in the same control cycle. MAX may release
+immediately or stay active. Only MIN requires 30 ms of stable contact at
+rest. At step 1000 the MCU holds the last phase on the outward stroke
+and stops on the return. It allows up to 150 ms at rest for confirmation
+within the original stroke deadline. There is no step 1001. STOP and driver protections remain
+active. Errors 12 and 13 mean MAX and MIN were unconfirmed respectively.
+Only DONE on MIN indicates success. If no definitive result arrives within
+203 s of the cycle command, the OBC reports error 1 and requests shutdown.
+It never retries the cycle or falls back to UART status queries.
+
+The MCU logs observed cycle transitions to Dmesg. The OBC journal records
+`[Commission] CAN` with the token, leg, outbound and return counters and
+result. Counts describe issued steps, not measured shaft travel. They are
+retained independently of the signed position, which resets at HOME.
+
+For SYSTEM STATUS object 6 with b7 = 6, b5 retains the primary error.
+Byte 26 is a bitmask. Values 0x01, 0x02 and 0x04 flag missing confirmation
+of burn abort, driver disable and MOTOR OFF respectively. Value 0x08 indicates
+missing EXP CAN status during motion. Bytes 27–31 are zero. For example, b5 = 13
+and b26 = 0x04 mean HOME and the subsequent MOTOR OFF request are both
+unconfirmed. An OFF acknowledgement and requested=OFF indicate the requested
+state only. Error 6 indicates unconfirmed shutdown on explicit STOP.
+
+After manual FIRE, DALTUI checks the RBA status every 2 s when monitoring is
+enabled. The OBC prefers a fresh CAN table 12 report and otherwise reads
+`rba_wire_stat` from EXP over UART.
+
 ## OBC housekeeping
 
 To expose the binary RS-422 command path to a root-only board client, set
@@ -253,8 +336,7 @@ and only for off requests. See the [power command payload and bit tables](docs/i
 caches. PDU and OBC hardware revisions are configured in
 `include/dal_obc_config.h`; EXP hardware revision comes from table 0. Its 96-byte reply contains PDU, EXP, and OBC
 records with online status, hardware revision, firmware version, and build ID.
-If a board read fails or times out, that board is shown offline with an
-unknown firmware version. The wire layout is in
+An offline board is shown with an unknown firmware version. The wire layout is in
 `include/services/sys_info_wire.h` and `../../docs/flight-software.md`.
 
 The GUI uses `gui_state` to receive a JSON response containing OBC, EXP, and

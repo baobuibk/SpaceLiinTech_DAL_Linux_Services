@@ -18,6 +18,22 @@
 #define EXP_PROMPT "DEBUG@MCU:~ $ "
 #define EXP_REPLY_CAP 4096U
 static pthread_mutex_t exp_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool burn_reserved;
+static pthread_t burn_owner;
+
+void exp_uart_reserve_burn(bool enable)
+{
+    pthread_mutex_lock(&exp_lock);
+    burn_reserved = enable;
+    if (enable) burn_owner = pthread_self();
+    pthread_mutex_unlock(&exp_lock);
+}
+
+static bool reserved_by_other(void)
+{
+    return burn_reserved && !pthread_equal(burn_owner, pthread_self());
+}
+
 static pthread_mutex_t snapshot_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t snapshot_thread;
 static atomic_bool snapshot_running;
@@ -47,11 +63,11 @@ uint8_t exp_uart_cached_command(const char *command, char *output, size_t capaci
     return fresh ? 0 : 1;
 }
 
-static long milliseconds(void)
+static uint64_t milliseconds(void)
 {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    return now.tv_sec * 1000L + now.tv_nsec / 1000000L;
+    return (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000L;
 }
 
 static int open_port(void)
@@ -80,23 +96,25 @@ static int open_port(void)
 }
 
 static uint8_t request_locked(int fd, const char *command, char *out,
-                              size_t cap, long timeout_ms)
+                              size_t cap, uint64_t deadline)
 {
     if (cap == 0) return 4;
     out[0] = 0;
     uint8_t discard[256];
-    while (read(fd, discard, sizeof(discard)) > 0) {}
+    while (milliseconds() < deadline && read(fd, discard, sizeof(discard)) > 0) {}
     char line[128];
     size_t length = strlen(command);
     if (length + 1 > sizeof(line)) return 1;
     memcpy(line, command, length);
     line[length++] = '\r';
     size_t written = 0, used = 0;
-    long deadline = milliseconds() + timeout_ms;
     while (written < length) {
-        if (milliseconds() >= deadline) return 2;
+        uint64_t now = milliseconds();
+        if (now >= deadline) return 2;
         struct pollfd pfd = {.fd = fd, .events = POLLOUT};
-        if (poll(&pfd, 1, 100) < 0) {
+        int ready = poll(&pfd, 1, (int)(deadline - now));
+        if (!ready) return 2;
+        if (ready < 0) {
             if (errno == EINTR) continue;
             return 1;
         }
@@ -113,14 +131,16 @@ static uint8_t request_locked(int fd, const char *command, char *out,
         snprintf(out, cap, "EXP reset command sent; reboot not confirmed");
         return 0;
     }
-    while (milliseconds() < deadline) {
+    for (;;) {
+        uint64_t now = milliseconds();
+        if (now >= deadline) return 2;
         struct pollfd pfd = {.fd = fd, .events = POLLIN};
-        int ready = poll(&pfd, 1, 100);
+        int ready = poll(&pfd, 1, (int)(deadline - now));
         if (ready < 0) {
             if (errno == EINTR) continue;
             return 1;
         }
-        if (ready == 0) continue;
+        if (ready == 0) return 2;
         char buf[256];
         ssize_t n = read(fd, buf, sizeof(buf));
         if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
@@ -135,7 +155,6 @@ static uint8_t request_locked(int fd, const char *command, char *out,
                 return 0;
         }
     }
-    return 2;
 }
 
 static int json_integer(const char *text, const char *key, unsigned *value)
@@ -191,17 +210,28 @@ static int decode_chunk(const char *reply, char *out, size_t cap, size_t *count)
 }
 
 static uint8_t command_timeout(const char *command, char *output,
-                               size_t capacity, long timeout_ms)
+                               size_t capacity, unsigned timeout_ms, uint64_t until)
 {
     if (!command || !*command || strlen(command) > 95 || strchr(command, '\n') ||
         strchr(command, '\r')) return 1;
-    pthread_mutex_lock(&exp_lock);
+    if (until) {
+        if (pthread_mutex_trylock(&exp_lock)) return 2;
+    } else {
+        pthread_mutex_lock(&exp_lock);
+    }
+    if (reserved_by_other()) {
+        if (capacity) output[0] = 0;
+        pthread_mutex_unlock(&exp_lock);
+        return 1;
+    }
     int fd = open_port();
     uint8_t result;
     if (fd == -2) result = 3;
     else if (fd < 0) result = 1;
     else {
-        result = request_locked(fd, command, output, capacity, timeout_ms);
+        uint64_t deadline = milliseconds() + timeout_ms;
+        if (until && until < deadline) deadline = until;
+        result = request_locked(fd, command, output, capacity, deadline);
         close(fd);
     }
     if (fd < 0 && capacity) snprintf(output, capacity, "EXP UART %s",
@@ -212,12 +242,17 @@ static uint8_t command_timeout(const char *command, char *output,
 
 uint8_t exp_uart_command(const char *command, char *output, size_t capacity)
 {
-    return command_timeout(command, output, capacity, 15000);
+    return command_timeout(command, output, capacity, 15000, 0);
 }
 
 uint8_t exp_uart_sensor_command(const char *command, char *output, size_t capacity)
 {
-    return command_timeout(command, output, capacity, 2000);
+    return command_timeout(command, output, capacity, 2000, 0);
+}
+
+uint8_t exp_uart_probe(const char *command, char *output, size_t capacity, uint64_t until)
+{
+    return command_timeout(command, output, capacity, 500, until);
 }
 
 uint8_t exp_uart_param_show(unsigned table, char *output, size_t capacity)
@@ -225,7 +260,7 @@ uint8_t exp_uart_param_show(unsigned table, char *output, size_t capacity)
     if (table != 0 && table != 2 && table != 3 && table != 6 && table != 12) return 1;
     char command[32];
     snprintf(command, sizeof(command), "param_show %u", table);
-    return command_timeout(command, output, capacity, 4000);
+    return command_timeout(command, output, capacity, 4000, 0);
 }
 
 uint8_t exp_uart_telemetry(const char *section, char *output, size_t capacity)
@@ -239,6 +274,11 @@ uint8_t exp_uart_telemetry(const char *section, char *output, size_t capacity)
         if (!strcmp(section, sections[i])) valid = 1;
     if (!valid || capacity < 2) return 1;
     pthread_mutex_lock(&exp_lock);
+    if (reserved_by_other()) {
+        output[0] = 0;
+        pthread_mutex_unlock(&exp_lock);
+        return 1;
+    }
     int fd = open_port();
     if (fd < 0) {
         snprintf(output, capacity, "EXP UART %s",
@@ -248,7 +288,7 @@ uint8_t exp_uart_telemetry(const char *section, char *output, size_t capacity)
     }
     char command[32], reply[EXP_REPLY_CAP];
     snprintf(command, sizeof(command), "tlm_json %s", section);
-    uint8_t result = request_locked(fd, command, reply, sizeof(reply), 15000);
+    uint8_t result = request_locked(fd, command, reply, sizeof(reply), milliseconds() + 15000);
     if (result) goto done;
     const char *json = strchr(reply, '{');
     if (!json) { result = 1; goto done; }
@@ -268,7 +308,7 @@ uint8_t exp_uart_telemetry(const char *section, char *output, size_t capacity)
     size_t used = 0;
     while (used < total) {
         snprintf(command, sizeof(command), "json_chunk %u %zu", report_id, used);
-        result = request_locked(fd, command, reply, sizeof(reply), 15000);
+        result = request_locked(fd, command, reply, sizeof(reply), milliseconds() + 15000);
         if (result) goto done;
         size_t count = 0;
         unsigned chunk_id, offset, chunk_next, chunk_total;
@@ -302,7 +342,7 @@ static void *poll_snapshots(void *unused)
         bool legacy_status = csp_enable && !strcmp(csp_enable, "0");
         uint8_t status = 0;
         if (legacy_status) {
-            status = command_timeout(status_commands[index], report, sizeof(report), 2000);
+            status = command_timeout(status_commands[index], report, sizeof(report), 2000, 0);
             pthread_mutex_lock(&snapshot_lock);
             if (!status) {
                 strcpy(status_replies[index], report);

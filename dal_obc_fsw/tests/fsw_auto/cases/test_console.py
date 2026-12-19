@@ -29,9 +29,13 @@ class Console(FswTestCase):
 
     def test_con_04_parity_with_wire(self):
         self.fsw.write_snapshot()
-        self.fsw.wait_tm_obc()
-        wire = self.link.txrx(4, 2).expect_ack(4, 2, 64)
-        self.assertEqual(self.j("tm_obc_get")["payload_hex"], wire.hex())
+        self.fsw.wait_tm_get()
+        wire = self.link.txrx(4, 0).expect_ack(4, 0, 57)
+        local = bytes.fromhex(self.j("tm_get")["payload_hex"])
+        # The first four bytes reflect the time of each individual request.
+        self.assertEqual(local[4:], wire[4:])
+        self.assertAlmostEqual(int.from_bytes(local[:4], "little"),
+                               int.from_bytes(wire[:4], "little"), delta=1)
         for type_, addr, cmd in ((6, 0, ["raw", "6", "0"]), (5, 0, ["raw", "5", "0"]),
                                  (4, 1, ["raw", "4", "1"])):
             tm = self.link.txrx(type_, addr)
@@ -77,8 +81,7 @@ class Console(FswTestCase):
     def test_con_11_leading_zero_numbers_are_octal(self):
         """Characterisation (finding D19): unsigned arguments use strtoul base 0, so `010` is 8,
         not 10, and `09` is rejected. Easy to trip over when an operator zero-pads a value."""
-        reply = self.j("pwr_stat", "PDU", "get", "mask", "010")       # mask 8 -> INPUT_5V only
-        self.assertTrue(reply["ok"], reply)
-        self.assertEqual(bytes.fromhex(reply["payload_hex"])[1], 1)    # one record
-        self.assertEqual(self.j("pwr_stat", "PDU", "get", "mask", "09"),
+        reply = self.j("raw", "010", "0")
+        self.assertEqual((reply["type"], reply["code"]), (8, 0))
+        self.assertEqual(self.j("raw", "09", "0"),
                          {"ok": False, "error": "invalid command or arguments"})

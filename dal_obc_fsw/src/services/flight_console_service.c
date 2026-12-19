@@ -696,7 +696,7 @@ static int parse_command(char *line, uint8_t *type, uint8_t *addr,
             char pair[3]={hex[2*i],hex[2*i+1],0};
             payload[i]=(uint8_t)strtoul(pair,NULL,16);
         }
-        return payload[0]==3 || payload[0]==4 ? 0 : -1;
+        return payload[0]==3 || payload[0]==4 || payload[0]==6 ? 0 : -1;
     }
     else if (!strcmp(cmd,"exp_ctl")) {
         char *action=token(&save), *selection=NULL;
@@ -1300,7 +1300,7 @@ static void render_reply(const char *command, uint8_t type, uint8_t addr,
         append(info,sizeof(info),&used,"Delivery=%s",dose[p>>5]);
     }
     else if (((type==1 && addr==0x16) || (type==2 && addr==0x01)) && reply->length==32) {
-        if (type==2 && (reply->payload[0]==3 || reply->payload[0]==4)) {
+        if (type==2 && (reply->payload[0]==3 || reply->payload[0]==4 || reply->payload[0]==6)) {
             const uint8_t *p=reply->payload;
             if (p[2]==3) {
                 size_t offset=8;

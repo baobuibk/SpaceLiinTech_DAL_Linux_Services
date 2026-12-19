@@ -14,6 +14,7 @@ use std::time::Instant;
 
 /// Marker for a counter the active data source does not provide.
 pub const NA_U32: u32 = u32::MAX;
+const BURN_POLL_SECONDS: f64 = 2.0;
 
 #[derive(Clone)]
 pub struct Txn {
@@ -33,6 +34,7 @@ pub struct Txn {
 pub struct Round {
     pub sent: usize,
     pub done: usize,
+    received: bool,
     pub ok: usize,
     pub manual: bool,
     pub t0: Instant,
@@ -71,6 +73,8 @@ pub struct Live {
     pub round: Option<Round>,
     pub last_update: Option<Updated>,
     pub connected: bool,
+    link_misses: u8,
+    last_reply_at: Option<f64>,
     pub last_err: String,
     pub power_generation: u64,
     pub power_intent: Option<(u16, u16, bool)>,
@@ -141,6 +145,8 @@ impl Live {
             round: None,
             last_update: None,
             connected: false,
+            link_misses: 0,
+            last_reply_at: None,
             last_err: String::new(),
             power_generation: 0,
             power_intent: None,
@@ -193,6 +199,8 @@ impl Live {
         self.self_test_poll = None;
         self.pending = 0;
         self.connected = false;
+        self.link_misses = 0;
+        self.last_reply_at = None;
         self.last_err.clear();
         self.power_generation = self.power_generation.wrapping_add(1);
         self.power_intent = None;
@@ -383,7 +391,8 @@ impl Sim {
                     (None, Ok(r)) => !r.is_err(),
                     _ => false,
                 };
-                self.round_progress(good);
+                let received = d.state.as_ref().map_or(d.result.is_ok(), Result::is_ok);
+                self.round_progress(good, received);
             }
             apply(self, d);
         }
@@ -391,6 +400,7 @@ impl Sim {
 
     pub fn live_tick(&mut self, dt: f64) {
         self.t += dt;
+        check_link_timeout(self);
         if self.live.buffer_probe_attempts == 0 {
             for camera in &mut self.exp.camera {
                 camera.buffer_enabled = None;
@@ -529,7 +539,7 @@ impl Sim {
                 );
             } else if self.t >= self.live.burn_verify_at && self.live.pending == 0 {
                 self.live.send(proto::rba_stat(), Why::Refresh);
-                self.live.burn_verify_at = self.t + 0.5;
+                self.live.burn_verify_at = self.t + BURN_POLL_SECONDS;
             }
         }
         let due = if self.live.auto {
@@ -552,6 +562,7 @@ impl Sim {
             self.live.round = Some(Round {
                 sent,
                 done: 0,
+                received: false,
                 ok: 0,
                 manual,
                 t0: Instant::now(),
@@ -560,17 +571,22 @@ impl Sim {
     }
 
     /// Count one finished poll command; when the round is complete keep its summary.
-    fn round_progress(&mut self, good: bool) {
+    fn round_progress(&mut self, good: bool, received: bool) {
         let Some(r) = self.live.round.as_mut() else {
             return;
         };
         r.done += 1;
+        r.received |= received;
         r.ok += good as usize;
         if r.done < r.sent {
             return;
         }
         let (sent, ok, manual, ms) = (r.sent, r.ok, r.manual, r.t0.elapsed().as_millis() as u64);
+        let missed = !r.received;
         self.live.round = None;
+        if missed {
+            note_link_error(self);
+        }
         self.live.last_update = Some(Updated {
             clock: self.rtc_now(),
             sent,
@@ -733,7 +749,7 @@ impl Sim {
 }
 
 fn sub_of(id: &str) -> Sub {
-    if id.starts_with("obc.") {
+    if id.starts_with("obc.") || id == "system.experiment" {
         Sub::Obc
     } else if id.starts_with("exp.") {
         Sub::Exp
@@ -1366,7 +1382,7 @@ mod rtc_tests {
             sim.set_num("obc.usb_exposure", 5000);
             sim.set_num("obc.usb_focus", 1023);
             assert_eq!(sim.obc.usb_exposure, [157, 157, 5000, 157]);
-            assert_eq!(sim.obc.usb_focus, [330, 330, 1023, 330]);
+            assert_eq!(sim.obc.usb_focus, [280, 280, 1023, 280]);
             assert_eq!(sim.obc.usb_params_actual[2], None);
             let commands = plan(&mut sim, "obc.usb_params_set", &Act::Run).unwrap();
             assert_eq!(commands.len(), 1);
@@ -3549,6 +3565,32 @@ mod exp_config_command_tests {
     }
 
     #[test]
+    fn manual_burn_waits_two_seconds_before_reading_status() {
+        let mut sim = Sim::new();
+        sim.t = 10.0;
+        apply(
+            &mut sim,
+            Done {
+                cmd: Some(proto::burn_control(2)),
+                why: Why::Action("exp.burn".into()),
+                state: None,
+                result: Ok(Reply {
+                    ack: 1,
+                    code: 0x1a,
+                    payload: vec![0; 4],
+                    text: String::new(),
+                    ok: true,
+                    tx: String::new(),
+                    rx: String::new(),
+                    ms: 1,
+                }),
+            },
+        );
+        assert_eq!(sim.live.burn_verify_at, 12.0);
+        assert_eq!(sim.live.burn_verify_until, Some(45.0));
+    }
+
+    #[test]
     fn burn_wire_buttons_use_native_commands_on_both_links() {
         for mode in [Mode::Rs422, Mode::Console] {
             let mut sim = Sim::new();
@@ -3941,7 +3983,7 @@ pub fn apply(s: &mut Sim, d: Done) {
         match st {
             Ok(j) => {
                 apply_state(s, &j);
-                s.live.connected = true;
+                note_link_reply(s);
                 s.live.record(Txn {
                     clock,
                     why: "poll".into(),
@@ -3959,7 +4001,12 @@ pub fn apply(s: &mut Sim, d: Done) {
                     summary: "JSON snapshot".into(),
                 });
             }
-            Err(e) => note_link_error(s, "gui_state", &e),
+            Err(_) => {
+                invalidate_unconfirmed_state(s);
+                if d.why != Why::Poll {
+                    note_link_error(s);
+                }
+            }
         }
         return;
     }
@@ -4050,6 +4097,10 @@ pub fn apply(s: &mut Sim, d: Done) {
     match d.result {
         Err(e) => {
             s.exp.flows.failed(&cmd, &e);
+            if (cmd.ty, cmd.addr) == (1, 0x19) {
+                s.exp.motor_mode_verified = [false; 2];
+                s.exp.motor_limits_verified = [false; 2];
+            }
             if cmd.ty == 2 && cmd.addr == 0x0f && cmd.payload == [2] {
                 s.exp.flows.snapshot(&Json::Null, false, 0, s.t);
             }
@@ -4084,7 +4135,11 @@ pub fn apply(s: &mut Sim, d: Done) {
             if let Why::Action(id) = &d.why {
                 s.log(sub_of(id), Level::Err, format!("{}: {e}", cmd.text));
             }
-            note_link_error(s, &cmd.text, &e);
+            invalidate_unconfirmed_state(s);
+            // One housekeeping sweep counts once, even if all requests time out.
+            if d.why != Why::Poll {
+                note_link_error(s);
+            }
         }
         Ok(r) => {
             if r.is_err() {
@@ -4100,8 +4155,7 @@ pub fn apply(s: &mut Sim, d: Done) {
                 s.exp.camera[camera].result = format!("flight error 0x{:02X}", r.code);
                 if why=="exp.cam_capture" { s.exp.camera[camera].image_result=Some("failed".into()); }
             }
-            s.live.connected = true;
-            s.live.last_err.clear();
+            note_link_reply(s);
             if cmd.ty == 3 {
                 let outcome = if r.is_err() || !r.ok {
                     Err(format!("Flight error 0x{:02X}", r.code))
@@ -4332,7 +4386,7 @@ pub fn apply(s: &mut Sim, d: Done) {
                                 s.exp.burn_state = "FIRING".into();
                                 s.exp.burn_active_wire = Some(1);
                                 s.live.burn_verify_until = Some(s.t + 35.0);
-                                s.live.burn_verify_at = s.t + 0.5;
+                                s.live.burn_verify_at = s.t + BURN_POLL_SECONDS;
                             }
                             [0xA2, 1, 6, ..] => {
                                 s.exp.burn_armed_until = None;
@@ -4373,22 +4427,43 @@ pub fn apply(s: &mut Sim, d: Done) {
     }
 }
 
-fn note_link_error(s: &mut Sim, what: &str, e: &str) {
-    s.exp.motor_mode_verified = [false; 2];
-    s.exp.motor_limits_verified = [false; 2];
+fn invalidate_unconfirmed_state(s: &mut Sim) {
     s.exp.power_off_request = None;
     s.live.power_owner_check = None;
     s.live.power_intent = None;
     s.live.power_generation = s.live.power_generation.wrapping_add(1);
-    let first = s.live.connected || s.live.last_err.is_empty();
     s.obc.fpga_power_known = false;
-    s.live.connected = false;
-    if s.live.last_err != e {
-        s.live.last_err = e.to_string();
-        if first {
-            s.log(Sub::Obc, Level::Err, format!("{what}: {e}"));
-        }
+    s.obc.bme_gas = None;
+}
+
+fn note_link_reply(s: &mut Sim) {
+    // Even a negative command ACK proves the OBC transport is responding.
+    s.live.connected = true;
+    s.live.link_misses = 0;
+    s.live.last_reply_at = Some(s.t);
+    s.live.last_err.clear();
+}
+
+fn note_link_error(s: &mut Sim) {
+    s.live.link_misses = s.live.link_misses.saturating_add(1);
+    s.live.last_reply_at.get_or_insert(s.t);
+    check_link_timeout(s);
+}
+
+fn check_link_timeout(s: &mut Sim) {
+    // SYS_INFO already applies the EXP threshold in FSW. This timer covers
+    // only loss of the console or RS-422 connection to the OBC.
+    if s.live.link_misses < 5 || s.t - s.live.last_reply_at.unwrap_or(s.t) < 10.0 {
+        return;
     }
+    if !s.live.last_err.is_empty() {
+        return;
+    }
+    s.live.connected = false;
+    s.live.last_err = "OBC link lost after 5 missed reads and 10 s without a reply".into();
+    s.log(Sub::Obc, Level::Err, s.live.last_err.clone());
+    s.exp.motor_mode_verified = [false; 2];
+    s.exp.motor_limits_verified = [false; 2];
     s.obc.fsw_up = false;
     s.obc.bme_gas = None;
     s.exp.link = false;
@@ -4397,6 +4472,79 @@ fn note_link_error(s: &mut Sim, what: &str, e: &str) {
     s.pdu.power_valid = [[false; 2]; 4];
     s.pdu.temp = f32::NAN;
     s.pdu.poll_age = f64::NAN;
+}
+
+#[cfg(test)]
+mod link_watch_tests {
+    use super::*;
+
+    #[test]
+    fn both_thresholds_are_required_and_recovery_clears_misses() {
+        let mut s = Sim::new();
+        s.t = 1.0;
+        note_link_reply(&mut s);
+        s.exp.link = true;
+        for _ in 0..5 {
+            note_link_error(&mut s);
+        }
+        s.t = 10.99;
+        check_link_timeout(&mut s);
+        assert!(s.live.connected && s.exp.link);
+        s.t = 11.0;
+        check_link_timeout(&mut s);
+        assert!(!s.live.connected && !s.exp.link);
+        note_link_reply(&mut s);
+        assert!(s.live.last_err.is_empty());
+        s.t = 25.0;
+        for _ in 0..4 {
+            note_link_error(&mut s);
+        }
+        assert!(s.live.connected);
+        note_link_reply(&mut s);
+        assert_eq!(s.live.link_misses, 0);
+    }
+
+    #[test]
+    fn failed_config_read_invalidates_motor_settings_without_dropping_link() {
+        let mut s = Sim::new();
+        note_link_reply(&mut s);
+        s.exp.link = true;
+        s.exp.motor_mode_verified = [true; 2];
+        s.exp.motor_limits_verified = [true; 2];
+        apply(
+            &mut s,
+            Done {
+                cmd: Some(proto::rba_cfg_get()),
+                why: Why::Refresh,
+                result: Err("timeout".into()),
+                state: None,
+            },
+        );
+        assert!(s.live.connected && s.exp.link);
+        assert_eq!(s.live.link_misses, 1);
+        assert_eq!(s.exp.motor_mode_verified, [false; 2]);
+        assert_eq!(s.exp.motor_limits_verified, [false; 2]);
+    }
+
+    #[test]
+    fn a_failed_housekeeping_batch_only_counts_once() {
+        let mut s = Sim::new();
+        note_link_reply(&mut s);
+        let sent = poll_set().len();
+        s.live.round = Some(Round {
+            sent,
+            done: 0,
+            ok: 0,
+            received: false,
+            manual: false,
+            t0: Instant::now(),
+        });
+        for _ in 0..sent {
+            s.round_progress(false, false);
+        }
+        assert_eq!(s.live.link_misses, 1);
+        assert!(s.live.connected);
+    }
 }
 
 pub fn default_target(mode: Mode) -> String {
@@ -4790,7 +4938,7 @@ mod power_off_confirmation_tests {
             mask: 4,
             confirm_selected: true,
         });
-        note_link_error(&mut s, "UART", "timeout");
+        invalidate_unconfirmed_state(&mut s);
         assert!(s.exp.power_off_request.is_none() && s.live.power_owner_check.is_none());
     }
 }
@@ -4845,7 +4993,7 @@ mod obc_gas_tests {
             assert_eq!(s.obc.bme_gas, expected);
         }
         s.obc.bme_gas = Some(123456);
-        note_link_error(&mut s, "test", "disconnected");
+        invalidate_unconfirmed_state(&mut s);
         assert_eq!(s.obc.bme_gas, None);
     }
 }
@@ -4913,7 +5061,7 @@ mod flow_readback_tests {
         let old=Json::parse(r#"{"exp":{"online":true,"data_valid":true,"obc_timestamp":1,"sensor_valid_mask":1023,"sensor_status":[2,2,2,2,2,2,2,2,2,2],"sensor_age_ms":[0,0,0,0,0,0,0,0,0,0],"flow_ul_min":[1,2],"flow_temp_c":[20,21]}}"#).unwrap();
         apply_state(&mut s, &old);
         assert!(s.exp.flows.channels[0].current(s.t).is_none());
-        assert_eq!(s.exp.flows.channels[0].health, "EXP link unavailable");
+        assert_eq!(s.exp.flows.channels[0].health, "Flow data unavailable");
     }
 
 }

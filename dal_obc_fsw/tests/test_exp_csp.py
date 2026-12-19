@@ -1,9 +1,11 @@
 """Exercise the CSP worker with a one-shot lite-client stand-in."""
 
 import json
-import pathlib
+import struct
 import time
 
+from fsw_auto.cases.test_delivery import DeliveryObject
+from fsw_auto.collect import collect_payload, collect_result
 from fsw_auto.fixtures import Fsw
 
 
@@ -117,14 +119,28 @@ IDENTITY_ROWS = """\
 """
 
 
+def wait_until(predicate, seconds, message):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.05)
+    raise AssertionError(message)
+
+
+def submit_config(fsw, token):
+    settings = struct.pack("<4BHBI", 2, 1, 4, 1, 0, 0, 120)
+    request = (collect_payload(5, token)[:8] + settings).ljust(32, bytes(1))
+    reply = fsw.link.txrx(1, 0x16, request).expect_ack(1, 0x16, 32)
+    assert reply == bytes(32), reply
+
+
 def main():
-    fsw = Fsw()
+    fsw = Fsw(exp_responder=DeliveryObject.respond)
     client = fsw.tmp / "fake-lite-client"
     calls = fsw.tmp / "csp_calls"
     polls = fsw.tmp / "csp_polls"
-    bad_inventory = fsw.tmp / "bad_inventory"
     bad_icd = fsw.tmp / "bad_icd"
-    bad_thermal = fsw.tmp / "bad_thermal"
     sensor_file = fsw.tmp / "sensor_rows"
     sensor_file.write_text(ROWS)
     identity_file = fsw.tmp / "identity_rows"
@@ -141,10 +157,7 @@ def main():
                       f"BOOT_FILE = {str(boot_file)!r}\n"
                       f"CALLS = {str(calls)!r}\n"
                       f"POLLS = {str(polls)!r}\n"
-                      f"BAD_INVENTORY = {str(bad_inventory)!r}\n"
                       f"BAD_ICD = {str(bad_icd)!r}\n"
-                      f"BAD_THERMAL = {str(bad_thermal)!r}\n"
-                      "if sys.argv[2] == 'setval': open(CALLS, 'w').write(' '.join(sys.argv[3:]))\n"
                       "verb = sys.argv[2]\n"
                       "if verb == 'ping': print('reply in 1 ms')\n"
                       "elif verb == 'getall':\n"
@@ -152,7 +165,7 @@ def main():
                       "    table = sys.argv[4]\n"
                       "    if table == '0': print(open(IDENTITY_FILE).read() if __import__('os').path.exists(IDENTITY_FILE) else IDENTITY_ROWS)\n"
                       "    elif table == '2': print(open(SENSOR_FILE).read())\n"
-                      "    elif table == '3': print('bad' if __import__('os').path.exists(BAD_THERMAL) else THERMAL_ROWS)\n"
+                      "    elif table == '3': print(THERMAL_ROWS)\n"
                       "    elif table == '12':\n"
                       "        tick = int(time.monotonic() * 1000) & 0xffffffff\n"
                       "        rows = ICD_ROWS.splitlines()\n"
@@ -163,65 +176,42 @@ def main():
                       "            elif row.startswith('0x0006 tick_ms '): rows[i] = f'0x0006 tick_ms U32 {tick}'\n"
                       "            elif row.startswith('0x0010 group_tick_ms '): rows[i] = '0x0010 group_tick_ms U32 ' + ' '.join([str(tick)] * 4)\n"
                       "        print('bad' if __import__('os').path.exists(BAD_ICD) else '\\n'.join(rows))\n"
-                      "    elif table == '6': print('bad' if __import__('os').path.exists(BAD_INVENTORY) else INVENTORY_ROWS)\n"
+                      "    elif table == '6': print(INVENTORY_ROWS)\n"
                       "    else: sys.exit(1)\n"
-                      "elif verb == 'setval': time.sleep(2); print('set accepted')\n"
-                      "elif verb == 'getval': print('value 128')\n"
-                      "elif verb == 'run': print('command accepted')\n"
+                      "elif verb == 'run' and sys.argv[-1] == 'collect_status':\n"
+                      "    print('collect state=STANDBY error=NONE')\n"
+                      "elif verb == 'run' and sys.argv[-1] == 'collect_config_set 2 1 4 1 0 0 120':\n"
+                      "    open(CALLS, 'w').write(sys.argv[-1])\n"
+                      "    time.sleep(1.5)\n"
+                      "    print('collect config=2 1 4 1 0 0 120')\n"
                       "else: sys.exit(1)\n")
     client.chmod(0o755)
     fsw.extra_env = {"DAL_EXP_CSP_ENABLE": "1", "DAL_EXP_CSP_CLIENT": str(client)}
     try:
         fsw.start()
         snapshot = fsw.tmp / "exp_data.json"
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            if snapshot.exists():
-                data = json.loads(snapshot.read_text())
-                if data.get("data_valid") == 1:
-                    break
-            time.sleep(0.05)
-        else:
-            raise AssertionError("CSP worker did not publish schema-6 EXP data")
+        def sensors():
+            return json.loads(snapshot.read_text())
+
+        wait_until(lambda: snapshot.exists() and sensors().get("data_valid") == 1, 5,
+                   "CSP worker did not publish schema-6 EXP data")
+        data = sensors()
         assert data["rparam_schema"] == 6 and data["sensor_status"][9] == 2
-        deadline = time.monotonic() + 3
-        while not list(fsw.data_dir.glob("HK1_*.csv")) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert list(fsw.data_dir.glob("HK1_*.csv")), "missing EXP housekeeping"
-        assert not list(fsw.data_dir.glob("HK2*.csv")), "unexpected flow CSV"
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline:
-            cached = json.loads(fsw.console.run("--json", "exp_csp_snapshot", "6"))
-            body = json.loads(cached["text"])
-            if body["fresh"]:
-                break
-            time.sleep(0.05)
-        assert cached["ok"] and body["data"]["object_id"] == 17, cached
-        assert body["data"]["type_count"] == [0, 0, 2], body
-        sensor_cache = json.loads(fsw.console.run("--json", "exp_csp_snapshot", "2"))
-        sensor_body = json.loads(sensor_cache["text"])
-        assert sensor_body["data"]["sensor_seq"] == 42
-        assert sensor_body["data"]["sensor_sample_seq"][9] == 19
-        thermal = json.loads(fsw.console.run("--json", "exp_csp_snapshot", "3"))
-        thermal_body = json.loads(thermal["text"])
-        assert thermal_body["fresh"] and thermal_body["data"]["state"] == [5, 0, 8, 0], thermal
-        assert thermal_body["data"]["applied_pct"] == [18, 0, 0, 0], thermal
-        assert thermal_body["data"]["main_mC"][0] == 24500, thermal
-        tm_thermal = fsw.link.txrx(2, 0x0f, b"\x03")
-        assert not tm_thermal.is_err and json.loads(tm_thermal.payload)["fresh"]
-        icd = json.loads(fsw.console.run("--json", "exp_csp_snapshot", "12"))
-        icd_body = json.loads(icd["text"])
-        assert icd_body["fresh"] and icd_body["data"]["build_id"] == "20261101abc", icd
-        identity = json.loads(fsw.console.run("--json", "exp_csp_snapshot", "0"))
-        identity_body = json.loads(identity["text"])
-        assert identity_body["fresh"] and identity_body["data"]["firmware"] == "1.0.0", identity
+        assert data["sensor_seq"] == 42 and data["sensor_sample_seq"][9] == 19
+        first, second = data["flow_channels"]
+        assert first["valid"] and abs(first["flow_ul_min"] - 12.34) < 0.001, first
+        assert second["valid"] and second["temp_c"] == 20.0, second
+        wait_until(lambda: "EXP online" in fsw.console.run("sys_info"), 5, "EXP offline")
         info = fsw.console.run("sys_info")
         assert "EXP online hardware=1.1.0 firmware=1.0.0 build=20261101abc" in info, info
+        record = fsw.link.txrx(1, 0).expect_ack(1, 0, 96)[40:68]
+        assert record[:8] == bytes([2, 1, 1, 1, 0, 1, 0, 0]), record
+        assert record[8:].rstrip(bytes(1)) == b"20261101abc", record
         assert "version" not in fsw.exp.commands, fsw.exp.commands
-        for command, expected in (("thm_stat", bytes([10,20,30,40,50,60,0,0])),
-                                  ("fld_stat", bytes([1,2]+[0]*14)),
-                                  ("rba_stat", bytes([1,1,1]+[0]*13)),
-                                  ("exp_stat", bytes([1]))):
+        for command, expected in (("thm_stat", bytes([10, 20, 30, 40, 50, 60, 255, 255])),
+                                  ("fld_stat", bytes([1, 2]) + bytes(11) + bytes([0x97, 0x97, 0])),
+                                  ("rba_stat", bytes([1, 1, 1]) + bytes(13)),
+                                  ("exp_stat", bytes([0x40]))):
             reply = json.loads(fsw.console.run("--json", command))
             assert reply["ok"] and bytes.fromhex(reply["payload_hex"]) == expected, reply
         before_uart = fsw.exp.commands.count("power_all_get")
@@ -233,128 +223,54 @@ def main():
         records = bytes.fromhex(power["payload_hex"])[6:-16]
         assert [(int.from_bytes(records[i:i+2],"little")>>7)&31 for i in range(0,len(records),6) if ((int.from_bytes(records[i:i+2],"little")>>4)&7)==4 and (int.from_bytes(records[i:i+2],"little")&15)>=4] == [0x13,0x11,0x13],power
         assert fsw.exp.commands.count("power_all_get") == before_uart
-        tm = fsw.link.txrx(2, 0x0f, b"\x06")
-        assert not tm.is_err and json.loads(tm.payload)["data"]["boot_id"] == 9
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            entries = [line.split()[0] for line in polls.read_text().splitlines()]
-            if entries.count("2") >= 2 and entries.count("3") >= 2 and entries.count("6") >= 2 and entries.count("12") >= 2:
-                break
-            time.sleep(0.05)
-        assert entries.count("2") >= 2 and entries.count("3") >= 2 and entries.count("6") >= 2 and entries.count("12") >= 2, entries
-        assert entries.count("0") == 1, entries
-        identity_file.write_text(IDENTITY_ROWS.replace('firmware STR "1.0.0"',
-                                                       'firmware STR "2.3.4"'))
-        request = json.loads(fsw.console.run("--json", "exp_csp_refresh", "0"))
-        assert request["ok"], request
-        refresh_ticket = int.from_bytes(bytes.fromhex(request["payload_hex"]), "little")
-        deadline = time.monotonic() + 4
-        while time.monotonic() < deadline:
-            result = json.loads(fsw.console.run("--json", "exp_csp_result", str(refresh_ticket)))
-            if bytes.fromhex(result["payload_hex"])[0] == 3:
-                break
-            time.sleep(0.05)
-        assert result["ok"] and "identity refreshed" in result["text"], result
-        assert "firmware=2.3.4" in fsw.console.run("sys_info")
-        identity_file.write_text(identity_file.read_text().replace("boot_id U32 9", "boot_id U32 10"))
+        def poll_entries():
+            return [line.split()[0] for line in polls.read_text().splitlines()]
+
+        wait_until(lambda: all(poll_entries().count(t) >= 2 for t in ("2", "3", "6", "12")),
+                   6, "Missing repeated CSP polls")
+        assert poll_entries().count("0") == 1, poll_entries()
+        identity_file.write_text(IDENTITY_ROWS.replace("1.0.0", "2.3.4")
+                                 .replace("boot_id U32 9", "boot_id U32 10"))
         boot_file.write_text("10")
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            body = json.loads(json.loads(fsw.console.run("--json", "exp_csp_snapshot", "0"))["text"])
-            if body["fresh"] and body["data"]["boot_id"] == 10:
-                break
-            time.sleep(0.05)
-        assert body["fresh"] and body["data"]["boot_id"] == 10, body
-        assert "firmware=2.3.4" in fsw.console.run("sys_info")
-        assert [line.split()[0] for line in polls.read_text().splitlines()].count("0") >= 3
-        bad_thermal.touch()
-        deadline = time.monotonic() + 4
-        while time.monotonic() < deadline:
-            body = json.loads(json.loads(fsw.console.run("--json", "exp_csp_snapshot", "3"))["text"])
-            if not body["fresh"]:
-                break
-            time.sleep(0.05)
-        assert not body["fresh"] and body["data"]["applied_pct"][0] == 18, body
-        bad_thermal.unlink()
+        wait_until(lambda: "firmware=2.3.4" in fsw.console.run("sys_info"), 6,
+                   "EXP boot change did not refresh table 0")
+        assert poll_entries().count("0") >= 2
         bad_icd.touch()
-        deadline = time.monotonic() + 4
-        while time.monotonic() < deadline:
-            body = json.loads(json.loads(fsw.console.run("--json", "exp_csp_snapshot", "12"))["text"])
-            if not body["fresh"]:
-                break
-            time.sleep(0.05)
-        assert not body["fresh"] and body["data"]["build_id"] == "20261101abc", body
-        stale = json.loads(fsw.console.run("--json", "thm_stat"))
-        assert not stale["ok"], stale
+        wait_until(lambda: fsw.link.txrx(1, 0x15).is_err, 5, "Stale ICD data still served")
+        fsw.link.txrx(1, 0x15).expect_err(3)
+        assert "EXP online" in fsw.console.run("sys_info")
+        wait_until(lambda: "EXP offline" in fsw.console.run("sys_info"), 15,
+                   "persistent table 12 loss did not expire EXP link")
         bad_icd.unlink()
-        bad_inventory.touch()
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline:
-            cached = json.loads(fsw.console.run("--json", "exp_csp_snapshot", "6"))
-            body = json.loads(cached["text"])
-            if not body["fresh"]:
-                break
-            time.sleep(0.05)
-        assert not body["fresh"] and body["data"]["object_id"] == 17, body
-        bad_inventory.unlink()
-        sensor_reply = json.loads(fsw.console.run("--json", "exp_csp_snapshot", "2"))
-        sensor_data = json.loads(sensor_reply["text"])["data"]
-        assert len(sensor_data["flow_channels"]) == 2
-        first, second = sensor_data["flow_channels"]
-        assert first["valid"] and abs(first["flow_ul_min"] - 12.34) < 0.001, first
-        assert second["valid"] and second["temp_c"] == 20.0, second
-        wire_data = json.loads(fsw.link.txrx(2, 15, b"\x02").expect_ack(2, 15))
-        assert wire_data["data"]["flow_channels"] == sensor_data["flow_channels"]
-        # Signed readings survive CSP and disabled channels publish null.
-        sensor_file.write_text(ROWS.replace("flow_x100 I32 1234 5678", "flow_x100 I32 -1234 5678"))
-        deadline = time.monotonic() + 6
-        while time.monotonic() < deadline:
-            body = json.loads(json.loads(fsw.console.run("--json", "exp_csp_snapshot", "2"))["text"])
-            if body["data"]["flow_channels"][0]["flow_ul_min"] < 0:
-                break
-            time.sleep(0.1)
-        assert abs(body["data"]["flow_channels"][0]["flow_ul_min"] + 12.34) < 0.001, body
-        sensor_file.write_text(ROWS.replace("status U8 2 2 2 2 2 2 2 2 2 2", "status U8 2 2 2 2 2 2 2 2 5 2"))
-        deadline = time.monotonic() + 9
-        while time.monotonic() < deadline:
-            body = json.loads(json.loads(fsw.console.run("--json", "exp_csp_snapshot", "2"))["text"])
-            channel = body["data"]["flow_channels"][0]
-            if channel["status"] == 5:
-                break
-            time.sleep(0.1)
-        assert not channel["valid"] and channel["flow_ul_min"] is None and channel["temp_c"] is None, channel
-        sensor_file.write_text(ROWS)
+        wait_until(lambda: "EXP online" in fsw.console.run("sys_info"), 6, "ICD did not recover")
+
+        def flow():
+            return struct.unpack("<H4h", fsw.link.txrx(1, 6, bytes([4])).expect_ack(1, 6, 10))
+
+        assert flow() == (15, 12, 1000, 56, 2000), flow()
+        sensor_file.write_text(ROWS.replace("flow_x100 I32 1234", "flow_x100 I32 -1234"))
+        wait_until(lambda: flow() == (15, -12, 1000, 56, 2000), 6, "Negative flow lost")
+        assert abs(sensors()["flow_channels"][0]["flow_ul_min"] + 12.34) < 0.001
+        sensor_file.write_text(ROWS.replace("status U8 2 2 2 2 2 2 2 2 2 2",
+                                            "status U8 2 2 2 2 2 2 2 2 5 2"))
+        wait_until(lambda: flow() == (12, -32768, -32768, 56, 2000), 6, "Disabled flow valid")
+        channel = sensors()["flow_channels"][0]
+        assert channel["status"] == 5 and not channel["valid"], channel
+        assert channel["flow_ul_min"] is None and channel["temp_c"] is None, channel
         csvs = list(fsw.data_dir.glob("HK1_*.csv"))
         assert len(csvs) == 1 and "sensor_seq" in csvs[0].read_text()
         assert not list(fsw.data_dir.glob("HK2*.csv"))
-
-        submitted = json.loads(fsw.console.run("--json", "exp_csp_set", "5",
-                                              "apply_profile", "128"))
-        assert submitted["ok"] and submitted["address"] == 13, submitted
-        ticket = int.from_bytes(bytes.fromhex(submitted["payload_hex"]), "little")
-        start = time.monotonic()
-        ping = fsw.link.txrx(0, 0)
-        assert not ping.is_err and time.monotonic() - start < 1, ping
-
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            result = json.loads(fsw.console.run("--json", "exp_csp_result", str(ticket)))
-            if bytes.fromhex(result["payload_hex"])[0] == 3:
-                assert result["ok"] and "set accepted" in result["text"], result
-                break
-            time.sleep(0.05)
-        else:
-            raise AssertionError("CSP write did not complete")
-        submitted = json.loads(fsw.console.run("--json", "exp_csp_set", "5",
-                                              "setpoint_mC", "25000", "25000", "25000", "25000"))
-        assert submitted["ok"], submitted
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and not calls.read_text().endswith(
-                "setpoint_mC 25000 25000 25000 25000"):
-            time.sleep(0.05)
-        assert calls.read_text().endswith("setpoint_mC 25000 25000 25000 25000")
         sensor = json.loads(fsw.console.run("--json", "sen_stat", "bme"))
-        assert sensor["ok"] and sensor["length"] == 8, sensor
+        assert sensor["ok"] and bytes.fromhex(sensor["payload_hex"]) == struct.pack(
+            "<H3h", 7, 2300, 10000, 4500), sensor
+
+        submit_config(fsw, 1)
+        wait_until(calls.exists, 4, "Collect write was never dispatched")
+        start = time.monotonic()
+        fsw.link.txrx(0, 0).expect_ack(0, 0, 4)
+        assert time.monotonic() - start < 1, "CSP write blocked ping"
+        result = collect_result(fsw.link, 1)
+        assert result == (3, "CAN config=2 1 4 1 0 0 120"), result
         print("CSP worker, schema-6 snapshot, and nonblocking dispatch passed")
     finally:
         fsw.stop()

@@ -455,6 +455,60 @@ int hk_can_getall_inventory(const HkCanCfg *cfg, int node_addr,
            hk_can_parse_inventory(text, out) : -1;
 }
 
+int hk_can_parse_burn(const char *text, HkExpBurn *out)
+{
+    /* EXP schema 6, peripheral detail. Ignore unrelated motor/camera rows.
+     * Index 0 is a different physical wire, even when both values are zero. */
+    static const struct { const char *name, *type; unsigned addr, count, bits; } rows[] = {
+        {"schema", "U16", 0, 1, 16}, {"seq", "U32", 2, 1, 32},
+        {"tick_ms", "U32", 6, 1, 32}, {"available", "U16", 10, 1, 16},
+        {"burn_state", "U8", 102, 1, 8}, {"burn_wire", "U8", 103, 1, 8},
+        {"burn_outcome", "U8", 111, 2, 8}, {"burn_attempt", "U32", 113, 2, 32},
+        {"burn_peak", "U16", 121, 2, 16}, {"burn_elapsed", "U32", 137, 2, 32},
+        {"burn_time_ms", "U16", 193, 2, 16}
+    };
+    enum { N = sizeof(rows) / sizeof(rows[0]) };
+    if (!text || !out) return -1;
+    char *copy = strdup(text);
+    if (!copy) return -1;
+    unsigned seen = 0;
+    uint32_t value[N] = {0};
+    char *save = NULL;
+    for (char *line = strtok_r(copy, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        unsigned addr;
+        char name[32], type[8];
+        int used = 0;
+        if (sscanf(line, " 0x%x %31s %7s %n", &addr, name, type, &used) != 3) continue;
+        unsigned i;
+        for (i = 0; i < N; ++i)
+            if (!strcmp(name, rows[i].name)) break;
+        if (i == N) continue;
+        int64_t v[2];
+        if ((seen & (1u << i)) || addr != rows[i].addr || strcmp(type, rows[i].type) ||
+            parse_values(line + used, v, rows[i].count, 0, rows[i].bits)) {
+            free(copy);
+            return -1;
+        }
+        seen |= 1u << i;
+        value[i] = (uint32_t)v[rows[i].count - 1];
+    }
+    free(copy);
+    if (seen != (1u << N) - 1 || value[0] != 6 || !(value[3] & (1u << 4)) ||
+        value[4] > 3 || value[5] > 1 || value[6] > 7 ||
+        value[10] < 50 || value[10] > 30000) return -1;
+    *out = (HkExpBurn){.seq=value[1], .tick_ms=value[2], .state=value[4],
+        .wire=value[5], .outcome=value[6], .attempt=value[7], .peak_ma=value[8],
+        .elapsed_ms=value[9], .duration_ms=value[10]};
+    return 0;
+}
+
+int hk_can_getall_burn(const HkCanCfg *cfg, int node_addr, HkExpBurn *out)
+{
+    char text[8192];
+    return getall_text(cfg, node_addr, 9, text, sizeof(text)) == 0 ?
+           hk_can_parse_burn(text, out) : -1;
+}
+
 int hk_can_parse_icd_status(const char *text, HkExpIcdStatus *out)
 {
     static const struct { const char *name, *type; unsigned addr, count, bits; } rows[] = {
@@ -465,7 +519,8 @@ int hk_can_parse_icd_status(const char *text, HkExpIcdStatus *out)
         {"thm_stat", "U8", 32, 6, 8}, {"fld_stat", "U8", 38, 16, 8},
         {"rba_stat", "U8", 54, 16, 8},
         {"build_id", "STR", 71, 1, 0},
-        {"ir_pi0", "U32", 91, 4, 32}, {"ir_pi1", "U32", 107, 4, 32}
+        {"ir_pi0", "U32", 91, 4, 32}, {"ir_pi1", "U32", 107, 4, 32},
+        {"rba_cycle", "U32", 123, 10, 32}
     };
     if (!text || !out) return -1;
     memset(out, 0, sizeof(*out));
@@ -510,6 +565,7 @@ int hk_can_parse_icd_status(const char *text, HkExpIcdStatus *out)
             case 7: for (int j=0;j<6;j++) out->thm_stat[j]=(uint8_t)v[j]; break;
             case 8: for (int j=0;j<16;j++) out->fld_stat[j]=(uint8_t)v[j]; break;
             case 9: for (int j=0;j<16;j++) out->rba_stat[j]=(uint8_t)v[j]; break;
+            case 13: for (int j=0;j<10;j++) out->rba_cycle[j]=(uint32_t)v[j]; break;
             case 11:
             case 12: {
                 uint32_t flags = (uint32_t)v[0];
@@ -533,7 +589,8 @@ int hk_can_parse_icd_status(const char *text, HkExpIcdStatus *out)
     free(copy);
     if (out->schema != 6 ||
         !((out->layout_ver == 1 && seen == 0x07ff) ||
-          (out->layout_ver == 2 && seen == 0x1fff)) ||
+          (out->layout_ver == 2 && seen == 0x1fff) ||
+          (out->layout_ver == 3 && seen == 0x3fff)) ||
         (out->valid_mask & ~0x1fU)) goto invalid_status;
     return 0;
 fail_status:

@@ -2,6 +2,8 @@
 
 Điều khiển FPGA từ flight console hoặc RS-422: [hướng dẫn LEV](LEV_ICD.md).
 
+Mỗi lần chạy `make install`, trình cài ghi đè `/home/bee/fpga/calibration.json` bằng bảng bù pha 128 kênh của FM1 từ `FM1_20261208.zip`, kể cả khi đã chỉnh offset trên board. Trong DALTUI, vào **OBC → LEV → Read offset** để đọc bảng và chọn **Phase correction → Use calibration** để áp dụng khi tạo bẫy.
+
 Quy trình dành cho board có **SD đã boot được Linux DAL** và **eMMC rỗng**. Dùng Linux trên SD để nạp eMMC. Sau đó cài gói deploy hai lần, **eMMC trước, SD sau**. Kết quả cuối khi gắn cả hai thiết bị là `storage=SD ready boot=eMMC`.
 
 **Nếu board đã có Linux trên eMMC, bỏ qua phần ghi WIC.** Nếu đã cài thành công ở cả hai phiên và hiện thấy `storage=SD ready boot=SD`, chuyển thẳng đến bước 5. Chạy các lệnh trên board bằng `root`; các khối ghi “máy build” chạy trên máy chứa project. Sau mỗi bước, đối chiếu kết quả trước khi tiếp tục.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Embed usb_cam.py and the camera map in one deployable shell command."""
+"""Embed the Python helper, camera map and manual-focus script in one command."""
 import json
 from pathlib import Path
 import sys
@@ -12,6 +12,11 @@ def build(source_path: Path, config_path: Path, output_path: Path) -> None:
     if source.count(marker) != 1:
         raise ValueError("usb_cam.py: missing or duplicate configuration marker")
     source = source.replace(marker, "DEFAULT_CONFIG = " + repr(config))
+    marker = "FOCUS_SCRIPT = None"
+    if source.count(marker) != 1:
+        raise ValueError("usb_cam.py: missing or duplicate focus script marker")
+    script = source_path.with_name("chup_yocto.sh").read_text()
+    source = source.replace(marker, "FOCUS_SCRIPT = " + repr(script))
     output_path.write_text(
         "#!/bin/sh\nexec python3 - \"$@\" <<'USB_CAM_EMBEDDED_PYTHON'\n"
         + source + "\nUSB_CAM_EMBEDDED_PYTHON\n"

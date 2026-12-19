@@ -68,6 +68,13 @@ typedef struct {
     uint8_t image_count[2];
 } HkExpInventory;
 
+/* RPARAM table 9. Per-wire values below refer to wire 1 only. */
+typedef struct {
+    uint32_t seq, tick_ms, attempt, elapsed_ms;
+    uint16_t duration_ms, peak_ma;
+    uint8_t state, wire, outcome;
+} HkExpBurn;
+
 /* Layout 2 appends one atomic PI snapshot per channel to RPARAM table 12. */
 typedef struct {
     uint8_t state, valid, x, y;
@@ -80,6 +87,8 @@ typedef struct {
     uint8_t layout_ver, valid_mask;
     uint8_t thm_stat[6], fld_stat[16], rba_stat[16];
     HkIrProfile profile[2];
+    /* Table 12 layout 3, offset 123. Older layouts have no cycle data. */
+    uint32_t rba_cycle[10];
     char build_id[21];
 } HkExpIcdStatus;
 
@@ -109,6 +118,8 @@ int hk_can_parse_thermal(const char *text, HkExpThermal *out);
 int hk_can_getall_inventory(const HkCanCfg *cfg, int node_addr,
                             HkExpInventory *out);
 int hk_can_parse_inventory(const char *text, HkExpInventory *out);
+int hk_can_getall_burn(const HkCanCfg *cfg, int node_addr, HkExpBurn *out);
+int hk_can_parse_burn(const char *text, HkExpBurn *out);
 int hk_can_getall_icd_status(const HkCanCfg *cfg, int node_addr,
                              HkExpIcdStatus *out);
 int hk_can_parse_icd_status(const char *text, HkExpIcdStatus *out);

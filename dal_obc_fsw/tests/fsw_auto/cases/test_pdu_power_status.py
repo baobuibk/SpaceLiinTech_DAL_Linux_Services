@@ -38,10 +38,11 @@ class PduPowerStatus(FswTestCase):
         errors=self.link.txrx(1,4,b"\x03").expect_ack(1,4)
         descriptors=[struct.unpack_from("<H",errors,at)[0]&127 for at in range(6,len(errors)-16,6)]
         self.assertNotIn(0x50,descriptors)  # Normal unpowered VOUT is not a control failure.
-        fields=json.loads(self.fsw.console.run("gui_state"))["pdu"]
-        self.assertIsNotNone(fields)
-        self.assertIsNone(fields["vout_on"])
-        self.assertEqual(fields["board_temp_c"],25.1)
+        report = json.loads(self.fsw.console.run("--json", "pwr_stat", "all"))
+        self.assertTrue(report["ok"], report)
+        trailer = struct.unpack_from("<HHBBhIHH", bytes.fromhex(report["payload_hex"]), -16)
+        self.assertEqual(trailer[:5], state[:5])
+        self.assertIn("temperature=25.1 C", report["text"])
         reply=json.loads(self.fsw.console.run("--json","pwr_adj_cfg","get"))
         self.assertTrue(reply["ok"])
         self.assertNotIn("flight error",reply["text"])

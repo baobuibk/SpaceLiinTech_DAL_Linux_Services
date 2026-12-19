@@ -76,7 +76,7 @@ Các số nhiều byte dùng little-endian. TYPE luôn là 0x01. Offset trong c�
 
 ### 0x20 · lev_calib
 
-GET 0 B, SET 130 B, phản hồi 130 B. Byte 0 = 1 (phiên bản), byte 1 = 0 (thứ tự A rồi B), byte 2…65 là A-LS1…64 và byte 66…129 là B-LS1…64. Mỗi giá trị bù thuộc 0…31. Dịch vụ lưu bảng hợp lệ vào `/home/bee/fpga/calibration.json` theo định dạng dùng chung với web. Khi bảng bù thay đổi, gửi lại cấu hình trước lần chạy tiếp theo. Pha phát bằng (pha tính + giá trị bù) modulo 32; mã 32 giữ phần tử tắt. GET rỗng khi chưa có bảng trả ERR 01. Biến thể **Read offset** (console `lev_calib read`, TC 1 byte 00) trả cùng bảng khi đã có, hoặc ACK 130 byte bằng 0 khi chưa có bảng. Bảng hợp lệ luôn có byte phiên bản bằng 1, kể cả khi cả 128 giá trị bù bằng 0.
+GET 0 B, SET 130 B, phản hồi 130 B. Byte 0 = 1 (phiên bản), byte 1 = 0 (thứ tự A rồi B), byte 2…65 là A-LS1…64 và byte 66…129 là B-LS1…64. Mỗi giá trị bù thuộc 0…31. Dịch vụ lưu bảng hợp lệ vào `/home/bee/fpga/calibration.json` theo định dạng dùng chung với web. Khi bảng bù thay đổi, gửi lại cấu hình trước lần chạy tiếp theo. Pha phát bằng (pha tính + giá trị bù) modulo 32; mã 32 giữ phần tử tắt. Mỗi lần chạy `make install`, trình cài ghi đè bảng đang dùng bằng bảng FM1 từ `FM1_20261208.zip`. **Read offset** trên RS-422 gửi TC rỗng và trả bảng đang lưu, hoặc 130 byte bằng 0 khi chưa có bảng. Bảng hợp lệ luôn có byte phiên bản bằng 1, kể cả khi cả 128 giá trị bù bằng 0.
 
 Để nạp từ file hiệu chuẩn đã đo (đổi đường dẫn đầu vào cho đúng):
 

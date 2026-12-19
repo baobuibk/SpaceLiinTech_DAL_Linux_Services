@@ -1,16 +1,13 @@
 """Start the host build of dal_obc_fsw fully sandboxed, wired to PTYs and temp dirs.
 
-Safety: every path the daemon can touch is redirected into a temp dir, and a stub
-`systemctl` is put first on PATH. `debug_handoff` runs `systemctl start
-serial-getty@ttyS1.service`; without the stub that would act on the build host.
+The fixture redirects data and sockets into temporary directories. A stub
+`systemctl` records service requests so tests can detect unintended calls.
 """
 import json
-import math
 import os
 import pathlib
 import pty
 import shutil
-import struct
 import subprocess
 import tempfile
 import threading
@@ -72,42 +69,6 @@ def base_snapshot(now=None, **overrides):
     return snap
 
 
-def _round(x):
-    return int(math.copysign(math.floor(abs(x) + 0.5), x))
-
-
-def _f32(x):
-    return struct.unpack("<f", struct.pack("<f", x))[0]
-
-
-def expected_obc_wire(snap):
-    """Reference model of the 64-byte tm_obc_get payload (docs/flight-software.md)."""
-    valid = 0
-    t_ok, b_ok = bool(snap["temp_valid"]), bool(snap["bme_valid"])
-    ntc = [None if v == "N/A" else _f32(v) for v in snap["temp_ntc_c"]]
-    ntc_ok = [t_ok and v is not None and v >= -40.0 for v in ntc]
-    valid |= int(t_ok)
-    for i, ok in enumerate(ntc_ok):
-        valid |= int(ok) << (i + 1)
-    gas_ok = b_ok and bool(snap["bme_gas_valid"])
-    valid |= int(b_ok) << 5 | int(gas_ok) << 6
-    pac = [bool(snap["pac_u6_valid"]), bool(snap["pac_u2_valid"])]
-    valid |= int(pac[0]) << 7 | int(pac[1]) << 8
-    volts = [_round(_f32(v) * 1000) if pac[i // 4] else 0
-             for i, v in enumerate(snap["pwr_volt_v"])]
-    amps = [_round(_f32(v) * 1000) if pac[i // 4] else 0
-            for i, v in enumerate(snap["pwr_curr_a"])]
-    return struct.pack(
-        "<HIIh4hhIHI8H8h", valid, snap["obc_timestamp"], snap["boot_count"],
-        _round(_f32(snap["temp_onboard_c"]) * 100) if t_ok else 0,
-        *[_round(v * 100) if ok else 0 for v, ok in zip(ntc, ntc_ok)],
-        _round(_f32(snap["bme_temp_c"]) * 100) if b_ok else 0,
-        _round(snap["bme_pressure_pa"]) if b_ok else 0,
-        _round(_f32(snap["bme_humidity_rh"]) * 100) if b_ok else 0,
-        _round(snap["bme_gas_resistance_ohm"]) if gas_ok else 0,
-        *volts, *amps)
-
-
 def _reset_data_dir(path):
     """Empty the file-backend test dir. Refuses any directory not named DAL_DATA_TEST*,
     so a mistyped FSW_DATA_DIR can never wipe real data."""
@@ -128,13 +89,14 @@ class Fsw:
     """
 
     def __init__(self, exp_responder=None, with_snapshot=True, extra_env=None,
-                 fsw_args=()):
+                 fsw_args=(), pdu_initial=None):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="fsw-auto-"))
         self.log = []
         self.exp_responder = exp_responder
         self.with_snapshot = with_snapshot
         self.extra_env = extra_env or {}
         self.fsw_args = tuple(fsw_args)
+        self.pdu_initial = pdu_initial or {}
         self.proc = None
         self.data_dir = pathlib.Path(os.environ.get("FSW_DATA_DIR", DEFAULT_DATA_DIR))
 
@@ -164,6 +126,12 @@ class Fsw:
         self._masters = [self.rs_master, exp_master, pdu_master]
         self.exp = FakeExp(exp_master, self.exp_responder)
         self.pdu = FakePdu(pdu_master)  # Modbus slave on the PDU port; pdu.online=False silences it
+
+        # The daemon polls identity at startup, then only once per minute.
+        for field, value in self.pdu_initial.items():
+            if not hasattr(self.pdu, field):
+                raise ValueError(f"Unknown FakePdu field {field}")
+            setattr(self.pdu, field, value)
 
         bindir = self.tmp / "bin"
         bindir.mkdir()
@@ -280,15 +248,15 @@ class Fsw:
     def remove_snapshot(self):
         self.snapshot_path.unlink(missing_ok=True)
 
-    def wait_tm_obc(self, want_ack=True, timeout=5.0):
-        """Poll tm_obc_get (HK cache refreshes once per second) until it ACKs / errors."""
+    def wait_tm_get(self, want_ack=True, timeout=5.0):
+        """Poll tm_get (HK cache refreshes once per second) until it ACKs / errors."""
         deadline = time.monotonic() + timeout
         while True:
-            tm = self.link.txrx(4, 2)
+            tm = self.link.txrx(4, 0)
             if tm.is_err != want_ack:
                 return tm
             if time.monotonic() > deadline:
-                raise AssertionError(f"tm_obc_get did not become {'valid' if want_ack else 'invalid'}: {tm!r}")
+                raise AssertionError(f"tm_get did not become {'valid' if want_ack else 'invalid'}: {tm!r}")
             time.sleep(0.2)
 
 

@@ -1,5 +1,6 @@
 #include "dal_storage.h"
 #include "services/exp_csp_service.h"
+#include "services/exp_link_watch.h"
 #include "services/exp_data_service.h"
 #include "services/exp_csp_can.h"
 #include "services/exp_csp_uart.h"
@@ -10,6 +11,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -72,7 +74,16 @@ static struct timespec sensor_received, inventory_received;
 static bool sensor_poll_ok, inventory_poll_ok;
 static HkExpInventory inventory_state;
 static struct timespec icd_received;
+static uint64_t icd_can_received_ms;
+static atomic_bool commission_can_only;
 static bool icd_poll_ok;
+static uint32_t icd_poll;
+static struct {
+    ExpLinkWatch watch;
+    bool known;
+    uint8_t firmware[3], hardware[3];
+    char build_id[21];
+} display_link;
 static HkExpIcdStatus icd_status;
 static bool icd_from_csp, ir_refresh;
 static unsigned ir_wait[2];
@@ -85,7 +96,6 @@ static time_t identity_retry_at;
 static uint8_t flow_summary[2];
 static uint32_t flow_sample_age[2];
 static uint8_t rail_cache[3];
-
 static void init_wake(void)
 {
     pthread_condattr_t attr;
@@ -101,6 +111,13 @@ static time_t monotonic_seconds(void)
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return now.tv_sec;
+}
+
+static uint64_t monotonic_ms(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
 static void cache_snapshot(unsigned table, const char *json)
@@ -147,6 +164,8 @@ static bool flow_valid(const HkExpSensors *data, unsigned channel)
         isfinite(data->flow_ul_min[channel]) && isfinite(data->flow_temp_c[channel]);
 }
 
+static bool link_online_locked(void);
+
 static void publish(const HkExpSensors *data)
 {
     pthread_mutex_lock(&lock);
@@ -160,6 +179,7 @@ static void publish(const HkExpSensors *data)
         }
     }
     if (data) memcpy(rail_cache, data->rail_enabled, sizeof(rail_cache));
+    bool online = data || link_online_locked();
     pthread_mutex_unlock(&lock);
     char json[4096];
     size_t used = 0;
@@ -167,7 +187,7 @@ static void publish(const HkExpSensors *data)
     append(json, sizeof(json), &used,
            "{\"board\":\"exp\",\"schema_version\":1,\"node_addr\":%d,"
            "\"online\":%d,\"data_valid\":%d,\"obc_timestamp\":%ld",
-           node_addr, data ? 1 : 0, data ? 1 : 0, (long)now);
+           node_addr, online, data ? 1 : 0, (long)now);
     if (data) {
         append(json, sizeof(json), &used,
                ",\"rparam_schema\":%u,\"sensor_seq\":%u,\"sensor_tick_ms\":%u,"
@@ -318,9 +338,40 @@ int exp_csp_icd_status(unsigned group, uint8_t *output, size_t output_size)
     return fresh ? 0 : -1;
 }
 
+void exp_csp_commission_mode(bool active)
+{
+    atomic_store(&commission_can_only, active);
+}
+
+int exp_csp_commission_status(HkExpIcdStatus *out, uint64_t *received_ms, uint32_t *poll)
+{
+    pthread_mutex_lock(&lock);
+    if (poll) *poll = icd_poll;
+    bool fresh = icd_can_received_ms && icd_fresh_locked(2);
+    if (fresh) {
+        *out = icd_status;
+        *received_ms = icd_can_received_ms;
+    }
+    pthread_mutex_unlock(&lock);
+    return fresh ? 0 : -1;
+}
+
+int exp_csp_manual_burn_status(uint64_t fired_ms, uint8_t output[16])
+{
+    pthread_mutex_lock(&lock);
+    /* Allow one EXP publication interval before trusting an IDLE report.
+     * A delayed copy of the pre-FIRE snapshot must not end UI monitoring. */
+    bool fresh = icd_fresh_locked(2) && icd_can_received_ms >= fired_ms + 1000 &&
+                 monotonic_ms() - icd_can_received_ms < EXP_BURN_STALE_MS &&
+                 (icd_status.rba_stat[3] & 0x80);
+    if (fresh) memcpy(output, icd_status.rba_stat, 16);
+    pthread_mutex_unlock(&lock);
+    return fresh ? 0 : -1;
+}
+
 static bool ir_available_locked(unsigned channel)
 {
-    return icd_from_csp && icd_status.layout_ver == 2 && !ir_wait[channel] &&
+    return icd_from_csp && icd_status.layout_ver >= 2 && !ir_wait[channel] &&
            icd_status.profile[channel].state != 0xff;
 }
 
@@ -387,6 +438,26 @@ int exp_csp_identity(uint8_t firmware[3], uint8_t hardware[3],
     return available ? 0 : -1;
 }
 
+static bool link_online_locked(void)
+{
+    return display_link.known && !exp_link_lost(&display_link.watch, monotonic_ms());
+}
+
+int exp_csp_link_identity(uint8_t firmware[3], uint8_t hardware[3],
+                          char *build_id, size_t build_size)
+{
+    if (!firmware || !hardware || !build_id || build_size < 21) return -1;
+    pthread_mutex_lock(&lock);
+    bool online = link_online_locked();
+    if (online) {
+        memcpy(firmware, display_link.firmware, 3);
+        memcpy(hardware, display_link.hardware, 3);
+        memcpy(build_id, display_link.build_id, 21);
+    }
+    pthread_mutex_unlock(&lock);
+    return online ? 0 : -1;
+}
+
 static bool publish_identity(const HkExpIdentity *data)
 {
     char json[256];
@@ -426,16 +497,26 @@ static void publish_icd(const HkExpIcdStatus *d)
         for (unsigned i=0;i<16;i++) append(json,sizeof(json),&used,"%s%u",i?",":"",d->fld_stat[i]);
         append(json,sizeof(json),&used,"],\"rba_stat\":[");
         for (unsigned i=0;i<16;i++) append(json,sizeof(json),&used,"%s%u",i?",":"",d->rba_stat[i]);
+        if (d->layout_ver == 3) {
+            append(json,sizeof(json),&used,"],\"rba_cycle\":[");
+            for (unsigned i=0;i<10;i++) append(json,sizeof(json),&used,"%s%u",i?",":"",d->rba_cycle[i]);
+        }
         append(json,sizeof(json),&used,"],\"build_id\":\"%s\"}",
                d->build_id);
     }
     pthread_mutex_lock(&lock);
+    ++icd_poll;
     icd_poll_ok = d != NULL && used < sizeof(json);
+    bool advanced = icd_poll_ok && (!icd_received.tv_sec ||
+                    icd_status.boot_id != d->boot_id || icd_status.seq != d->seq);
     if (icd_poll_ok) {
-        if (icd_status.boot_id != d->boot_id || icd_status.seq != d->seq)
+        if (advanced) {
             clock_gettime(CLOCK_MONOTONIC, &icd_received);
+            icd_can_received_ms = monotonic_ms();
+        }
+        if (on_uart || on_rs485) icd_can_received_ms = 0;
         icd_from_csp = !on_uart;
-        if (icd_from_csp && d->layout_ver == 2) {
+        if (icd_from_csp && d->layout_ver >= 2) {
             for (unsigned i = 0; i < 2; i++) {
                 if (ir_wait[i] == 2) {
                     ir_wait[i] = 1;
@@ -455,6 +536,19 @@ static void publish_icd(const HkExpIcdStatus *d)
             identity_retry_at = 0;
         }
     }
+    /* Count a missing, invalid or frozen publication once, regardless of how
+     * often SYS_INFO is requested. Never renew the age of a control sample. */
+    uint8_t fw[3], hw[3];
+    bool good = advanced && identity_valid && identity.boot_id == d->boot_id &&
+                (d->valid_mask & 0x10) && !parse_version(identity.firmware, fw) &&
+                !parse_version(identity.hardware, hw);
+    if (good) {
+        memcpy(display_link.firmware, fw, 3);
+        memcpy(display_link.hardware, hw, 3);
+        memcpy(display_link.build_id, d->build_id, 21);
+        display_link.known = true;
+    }
+    exp_link_observe(&display_link.watch, good, monotonic_ms());
     pthread_mutex_unlock(&lock);
 }
 
@@ -582,7 +676,10 @@ static void append_csv(HkCsv *csv, const HkExpSensors *data, time_t now)
 {
     char row[512];
     if (!data) {
-        int n = snprintf(row, sizeof(row), "0,0");
+        pthread_mutex_lock(&lock);
+        bool online = link_online_locked();
+        pthread_mutex_unlock(&lock);
+        int n = snprintf(row, sizeof(row), "%d,0", online);
         for (int i = 0; i < 23 && n > 0 && (size_t)n < sizeof(row); i++)
             n += snprintf(row + n, sizeof(row) - (size_t)n, ",");
     } else {
@@ -792,6 +889,12 @@ static void *thread_main(void *unused)
         clock_gettime(CLOCK_MONOTONIC, &next_poll);
         next_poll.tv_sec += 1;
         time_t cycle_time = monotonic_seconds();
+        bool can_only = atomic_load(&commission_can_only);
+        if (can_only && (on_rs485 || on_uart)) {
+            cfg = cfg_can;
+            on_uart = on_rs485 = false;
+            can_failures = 0;
+        }
         if ((on_rs485 || on_uart) && cycle_time >= next_can_probe) {
             HkExpSensors probe;
             next_can_probe = cycle_time + 10;
@@ -820,7 +923,7 @@ static void *thread_main(void *unused)
         if (!on_rs485 && !on_uart) {
             if (sensors_valid) can_failures = 0;
             else if (can_failures < 2) can_failures++;
-            if (can_failures >= 2 && rs485_enabled && cycle_time >= next_rs485_probe) {
+            if (!can_only && can_failures >= 2 && rs485_enabled && cycle_time >= next_rs485_probe) {
                 next_rs485_probe = cycle_time + 5;
                 HkExpSensors probe;
                 if (hk_can_ping(&cfg_rs485, node_addr) == 1 &&
@@ -839,7 +942,7 @@ static void *thread_main(void *unused)
         } else if (on_rs485 && !sensors_valid) {
             next_can_probe = 0;
         }
-        if (!sensors_valid && !on_uart && cycle_time >= next_uart_probe &&
+        if (!can_only && !sensors_valid && !on_uart && cycle_time >= next_uart_probe &&
             (on_rs485 || can_failures >= 2)) {
             next_uart_probe = cycle_time + 5;
             if (exp_uart_getall_sensors(&sensors) == 0) {
@@ -871,10 +974,10 @@ static void *thread_main(void *unused)
         bool icd_valid = online && (on_uart ?
             exp_uart_getall_icd_status(&icd) == 0 :
             hk_can_getall_icd_status(&cfg, node_addr, &icd) == 0);
+        publish_icd(icd_valid ? &icd : NULL);
         publish(sensors_valid ? &sensors : NULL);
         publish_thermal(thermal_valid ? &thermal : NULL);
         publish_inventory(inventory_valid ? &inventory : NULL);
-        publish_icd(icd_valid ? &icd : NULL);
         time_t wall = time(NULL);
         csv.min_interval_s = hk_log_interval(HK_LOG_EXP);
         if (!hk_csv_seconds_remaining(&csv, wall)) {
@@ -954,9 +1057,12 @@ int exp_csp_service_start(void)
     identity_cache[0] = '\0';
     sensor_poll_ok = thermal_poll_ok = inventory_poll_ok = icd_poll_ok = false;
     memset(&icd_status, 0, sizeof(icd_status));
+    icd_poll = 0;
+    memset(&display_link, 0, sizeof(display_link));
     memset(ir_wait, 0, sizeof(ir_wait));
     ir_refresh = icd_from_csp = false;
     icd_received = thermal_received = (struct timespec){0};
+    icd_can_received_ms = 0;
     thermal_seq = thermal_tick = 0;
     identity_received = (struct timespec){0};
     memset(&identity, 0, sizeof(identity));
@@ -977,11 +1083,13 @@ void exp_csp_service_stop(void)
     bool was_running = running;
     running = false;
     sensor_poll_ok = thermal_poll_ok = inventory_poll_ok = icd_poll_ok = identity_valid = false;
+    display_link.known = false;
     pthread_cond_broadcast(&wake);
     pthread_mutex_unlock(&lock);
     if (was_running) pthread_join(worker, NULL);
     pthread_mutex_lock(&lock);
     sensor_poll_ok = thermal_poll_ok = inventory_poll_ok = icd_poll_ok = identity_valid = false;
+    display_link.known = false;
     pthread_mutex_unlock(&lock);
 }
 

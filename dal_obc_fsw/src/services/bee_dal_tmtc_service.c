@@ -1,6 +1,7 @@
 #include "dal_storage.h"
 #include "services/dose_wire.h"
 #include "services/system_experiment.h"
+#include "services/rba_commission.h"
 #include "thermal_wire.h"
 /* src/services/bee_dal_tmtc_service.c */
 #include "services/bee_dal_tmtc_service.h"
@@ -317,7 +318,7 @@ static void handle_sys_info(const bee_dal_tc_frame_t *f)
     memset(exp + 2, 0xff, 6);
     uint8_t firmware[3], hardware[3];
     char build_id[21];
-    if (exp_csp_identity(firmware, hardware, build_id, sizeof(build_id)) == 0) {
+    if (exp_csp_link_identity(firmware, hardware, build_id, sizeof(build_id)) == 0) {
         exp[1] = 1;
         memcpy(exp + 2, hardware, 3);
         memcpy(exp + 5, firmware, 3);
@@ -959,6 +960,7 @@ static unsigned rba_config_write(unsigned motor, unsigned field, unsigned value)
 
 /* Accessed under g_dispatch_lock. Bypass pre-command CSP snapshots during actuator status verification. */
 static time_t rba_live_status_until;
+static uint64_t manual_burn_fired_ms;
 
 static unsigned burn_command(const char *command, const char *expected)
 {
@@ -1057,6 +1059,8 @@ static void handle_rba_ctl(const bee_dal_tc_frame_t *f)
         struct timespec now;
         clock_gettime(CLOCK_MONOTONIC, &now);
         rba_live_status_until = now.tv_sec + 36;
+        manual_burn_fired_ms = !err && action == 2 ?
+            (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000 : 0;
         if (err) send_err(err); else send_ack_uptime(f);
         return;
     }
@@ -1203,14 +1207,18 @@ static void handle_rba_stat(const bee_dal_tc_frame_t *f)
     uint8_t cached[16];
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    if (!system_experiment_internal() && now.tv_sec >= rba_live_status_until && exp_csp_icd_status(2, cached, sizeof(cached)) == 0) {
+    bool manual_burn = manual_burn_fired_ms && now.tv_sec < rba_live_status_until;
+    if (!system_experiment_internal() &&
+        ((manual_burn && exp_csp_manual_burn_status(manual_burn_fired_ms, cached) == 0) ||
+         (now.tv_sec >= rba_live_status_until && exp_csp_icd_status(2, cached, sizeof(cached)) == 0))) {
         send_rba_status(f, cached);
         return;
     }
     char reply[256];
     /* A manually requested status must work when periodic CSP polling is off
      * or the cache is stale. Query the MCU once on this request only. */
-    if (exp_uart_command("rba_wire_stat",reply,sizeof(reply))!=0) {
+    if ((manual_burn ? exp_uart_sensor_command : exp_uart_command)
+            ("rba_wire_stat", reply, sizeof(reply)) != 0) {
         send_err(BEE_DAL_ERR_UNKNOWN);return;
     }
     const char *hex=strstr(reply,"RBA_STAT ");
@@ -1872,6 +1880,11 @@ static void dispatch(const bee_dal_tc_frame_t *f)
         return;
     }
     if (!system_experiment_internal() && system_experiment_owned()) {
+        if (system_commission_owned() && f->length &&
+            ((f->type==1 && (f->addr==0 || f->addr==2 || f->addr==3)) ||
+             (f->type==2 && f->addr==2 && f->payload[0]==BEE_DAL_EXP_CTL_BOARD))) {
+            send_err(BEE_DAL_ERR_DATA); return;
+        }
         bool manual_fluid = f->type == 1 && (f->addr == 0x17 ||
             (f->addr == 0x16 && f->length && !(f->payload[0]==9 && (f->payload[2]==0 || f->payload[2]==3 || f->payload[2]==4))));
         bool motor_or_trap = f->type == 1 && f->length && (f->addr == 0x19 || f->addr == 0x1a ||
@@ -1941,7 +1954,8 @@ static void dispatch(const bee_dal_tc_frame_t *f)
             handle_board_restart(f);
             return;
         }
-        if ((f->addr==1 || f->addr==2) && f->length && (f->payload[0]==3 || f->payload[0]==4)) {
+        if ((f->addr==1 || f->addr==2) && f->length &&
+            (f->payload[0]==3 || f->payload[0]==4 || f->payload[0]==RBA_COMMISSION)) {
             if (f->addr==1 && f->length==32) {
                 uint8_t out[32];
                 if (system_experiment_cfg(f->payload,out)) send_ack(f,out,32);

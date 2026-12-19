@@ -724,7 +724,7 @@ impl Sim {
             led_pwm: 0,
             usb_led_pwm: [0; 4],
             usb_exposure: [157; 4],
-            usb_focus: [330; 4],
+            usb_focus: [280; 4],
             usb_params_actual: [None; 4],
             usb_sel: 0,
             video_seconds: 10,
@@ -2807,11 +2807,14 @@ impl Sim {
                         "operation refused: map MIN/MAX and choose HOME endpoint first",
                     );
                 }
-                let (dir, sps, home) = (
-                    if self.exp.mdir == 0 { 1 } else { -1 },
-                    self.exp.msps,
-                    matches!(id, "exp.mhome" | "exp.mhome_op"),
-                );
+                let home = matches!(id, "exp.mhome" | "exp.mhome_op");
+                let clockwise = if i == 1 && id == "exp.mhome" {
+                    self.exp.motor_home_end[i] == 0
+                } else {
+                    self.exp.mdir == 0
+                };
+                let dir = if clockwise { 1 } else { -1 };
+                let sps = self.exp.msps;
                 if matches!(id, "exp.mmove" | "exp.mmove_op") {
                     if let Err(reason) = self.exp.motors[i].check_move(dir * self.exp.move_steps[i]) {
                         return self.log(Sub::Exp, Level::Warn, reason);
@@ -3389,6 +3392,26 @@ mod exp_output_tests {
         sim.run("exp.burn");
         assert_eq!(sim.exp.burn_count, 1);
         assert_eq!(sim.exp.burn_left, 0.1);
+    }
+
+    #[test]
+    fn manual_m1_home_follows_endpoint_even_with_opposite_jog_direction() {
+        for (endpoint, expected_dir) in [(0, 1), (1, -1)] {
+            let mut sim = Sim::new();
+            sim.set_bool("exp.motor", true);
+            sim.run("exp.drv_init");
+            sim.exp.mc = 1;
+            sim.exp.motor_limits_verified[1] = true;
+            sim.exp.motor_home_end[1] = endpoint;
+            sim.exp.mdir = 1 - endpoint;
+            sim.exp.motors[1].pos = -10.0 * expected_dir as f32;
+            sim.run("exp.mhome");
+            assert!(sim.exp.motors[1].homing);
+            assert_eq!(sim.exp.motors[1].dir, expected_dir);
+            sim.tick(1.0);
+            assert_eq!(sim.exp.motors[1].pos, 0.0);
+            assert!(sim.exp.motors[1].referenced);
+        }
     }
 
     #[test]

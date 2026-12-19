@@ -72,7 +72,7 @@ OBC and EXP tabs have several pages, switched with `<` / `>` (or `,` / `.`). The
 | Tab | Pages |
 | --- | --- |
 | SYSTEM | Housekeeping, Power Supply and Self-test each show status on the left and controls in the right third. On wide terminals the control column lines up with the PDU card below. |
-| OBC | **Overview**: system, devices, temperatures, 8 PAC1934 rails; eFuses, editable UTC Set Time, reboot. **Camera**: USB controls and JPEG capture; CAMERA_LED PWM, four USB power switches, camera selection and manual exposure/focus. Select **Resolution**, choose the MJPG size, then press Enter to apply it to the selected USB camera (Esc cancels). The OBC saves the verified size and selects the matching frame rate. The initial resolution is 1920x1080. Choose **Frame rate (fps)** and press Enter to send a rate-only `uvc_cfg` request for that camera. The row initially shows 60 (default) and displays the verified rate after a configuration reply. With the HD USB Camera (05a3:4689), select **Capture JPEG** directly to capture at 1920x1080 and 60 fps. A saved resolution takes precedence. Under **Settings**, edit **Exposure** and **Focus**, then select **Apply settings** to send them to that camera. USB Camera Status on the left shows all four cameras and the selected camera’s capture result and saved path. USB Camera Control on the right contains the power, settings and capture actions. |
+| OBC | **Overview**: system, devices, temperatures, 8 PAC1934 rails; eFuses, editable UTC Set Time, reboot. **Camera**: USB controls and JPEG capture; CAMERA_LED PWM, four USB power switches, camera selection and manual exposure/focus. Select **Resolution**, choose the MJPG size, then press Enter to apply it to the selected USB camera (Esc cancels). The OBC saves the verified size and selects the matching frame rate. The initial resolution is 1920x1080. Choose **Frame rate (fps)** and press Enter to send a rate-only `uvc_cfg` request for that camera. The row initially shows 60 (default) and displays the verified rate after a configuration reply. With the HD USB Camera (05a3:4689), select **Capture JPEG** directly to capture at 1920x1080 and 60 fps. A saved resolution takes precedence. The initial manual focus for USB1–USB4 is 280. A saved camera profile takes precedence during capture. Under **Settings**, edit **Exposure** and **Focus**, then select **Apply settings** to send them to that camera. USB Camera Status on the left shows all four cameras and the selected camera’s capture result and saved path. USB Camera Control on the right contains the power, settings and capture actions. |
 | EXP | **Overview**: rails, heaters, IR, burn wire, MCU reset. **Pump U11** (single pump): set/read type, detect, init, frequency, voltage, enable. **Pump U15** (four-channel): detect, init, channel, shared frequency, per-channel voltage, enable. **Flow sensors**: F1/F2 status and settings. **Motor**: MOTOR rail, DRV8910, per-motor mode, max speed, PWM, optical MIN/MAX mapping and polarity; separate MANUAL and OPERATION command panels. **Delivery_cfg**: hardware mapping and the B1–B3 sequence. **Collection_cfg**: valve and pump mapping, auto-stop and collection status. **IR LEDs**: output status and limits, select channel, stage duty and PWM limits, queue configuration, read status, on/off. **IR Camera**: configure either EXP MLX9064x camera, enable its I2C buffer, detect/init/capture, inspect the PSRAM object ID, automatically display the full-frame maximum and its coordinates after capture, and request fresh point/window temperatures using center X/Y and delta. **IR Temp**: temperature monitor and heater control. **NH Temp**: Heater 0 / NTC0 automatic PID profile, configuration, start/stop, resume and status. **Burn wire**: runtime, status and control for Burn wire 1, Set config, Read status, and a timed Burn request confirmation. **Sensor**: BME688 and IMU settings. |
 | PDU | Mode, flags, VOUT/+12/+5_TRANS/+5 rails, faults, events; VOUT/TRANS enable, setpoint, fault clear, PDU reset |
 | LOG | Every command, refusal and fault, newest last |
@@ -88,8 +88,14 @@ Capture paths follow the flight software: USB `/home/bee/data/images/usb/USBn_MM
 Frequency, voltage and speed values are *staged*: they change on screen (yellow `->` shows
 the pending value) and are only sent by the matching Set / Jog action, like the firmware CLI.
 
-For Motor 1, turn on MOTOR power and initialize the DRV8910. Select MANUAL or
-OPERATION and press **Set mode**. For a relative move, set **Direction**, **Speed**
+For Motor 1, turn on MOTOR power and initialize the DRV8910. Check **Driver status**
+for a successful initialization before moving. EXP 512 no longer polls the
+motor driver's diagnostic registers over SPI after INIT. If the driver enters
+SLEEP after a fault, inspect the cause before reinitializing. **Clear faults**
+requires an awake driver with all outputs off.
+
+Select MANUAL or OPERATION and press **Set mode**.
+For a relative move, set **Direction**, **Speed**
 and **Move dimensions (mm)**, then press **Move CW/CCW** or **Move with limits**.
 The HOME/MIN to MAX travel is 16.15 mm (680 steps). DALTUI rounds the entered
 distance to the nearest whole step and sends signed steps over the existing motor
@@ -97,7 +103,10 @@ command. When EXP reports a valid position reference, DALTUI also checks the
 requested destination against 0–680 steps. **STOP MOTOR** interrupts the move
 and holds the current winding phase. Press it again to release.
 In the MCU's default MANUAL mode, **Jog** and finite **Move CW/CCW** do not supervise optical
-limits. MANUAL **HOME** still uses its mapped switch. In OPERATION mode, **Move with limits**
+limits. MANUAL **HOME** uses its mapped switch. With EXP 513, M1 manual HOME
+uses CW (+Z) to MIN, just like the commissioning return, even if MAX remains
+active. With HOME mapped to MAX it uses CCW (−Z). The direction selector
+only affects Move and Jog. In OPERATION mode, **Move with limits**
 supervises the mapped MIN/MAX switches; **HOME** still uses HOME. Read settings to confirm the
 mapping before those actions. The built-in simulator models mode selection and finite steps,
 but does not simulate physical optical switch transitions.
@@ -284,6 +293,9 @@ The countdown uses monotonic wall time, including while simulation is paused.
 Timeout and cancellation close the dialog and send the internal abort/disarm
 command. Neither can fire. Navigation cannot change wire or page while the
 dialog is open. The Overview Burn request shortcut uses the same dialog.
+After manual FIRE, DALTUI checks the RBA status every 2 s when monitoring is
+enabled. The OBC prefers a fresh CAN table 12 report and otherwise reads
+`rba_wire_stat` from EXP over UART.
 
 ### EXP automatic IR temperature monitor
 
@@ -538,9 +550,93 @@ fluidic readback. FSW handles CAN as
 primary and CSP/KISS over RS-485 as backup. Simulation does not actuate or
 simulate the Collect sequence.
 
+### SYSTEM → Commission
+
+Verify that M1 is physically at HOME,
+HOME maps to MIN, MAX uses a separate optical input and both polarities are correct.
+Keep the mechanism clear. Leave M0 stopped. Finish any active experiment first.
+Select **Start RBA commissioning**, press Enter, then **Y** to confirm the burn.
+Esc cancels the prompt. Use **Stop** or `s` during the run and `r` for status.
+
+Commissioning requires EXP 511 or compatible firmware with CAN RPARAM
+table 12, schema 6, layout 3. The OBC checks the advertised budgets before
+powering MOTOR. In phases 10 and 13 the OBC requires an acknowledgement of
+`power_motor_on` (error 7 on failure). It proceeds to M1 initialization
+without waiting for a separate rail flag or PAC voltage measurement.
+The OBC sends `motor5_init` once, waits up to 10 s for the matching CAN
+completion, then allows up to 5 s for a ready driver, valid
+limits, HOME active and MAX inactive. Failure blocks ARM or motion.
+DALTUI marks its OBC connection offline after at least 10 s without a
+reply and five consecutive misses. A failed background polling round
+counts once. DALTUI applies the EXP status from SYS_INFO immediately.
+Once EXP has been identified, `SYS_INFO` retains its identity until both
+10 s have elapsed since the last good update and five consecutive polls
+have missed a fresh identity. Motion warning 0x08 uses the same thresholds
+for the current cycle token. A fresh update resets the corresponding count.
+Data freshness checks and command deadlines remain independent.
+Only CAN supplies monitoring data during commissioning, including when
+the CAN link fails. UART carries single-shot commands and their immediate
+replies. Loss of UART can prevent remote STOP. Provide independent power
+isolation during bench tests.
+
+In phase 11 the OBC sends `burn_arm 1`, allows 120 ms for a fresh PAC sample
+and sends `burn_commission` once. The temporary 30000 ms pulse leaves the
+saved manual duration unchanged. A rejected or ambiguous FIRE is never retried.
+During the 30 s wait the OBC reserves the EXP UART and skips CAN table 9 and
+UART burn status polling. SYSTEM status and Stop remain available.
+EXP retains the live voltage, sample freshness, current and rail interlocks.
+It turns the output off locally at the deadline without waiting for post-off
+measurements. Phase 12 sends `burn_off`. EXP refuses handover after an early
+protective shutdown. Failure to confirm handover blocks motion and triggers
+shutdown. On confirmed handover the OBC repeats the preparation in phase 13
+without switching MOTOR off or enabling any other rail. Elapsed time alone cannot establish wire separation.
+
+Since EXP 507 the MCU tolerates missing PAC1934 reads during commissioning once it has a
+valid sample under load. It uses the original sample time and sequence for
+up to 2000 ms inclusive. During this gap changes in voltage and current
+cannot be observed. EXP checks each new reading and switches off on expiry.
+ARM, FIRE, the first loaded sample and manual burns keep
+the 100 ms limit. The 30 s deadline stays fixed.
+
+The OBC sends `motor5_commission 1 cycle <token>` once and follows the
+matching boot ID and START token on CAN. EXP independently drives M1
+CCW (−Z) to MAX and CW (+Z) to MIN (HOME). Each stroke starts with a
+fresh budget of 1000 commanded steps and 100 s, at up to 100 steps/s.
+From EXP 514, the first filtered MAX hit (default debounce 5 ms) stops
+outward steps and holds the winding phase. With MIN valid and clear, the
+MCU starts the CW return in the same control cycle. MAX may release
+immediately or stay active. Only MIN requires 30 ms of stable contact at
+rest. At step 1000 the MCU holds the last phase on the outward stroke
+and stops on the return. It allows up to 150 ms at rest for confirmation
+within the original stroke deadline. There is no step 1001. STOP and driver protections remain
+active. Errors 12 and 13 mean MAX and MIN were unconfirmed respectively.
+Only DONE on MIN indicates success. If no definitive result arrives within
+203 s of the cycle command, the OBC reports error 1 and requests shutdown.
+It never retries the cycle or falls back to UART status queries.
+
+The MCU logs observed cycle transitions to Dmesg. The OBC journal records
+`[Commission] CAN` with the token, leg, outbound and return counters and
+result. Counts describe issued steps, not measured shaft travel. They are
+retained independently of the signed position, which resets at HOME.
+
+For SYSTEM STATUS object 6 with b7 = 6, b5 retains the primary error.
+Byte 26 is a bitmask. Values 0x01, 0x02 and 0x04 flag missing confirmation
+of burn abort, driver disable and MOTOR OFF respectively. Value 0x08 indicates
+missing EXP CAN status during motion. Bytes 27–31 are zero. For example, b5 = 13
+and b26 = 0x04 mean HOME and the subsequent MOTOR OFF request are both
+unconfirmed. An OFF acknowledgement and requested=OFF indicate the requested
+state only. Error 6 indicates unconfirmed shutdown on explicit STOP.
+
+Success leaves MOTOR on and M1
+stopped at position zero. The saved motor mode is unchanged.
+
+Leaving the panel or losing RS-422 does not stop the job. Reconnect and read status.
+After an error, check the power state, switches and restraint before considering
+another burn. A HOME timeout alone cannot identify the mechanical cause.
+
 ### SYSTEM → Experiment
 
-On SYSTEM, → or `.` moves through Overview → Delivery → Collect → Overview.
+On SYSTEM, → or `.` moves through Overview → Commission → Delivery → Collect → Overview.
 Use ← or `,` to move back. Configure the pumps,
 valves, flow sensor, motor limits and driver on EXP first. Motor 1 must be in OPERATION
 with a valid reference at HOME. Power the LEV FPGA on OBC and select phase correction,

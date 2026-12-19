@@ -1,4 +1,4 @@
-"""Cross-check the fakes and expectations against the real firmware sources in service/ref.
+"""Cross-check the fakes and expectations against the real firmware sources in the local reference checkouts.
 
 Skipped when the reference checkout is absent. Purpose: if the EXP or PDU firmware changes a reply
 format that dal_obc_fsw parses, this fails here before a fake silently drifts from the hardware.
@@ -9,9 +9,10 @@ import unittest
 
 from fsw_auto import fixtures
 
-REF = fixtures.ROOT.parent / "ref"
-EXP_SRC = next(iter(REF.glob("*DAL_EXP*FW/src")), None)
-PDU_DOC = next(iter(REF.glob("SpaceLiinTech_DAL_PDU_AVR_FW*/doc/docs/modbus_implementation.md")), None)
+REFS = (fixtures.ROOT.parent / "ref", fixtures.ROOT.parent.parent / "linux_DAL_ref")
+EXP_SRC = next((path for root in REFS for path in root.glob("*DAL_EXP*FW/src")), None)
+PDU_DOC = next((path for root in REFS for path in root.glob(
+    "SpaceLiinTech_DAL_PDU_AVR_FW*/doc/docs/modbus_implementation.md")), None)
 
 
 def corpus(root, patterns=("*.c", "*.h")):
@@ -69,23 +70,26 @@ class ExpFirmware(unittest.TestCase):
         self.assertEqual(unknown, [], "dal_obc_fsw sends an EXP command the firmware does not register")
 
     def test_orc_04_firmware_limits_used_by_the_model(self):
-        self.assertRegex(self.src, r"define IR_HARD_MAX_DUTY_PCT\s+25U")
+        self.assertRegex(self.src, r"define IR_HARD_MAX_DUTY_PCT\s+100U")
         self.assertRegex(self.src, r"define PROFILE_NTC_COUNT\s+4u")
         self.assertRegex(self.src, r"define PROFILE_MAX_SLEW_PCT_PER_S\s+100u")
-        self.assertIn("sample_timeout_ms>p->sample_period_ms", self.src.replace(" ", ""))
+        self.assertRegex(self.src, r"define IR_TEMP_TIMEOUT_MIN_MS\s+2000u")
+        self.assertRegex(self.src, r"define IR_TEMP_TIMEOUT_MAX_MS\s+60000u")
+        self.assertIn("p->sample_timeout_ms >= IR_TEMP_TIMEOUT_MIN_MS && "
+                      "p->sample_timeout_ms <= IR_TEMP_TIMEOUT_MAX_MS", self.src)
 
 
     def test_orc_05_motor_rules_used_by_the_model(self):
         """Constants behind the motor5 fake and the OBC's 200 sps / 5-state checks (see D21)."""
         self.assertRegex(self.src, r"define MOTOR5_MAX_SPS\s+1000U")
         self.assertRegex(self.src, r"MOTOR5_STOPPED, MOTOR5_MOVING, MOTOR5_RUNNING, MOTOR5_HOMING, MOTOR5_HOLDING, MOTOR5_ERROR")
-        self.assertIn("actual_sps>255u ? 255u : m->actual_sps", self.src.replace(" ", " "))
-        self.assertIn("held_move=!home && !jog && m->state==MOTOR5_HOLDING", self.src)
+        self.assertRegex(self.src, r"actual_sps\s*>\s*255u\s*\?\s*255u\s*:\s*m->actual_sps")
+        self.assertIn("held_move=m->state==MOTOR5_HOLDING", self.src)
         self.assertRegex(self.src, r"finish\(c,id,\"move complete\",true\)")
-        self.assertRegex(self.src, r"finish\(c,id,\"homed\",false\)")
+        self.assertIn('m->reason="homed"', self.src)
 
 
-@unittest.skipUnless(PDU_DOC, "PDU firmware reference checkout not present")
+@unittest.skipUnless(PDU_DOC, "PDU reference modbus_implementation.md not present")
 class PduFirmware(unittest.TestCase):
     def test_orc_10_register_map_used_by_the_obc(self):
         doc = PDU_DOC.read_text()

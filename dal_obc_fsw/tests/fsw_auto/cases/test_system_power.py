@@ -70,17 +70,34 @@ class Base(FswTestCase):
         return (self.fsw.leds / name / "brightness").read_text().strip()
 
 
-class SysInfo(Base):
-    def test_sys_01_layout_and_online_boards(self):
+class SysInfo(unittest.TestCase):
+    def start(self, **pdu):
+        self.fsw = fixtures.Fsw(exp_responder=ExpModel(), pdu_initial=pdu)
+        self.addCleanup(self.fsw.stop)
+        self.link = self.fsw.start().link
+        if pdu.get("online", True):
+            # Wait for the first version poll, including malformed replies.
+            deadline = time.monotonic() + 4
+            while (3, 99, 10) not in self.fsw.pdu.requests:
+                self.assertLess(time.monotonic(), deadline, "missing PDU identity probe")
+                time.sleep(0.05)
+            if pdu.get("patch", 0) <= 255:
+                while not self.link.txrx(1, SYS_INFO).expect_ack(1, SYS_INFO, 96)[2] & 1:
+                    self.assertLess(time.monotonic(), deadline, "PDU identity not cached")
+                    time.sleep(0.05)
+
+
+    def test_sys_01_layout_without_csp(self):
+        self.start()
         p = self.link.txrx(1, SYS_INFO).expect_ack(1, SYS_INFO, 96)
         self.assertEqual(p[0:2], bytes((1, 3)))
-        self.assertEqual(p[2], 0b111)                      # PDU, EXP, OBC online
+        self.assertEqual(p[2] & 7, 0b101)  # No CSP identity in this fixture
         self.assertAlmostEqual(struct.unpack_from("<I", p, 4)[0], time.time(), delta=5)
         pdu, exp, obc = records(p)
         self.assertEqual(pdu[:8], bytes((1, 1, 1, 0, 0, 0, 1, 0)))     # hw 1.0.0, fw 0.1.0
         self.assertEqual(pdu[8:28].rstrip(b"\0"), b"01A2B3C4")        # 8 hex digits of the build
-        self.assertEqual(exp[:8], bytes((2, 1, 1, 0, 0, 1, 2, 3)))
-        self.assertEqual(exp[8:28].rstrip(b"\0"), b"4dc7bbb-dirty")
+        self.assertEqual(exp[:8], bytes((2, 0)) + bytes([255]) * 6)
+        self.assertEqual(exp[8:], bytes(20))
         self.assertEqual(obc[:8], bytes((3, 1, config("DAL_OBC_HW_VERSION_MAJOR"),
                                          config("DAL_OBC_HW_VERSION_MINOR"),
                                          config("DAL_OBC_HW_VERSION_PATCH"),
@@ -90,6 +107,7 @@ class SysInfo(Base):
         self.assertEqual(obc[8:], bytes(20))
 
     def test_sys_sd_usage_header(self):
+        self.start()
         p = self.link.txrx(1, SYS_INFO).expect_ack(1, SYS_INFO, 96)
         path = "/home/bee/data"
         if not os.path.ismount(path):
@@ -102,30 +120,30 @@ class SysInfo(Base):
         self.assertLessEqual(used, size)
 
     def test_sys_02_payload_not_allowed(self):
+        self.start()
         self.link.txrx(1, SYS_INFO, b"\0").expect_err(0)
 
     def test_sys_03_pdu_offline(self):
-        self.fsw.pdu.online = False
+        self.start(online=False)
         p = self.link.txrx(1, SYS_INFO, timeout=10).expect_ack(1, SYS_INFO, 96)
         pdu = records(p)[0]
-        self.assertEqual(p[2], 0b110)
+        self.assertEqual(p[2] & 7, 0b100)
         self.assertEqual(pdu[:8], bytes((1, 0, 1, 0, 0, 0xFF, 0xFF, 0xFF)))
         self.assertEqual(pdu[8:], bytes(20))
 
-    def test_sys_04_exp_offline_or_unparsable(self):
-        for line in (None, "DAL_EXP firmware v999.0.0 (hw110) build x", "garbage"):
-            with self.subTest(line):
-                self.exp_responder.version_line = line
-                p = self.link.txrx(1, SYS_INFO, timeout=10).expect_ack(1, SYS_INFO, 96)
-                exp = records(p)[1]
-                self.assertEqual((p[2], exp[1], exp[5:8]), (0b101, 0, bytes((255, 255, 255))))
-                self.assertEqual(exp[8:], bytes(20))
+    def test_sys_04_no_uart_identity_substitution(self):
+        self.start()
+        p = self.link.txrx(1, SYS_INFO).expect_ack(1, SYS_INFO, 96)
+        self.assertEqual(records(p)[1][1], 0)
+        self.assertNotIn("version", self.fsw.exp.commands)
 
     def test_sys_05_pdu_identity_must_match(self):
-        self.fsw.pdu.version, self.fsw.pdu.patch = 0x0203, 7
+        self.start(version=0x0203, patch=7)
         p = self.link.txrx(1, SYS_INFO).expect_ack(1, SYS_INFO, 96)
         self.assertEqual(records(p)[0][5:8], bytes((2, 3, 7)))
-        self.fsw.pdu.patch = 0x0100                       # patch >255 is rejected by the OBC
+
+    def test_sys_06_patch_must_fit_a_byte(self):
+        self.start(version=0x0203, patch=0x0100)
         p = self.link.txrx(1, SYS_INFO).expect_ack(1, SYS_INFO, 96)
         self.assertEqual((p[2] & 1, records(p)[0][1]), (0, 0))
 
@@ -181,7 +199,11 @@ class Vout(Base):
 
     def test_vout_05_pdu_down(self):
         self.fsw.pdu.online = False
-        self.link.txrx(1, VOUT, timeout=10).expect_err(3)
+        deadline = time.monotonic() + 12
+        while not self.vout().is_err:
+            self.assertLess(time.monotonic(), deadline, "offline PDU still cached")
+            time.sleep(0.2)
+        self.vout().expect_err(3)
         self.link.txrx(1, VOUT, struct.pack("<H6x", 5000), timeout=10).expect_err(3)
 
     def test_vout_06_pdu_rejects_value(self):
@@ -276,42 +298,16 @@ class PowerEnable(Base):
         self.assertTrue(word & 0x2000)  # OBC rail status remains available
         self.pen(PDU, 2, 2).expect_err(1)
 
-    def test_pdu_fault_clear_console_and_rs422(self):
+    def test_retired_pdu_commands_do_not_write_modbus(self):
         self.fsw.pdu.latched_fault = True
-        self.link.txrx(1, 0x1c, b"\x01").expect_err(0)
+        for addr, payload in ((0x1c, b""), (0x1c, b"\x01"), (0x1d, b""),
+                              (0x1d, struct.pack("<BI", 2, 1500))):
+            self.link.txrx(1, addr, payload).expect_err(3)
+        for args in (("pdu_fault_clear",), ("pdu_heartbeat", "off", "750"),
+                     ("pdu_heartbeat", "enable", "off")):
+            self.assertFalse(json.loads(self.fsw.console.run("--json", *args))["ok"])
         self.assertTrue(self.fsw.pdu.latched_fault)
-        self.fsw.pdu.live_fault = True
-        self.link.txrx(1, 0x1c, b"").expect_err(3)
-        self.assertTrue(self.fsw.pdu.latched_fault)
-        self.fsw.pdu.live_fault = False
-        reply = json.loads(self.fsw.console.run("--json", "pdu_fault_clear"))
-        self.assertTrue(reply["ok"], reply)
-        self.assertEqual(reply["payload_hex"], "00")
-        self.assertIn((5, 2, 0xFF00), self.fsw.pdu.writes())
-        self.assertFalse(self.fsw.pdu.latched_fault)
-        self.assertEqual(self.link.txrx(1, 0x1c, b"").expect_ack(1, 0x1c, 1), b"\x00")
-
-    def test_pdu_heartbeat_console_and_rs422(self):
-        def state(payload):
-            self.assertEqual(len(payload), 9)
-            return struct.unpack("<BII", payload)
-
-        self.assertEqual(state(self.link.txrx(1, 0x1d, b"").expect_ack(1, 0x1d, 9)),
-                         (1, 1000, 1000))
-        self.link.txrx(1, 0x1d, b"\x02").expect_err(0)
-        self.link.txrx(1, 0x1d, struct.pack("<BI", 2, 0)).expect_err(1)
-        self.assertEqual(state(self.link.txrx(1, 0x1d, struct.pack("<BI", 2, 1500))
-                               .expect_ack(1, 0x1d, 9)), (1, 1500, 1000))
-        response = json.loads(self.fsw.console.run("--json", "pdu_heartbeat", "off", "750"))
-        self.assertTrue(response["ok"], response)
-        self.assertEqual(state(bytes.fromhex(response["payload_hex"])), (1, 1500, 750))
-        response = json.loads(self.fsw.console.run("--json", "pdu_heartbeat", "enable", "off"))
-        self.assertTrue(response["ok"], response)
-        self.assertEqual(state(bytes.fromhex(response["payload_hex"])), (0, 1500, 750))
-        self.assertEqual(self.fsw.pdu.heartbeat_on_ms, 1500)
-        self.assertEqual(self.fsw.pdu.heartbeat_off_ms, 750)
-        self.assertIn((16, 19, 2), self.fsw.pdu.writes())
-        self.assertIn((16, 21, 2), self.fsw.pdu.writes())
+        self.assertEqual(self.fsw.pdu.writes(), [])
 
     def test_pdu_bootloader_accepts_key_and_then_goes_offline(self):
         self.link.txrx(1, 0x1e, b"\x01").expect_err(3)
@@ -361,16 +357,23 @@ class PowerEnable(Base):
         self.assertEqual(self.fsw.exp.commands[before:],
                          ["power_all_off force", "power_all_get"])
 
-    def test_exp_run_text_console_omits_duplicate_hex(self):
-        text = self.fsw.console.run("exp_run", "power_all_get")
-        self.assertIn("Power 12V_EXP requested=OFF", text)
-        self.assertNotIn("payload:", text)
-        reply = json.loads(self.fsw.console.run("--json", "exp_run", "power_all_get"))
+    def test_console_exp_readback_uses_global_mask(self):
+        reply = json.loads(self.fsw.console.run("--json", "pwr_en", "EXP", "get"))
         self.assertTrue(reply["ok"], reply)
-        self.assertTrue(reply["payload_hex"])
+        self.assertEqual((reply["type"], reply["address"]), (1, PEN))
+        self.assertEqual(bytes.fromhex(reply["payload_hex"]), self.pen(EXP).expect_ack(1, PEN, 2))
 
 
 class PowerStatus(Base):
+    def wait_pdu(self, predicate):
+        deadline = time.monotonic() + 12
+        while True:
+            records = self.stat(PDU)[2]
+            if predicate(records):
+                return records
+            self.assertLess(time.monotonic(), deadline, f"PDU cache did not update: {records}")
+            time.sleep(0.2)
+
     def stat(self, board, mask=0, timeout=10):
         # Board/mask is a local test filter; native TC always uses report 0.
         p=self.link.txrx(1,PST,b"\x00",timeout=timeout).expect_ack(1,PST)
@@ -387,9 +390,7 @@ class PowerStatus(Base):
     def test_pst_01_pdu_values_and_flags(self):
         pdu = self.fsw.pdu
         pdu.setpoint, pdu.vout_en, pdu.trans_en = 5000, True, True
-        board, epoch, recs = self.stat(PDU)
-        self.assertEqual(board, PDU)
-        self.assertEqual(epoch, 0)  # v1.2 compact report has no epoch field
+        recs = self.wait_pdu(lambda rows: rows[0][3] == 5000)
         by = {r[0]: r for r in recs}
         self.assertEqual(sorted(by), [0, 1, 2, 3])
         self.assertEqual(by[0][1], CONTROL_KNOWN | CONTROL_ON | VOLT_OK | CURR_OK | FRESH)
@@ -401,7 +402,9 @@ class PowerStatus(Base):
 
     def test_pst_02_unavailable_current_clears_its_flag(self):
         self.fsw.pdu.vout_ma = 0xFFFF
-        by = {r[0]: r for r in self.stat(PDU)[2]}
+        self.fsw.pdu.trans_en = True
+        recs = self.wait_pdu(lambda rows: rows[0][1] & CONTROL_KNOWN and not rows[0][1] & CURR_OK)
+        by = {r[0]: r for r in recs}
         self.assertEqual(by[0][1] & CURR_OK, 0)
         self.assertEqual(by[0][1] & VOLT_OK, VOLT_OK)
 
@@ -420,14 +423,13 @@ class PowerStatus(Base):
 
     def test_pst_05_pdu_down_reports_everything_unavailable(self):
         self.fsw.pdu.online = False
-        board, epoch, recs = self.stat(PDU)
-        self.assertEqual(epoch, 0)
+        recs = self.wait_pdu(lambda rows: all(not row[1] for row in rows))
         for rec in recs:
             self.assertEqual((rec[1], rec[2]), (0, 0xFFFF))
 
     def test_pst_10_obc_rails_and_controls(self):
         self.fsw.write_snapshot()
-        self.fsw.wait_tm_obc()
+        self.fsw.wait_tm_get()
         self.fsw.write_snapshot(pac_u2_valid=0)
         deadline = time.monotonic() + 5
         while True:
@@ -448,59 +450,50 @@ class PowerStatus(Base):
         _, _, recs = self.stat(OBC, 1 << 9)
         self.assertEqual(recs[0][:2], (9, CONTROL_KNOWN | CONTROL_ON | FRESH))
 
-    def test_pst_11_exp_controls_without_pac_data(self):
+    def test_pst_11_uart_state_does_not_substitute_for_csp(self):
         self.exp_responder.power["motor"] = True
+        before = len(self.fsw.exp.commands)
         _, epoch, recs = self.stat(EXP)
         self.assertEqual(epoch, 0)
         self.assertEqual(len(recs), 7)
-        self.assertEqual(recs[6][1], CONTROL_KNOWN | CONTROL_ON | FRESH)
-        self.assertEqual(recs[4][1], CONTROL_KNOWN | FRESH)
-        self.assertEqual(recs[0][1], 0)
+        for record in recs:
+            self.assertEqual(record[1:], (0, 0xffff, 0, 0))
+        self.assertNotIn("power_all_get", self.fsw.exp.commands[before:])
 
     def test_pst_12_pdu_poll_does_not_interfere(self):
-        # the background gui_state poller shares the Modbus port; hammer both paths
+        # Wait for the first healthy sample after the preceding offline case.
+        self.wait_pdu(lambda rows: rows[2][3] == self.fsw.pdu.in12_mv)
         for _ in range(20):
             self.stat(PDU)
             self.link.txrx(1, VOUT).expect_ack(1, VOUT, 8)
         self.assertFalse([r for r in self.fsw.pdu.requests if r[0] in (5, 6)])
 
 
-class GuiState(Base):
-    def snapshot(self, wait_for_pdu=True):
-        import json
-        deadline = time.monotonic() + 9      # the PDU poller runs every 5 s
-        while True:
-            data = json.loads(self.fsw.console.run("gui_state"))
-            if not wait_for_pdu or data["pdu"] or time.monotonic() > deadline:
-                return data
-            time.sleep(0.5)
-
-    def test_con_07_gui_state_keys_and_pdu_block(self):
-        self.fsw.pdu.setpoint, self.fsw.pdu.trans_en = 7000, True
-        deadline = time.monotonic() + 12                  # the poller refreshes every 5 s
-        while True:
-            data = self.snapshot()
-            if data["pdu"] and data["pdu"]["vout_set_mv"] == 7000:
-                break
-            self.assertLess(time.monotonic(), deadline, "gui_state never showed the new setpoint")
-            time.sleep(0.5)
-        self.assertEqual(set(data), {"ok", "obc", "exp", "exp_uart", "pdu", "gpio", "devices",
-                                     "rtc", "mipi", "camera_led_duty_pct"})
-        pdu = data["pdu"]
-        self.assertEqual((pdu["board"], pdu["mode"], pdu["board_temp_c"]), ("pdu", "NORMAL", 25.1))
-        self.assertEqual((pdu["vout_set_mv"], pdu["trans_on"], pdu["vout_on"]), (7000, True, False))
-        self.assertEqual((pdu["input_12v_mv"], pdu["input_5v_mv"]), (11900, 5010))
-        self.assertIs(data["exp"], None)                       # no EXP snapshot file in the sim
-        # gpio reads the hard-coded /sys/class/leds (not DAL_GUI_LED_ROOT): unreadable here -> null
-        self.assertIs(data["gpio"]["pow_onoff_ai"], None)
-        self.assertEqual(len(data["gpio"]), 11)
-
-    def test_con_07b_pdu_goes_null_when_silent(self):
-        self.snapshot()
-        self.fsw.pdu.online = False
-        deadline = time.monotonic() + 25               # null once the last sample is >15 s old
+class ConsolePower(Base):
+    def wait_report(self, predicate):
+        deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
-            if self.snapshot(wait_for_pdu=False)["pdu"] is None:
-                return
-            time.sleep(1)
-        self.fail("gui_state kept reporting a PDU block after the PDU stopped answering")
+            reply = json.loads(self.fsw.console.run("--json", "pwr_stat", "all"))
+            self.assertTrue(reply["ok"], reply)
+            payload = bytes.fromhex(reply["payload_hex"])
+            self.assertEqual(len(payload), 184)
+            trailer = struct.unpack_from("<HHBBhIHH", payload, -16)
+            if predicate(trailer):
+                return payload, trailer
+            time.sleep(0.2)
+        self.fail(f"PDU trailer did not update: {trailer}")
+
+    def test_con_07_pdu_status(self):
+        self.fsw.pdu.setpoint, self.fsw.pdu.trans_en = 7000, True
+        data, status = self.wait_report(lambda t: t[6] == 7000)
+        self.assertEqual(status[4], 251)
+        self.assertEqual(status[3], 3)
+        self.assertEqual(struct.unpack_from("<H", data, -26)[0], 11900)
+        self.assertEqual(struct.unpack_from("<H", data, -20)[0], 5010)
+        self.assertFalse(json.loads(self.fsw.console.run("--json", "gui_state"))["ok"])
+
+    def test_con_07b_pdu_silent(self):
+        self.wait_report(lambda t: t[0])
+        self.fsw.pdu.online = False
+        _, status = self.wait_report(lambda t: not t[0])
+        self.assertEqual(status[4:7], (-32768, 0xffffffff, 0xffff))
